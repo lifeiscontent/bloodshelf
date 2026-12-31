@@ -223,6 +223,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
     let film: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
     let to_password = false
+    let to_search = false
     // The sound that the player must change to, or a negative number.
     let sound: i64 = -1
     let step: u64 = 0
@@ -298,6 +299,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                     restart(mut s, mut sh, mut l)
                     l.ask(.Home)
                 },
+                .Search => { to_search = true },
                 .Leave => {
                     restart(mut s, mut sh, mut l)
                     l.to.cookie = ""
@@ -355,6 +357,11 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
         if to_password && !(kind is ui.engine.FrameKind.Idle) {
             to_password = false
             w.input_with(mut s, .Focus { id: field_place(true) }, draw, on)
+            w.invalidate()
+        }
+        if to_search && !(kind is ui.engine.FrameKind.Idle) {
+            to_search = false
+            w.input_with(mut s, .Focus { id: search_place(s.opened) }, draw, on)
             w.invalidate()
         }
         if step < script.len() && s.now - step_at > script[step].seconds {

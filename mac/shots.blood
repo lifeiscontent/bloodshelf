@@ -35,7 +35,10 @@ pub fn main() -> u8 {
                 media_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
                 media_mac.Step { seconds: 0.1, msg: .Some(.Back) },
                 media_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
-                media_mac.Step { seconds: 1.5, shot: "$dir/home-again.png" },
+                media_mac.Step { seconds: 1.5, shot: "$dir/home-again.png", msg: .Some(.Find) },
+                media_mac.Step { seconds: 1.0, text: "toy" },
+                media_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
+                media_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
             ][0..] { script.push(step.clone()) }
         } else { for step in [
             media_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },

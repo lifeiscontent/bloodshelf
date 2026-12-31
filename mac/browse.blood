@@ -4,7 +4,7 @@ namespace media_mac
 
 /// The works that a wall starts with.
 @derive(Eq, Show)
-pub enum Group { All, Shows, Films, Collection { name: str }, Actor { name: str } }
+pub enum Group { All, Shows, Films, Collection { name: str }, Actor { name: str }, Search { text: str } }
 
 @derive(Copy, Eq, Show)
 pub enum Sort { Name, Added, Year, Rating }
@@ -89,6 +89,7 @@ pub fn group_of(h: Home, group: Group, cast: Vec<i64>) -> Vec<Work> {
                 for a in cast { for b in w.ids { if a == b { found = true } } }
                 found
             },
+            .Search { text } => w.name.lower().contains(text.trim().lower()),
         }
         if fits { out.push(move w) }
     }
@@ -107,6 +108,7 @@ pub fn title_of_wall(w: Wall) -> str {
         .All => "All videos",
         .Shows => "Shows",
         .Films => "Films",
+        .Search { .. } => "Search",
         .Collection { name } | .Actor { name } => name.clone(),
     }
 }
@@ -205,5 +207,6 @@ test "a wall has the works of its group, in the order that the person wants" {
     assert sorted_names(group_of(h, .All, []), .Year) == ["Heat", "Aliens", "alien"]
     assert sorted_names(group_of(h, .Collection { name: "Alien Collection" }, []), .Added) == ["alien", "Aliens"]
     assert sorted_names(group_of(h, .Actor { name: "Al Pacino" }, [3]), .Name) == ["Heat"]
+    assert sorted_names(group_of(h, .Search { text: " ALIEN" }, []), .Name) == ["alien", "Aliens"]
     assert genres_in(works_of(h)) == ["Action", "Horror"]
 }

@@ -39,11 +39,14 @@ pub enum Msg {
     /// Shows only one genre on the wall. An empty name is all genres.
     Genre { name: str }
     Arrange { by: Sort }
+    /// Opens the wall with the field for a name.
+    Find
+    Search { text: str }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 } }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Search }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -264,6 +267,14 @@ priv fn top_wall(s: State) -> Option<u64> {
     top
 }
 
+priv fn on_wall(mut s: State, wall: Wall) {
+    s.opened += 1
+    s.wall_at = 0.0
+    s.pages.push(.Wall { n: s.opened })
+    s.walls.push(wall.clone())
+    fill_wall(mut s)
+}
+
 /// Shows the top wall from its start, because its works are different now.
 priv fn renew_wall(mut s: State) {
     if s.pages.is_empty() || !(s.pages[s.pages.len() - 1] is .Wall { .. }) { return }
@@ -409,11 +420,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.walls.clear()
             if id != s.me { s.orders.push(.Person { id }) }
         },
-        .OpenWall { wall } => {
-            s.opened += 1
-            s.wall_at = 0.0
-            s.pages.push(.Wall { n: s.opened })
-            s.walls.push(wall.clone())
+        .OpenWall { wall } => on_wall(mut s, wall),
+        .Find => {
+            on_wall(mut s, Wall { group: .Search { text: "" } })
+            // The keyboard goes to the field.
+            s.orders.push(.Search)
+        },
+        .Search { text } => {
+            // The wall keeps its number, thus the field keeps the keyboard.
+            let last = s.walls.len().saturating_sub(1)
+            if s.walls.len() > 0 { s.walls[last] = Wall { group: .Search { text: text.clone() } } }
             fill_wall(mut s)
         },
         .Genre { name } => {
@@ -669,10 +685,16 @@ priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         for n in 0..s.racks.len() { rack(mut v, s, n, size.w) }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
     }
-    if find_me(s) is .Some(me) {
-        v.row("corner", ui.Box { w: .Fill, justify: .End, pad: ui.Insets { left: SIDE, top: 22.0, right: SIDE, bottom: 0.0, specified: true } }) { mut v =>
+    if s.loaded {
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
+        v.row("corner", ui.Box { w: .Fill, justify: .End, align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE, top: 22.0, right: SIDE, bottom: 0.0, specified: true } }) { mut v =>
             let st = v.style(ui.Style { overlay: true, corners: .Capsule, bg: .Some(OVER), hover_bg: .Some(SHELF), pad: ui.Insets.xy(18.0, 9.0), color: .Some(LABEL), font: face(BOLD, 14.0) })
-            v.button_box("who", me.name, .Hug, .Hug, st, .People)
+            let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(OVER), hover_bg: .Some(SHELF) })
+            v.row("find", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
+                v.on_click(.Find)
+                v.icon("icon", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
+            }
+            if find_me(s) is .Some(me) { v.button_box("who", me.name, .Hug, .Hug, st, .People) }
         }
     }
 }
@@ -682,6 +704,7 @@ priv const ALL_GENRES: str = "All genres"
 /// The place of the page that moves up and down, for `main.blood`.
 pub fn home_place() -> ui.Id { ui.key("root").child("home") }
 pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }
+pub fn search_place(n: u64) -> ui.Id { wall_place(n).child("top").child("head").child("search") }
 
 /// A page with the posters of many works.
 priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
@@ -691,7 +714,10 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
     v.scroll("wall-$n", ui.Box.fill()) { mut v =>
         v.col("top", ui.Box { gap: 16.0, pad: ui.Insets { left: SIDE, top: 74.0, right: SIDE, bottom: 22.0, specified: true } }) { mut v =>
             v.row("head", ui.Box { align: .End, gap: 8.0 }) { mut v =>
-                write(mut v, "title", title_of_wall(wall), face(HEAVY, 44.0), LABEL)
+                if wall.group is .Search { text } {
+                    let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(18.0, 12.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(BOLD, 21.0) })
+                    v.field("search", "Search for a film or a show", text, ui.FieldSpec { w: .Fixed { pt: std.f32.min(size.w * 0.45, 520.0) }, h: .Fixed { pt: 54.0 }, style: st }, { move text => .Search { text } })
+                } else { write(mut v, "title", title_of_wall(wall), face(HEAVY, 44.0), LABEL) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 if s.works.len() > 1 { for o in [(Sort.Name, "Name"), (Sort.Added, "Added last"), (Sort.Year, "Year"), (Sort.Rating, "Rating")] { chip(mut v, o.1, o.1, s.sort == o.0, .Arrange { by: o.0 }) } }
             }
@@ -700,6 +726,9 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
                 for name in s.genres { names.push(name.clone()) }
                 chips(mut v, "genres", names, size.w - SIDE * 2.0, if wall.genre.is_empty() { ALL_GENRES } else { wall.genre }, { name => .Genre { name: if name == ALL_GENRES { "" } else { name.clone() } } })
             }
+        }
+        if s.works.is_empty() && wall.group is .Search { .. } {
+            v.row("none", ui.Box { pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => write(mut v, "text", "No film or show has that name.", face(MEDIUM, 17.0), SOFT) }
         }
         // Empty space has the place of the rows that are far from the screen.
         let row = g.card * 1.5 + GAP
