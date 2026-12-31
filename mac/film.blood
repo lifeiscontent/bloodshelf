@@ -1,0 +1,155 @@
+/// Plays a film with Apple's AVPlayer. The player gives each picture as a pixel buffer, thus the
+/// window can draw its own controls over the film.
+namespace media_mac
+
+/// A time of Core Media.
+@repr(C) @derive(Copy)
+pub struct CmTime { value: i64, scale: i32, flags: u32, epoch: i64 }
+
+/// A decoded picture in the memory of the GPU.
+@repr(transparent) @derive(Copy)
+pub struct Pixels { priv raw: u64 }
+
+/// An object between `alloc` and `init`. The call of `init` takes it.
+@repr(transparent) @derive(Copy)
+priv struct Unready { priv raw: u64 }
+
+pub extern service Av {
+    @objc_class("NSString") priv fn string_class() -> objc.ObjcClass
+    @objc_class("NSURL") priv fn url_class() -> objc.ObjcClass
+    @objc_class("NSNumber") priv fn number_class() -> objc.ObjcClass
+    @objc_class("NSDictionary") priv fn dictionary_class() -> objc.ObjcClass
+    @objc_class("AVPlayer") priv fn player_class() -> objc.ObjcClass
+    @objc_class("AVPlayerItem") priv fn item_class() -> objc.ObjcClass
+    @objc_class("AVPlayerItemVideoOutput") priv fn output_class() -> objc.ObjcClass
+    @objc("stringWithUTF8String:") priv fn string(c: objc.ObjcClass, text: std.ffi.CStr) -> objc.Id<objc.AnyObj>
+    @objc("URLWithString:") priv fn url(c: objc.ObjcClass, text: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("numberWithUnsignedInt:") priv fn number(c: objc.ObjcClass, n: u32) -> objc.Id<objc.AnyObj>
+    @objc("dictionaryWithObject:forKey:") priv fn dictionary(c: objc.ObjcClass, value: objc.Id<objc.AnyObj>, key: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("alloc") priv fn alloc(c: objc.ObjcClass) -> Unready
+    @objc("initWithPixelBufferAttributes:") priv fn init_output(o: Unready, attributes: objc.Id<objc.AnyObj>) -> objc.Retained<objc.AnyObj>
+    @objc("playerItemWithURL:") priv fn item(c: objc.ObjcClass, url: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("addOutput:") priv fn add_output(item: objc.Id<objc.AnyObj>, output: objc.Id<objc.AnyObj>)
+    @objc("playerWithPlayerItem:") priv fn player(c: objc.ObjcClass, item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
+    @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)
+    @objc("rate") priv fn rate(p: objc.Id<objc.AnyObj>) -> f32
+    @objc("status") priv fn status(item: objc.Id<objc.AnyObj>) -> i64
+    @objc("setVolume:") priv fn set_volume(p: objc.Id<objc.AnyObj>, volume: f32)
+    @objc("currentTime") priv fn current_time(p: objc.Id<objc.AnyObj>) -> CmTime
+    @objc("duration") priv fn duration(item: objc.Id<objc.AnyObj>) -> CmTime
+    @objc("seekToTime:toleranceBefore:toleranceAfter:") priv fn seek(p: objc.Id<objc.AnyObj>, move to: CmTime, move before: CmTime, move after: CmTime)
+    @objc("itemTimeForHostTime:") priv fn time_now(o: objc.Id<objc.AnyObj>, host: f64) -> CmTime
+    @objc("hasNewPixelBufferForItemTime:") priv fn has_pixels(o: objc.Id<objc.AnyObj>, move at: CmTime) -> bool
+    @objc("copyPixelBufferForItemTime:itemTimeForDisplay:") priv fn copy_pixels(o: objc.Id<objc.AnyObj>, move at: CmTime, shown: Option<std.ffi.MutPtr<u8>>) -> Option<Pixels>
+    priv fn host_time() -> f64 = "CACurrentMediaTime"
+    priv fn run_loop(mode: objc.Id<objc.AnyObj>, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    priv fn release_pixels(p: Pixels) = "CVPixelBufferRelease"
+    priv fn pixels_width(p: Pixels) -> u64 = "CVPixelBufferGetWidth"
+    priv fn pixels_height(p: Pixels) -> u64 = "CVPixelBufferGetHeight"
+    priv fn time_of(seconds: f64, scale: i32) -> CmTime = "CMTimeMakeWithSeconds"
+    priv fn seconds_of(move t: CmTime) -> f64 = "CMTimeGetSeconds"
+}
+
+/// The pixel format `BGRA`, which the window can draw.
+priv const BGRA: u32 = 0x42475241
+
+/// An open film. Call `close` at the end.
+pub linear struct Film {
+    priv player: objc.Retained<objc.AnyObj>,
+    priv item: objc.Retained<objc.AnyObj>,
+    priv output: objc.Retained<objc.AnyObj>,
+}
+
+/// Opens the film at `address`. The result is `None` when `address` is not an address.
+pub fn Film.open(address: str) -> Option<Film> needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    provide { std.mem.Arena } {
+        let made: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(address)
+        let .Some(text) = made else { return .None }
+        objc.with_autorelease_pool() {
+            let name = Av.string(Av.string_class(), text)
+            defer objc.end_autoreleased(move name)
+            let found = Av.url(Av.url_class(), name)
+            match move found {
+                .None => .None,
+                .Some(url) => {
+                    defer objc.end_autoreleased(move url)
+                    .Some(open_url(url))
+                },
+            }
+        }
+    }
+}
+
+/// Makes the place where the player puts its pictures.
+priv fn make_output() -> objc.Retained<objc.AnyObj> needs { Av, objc.AutoreleasePool } {
+    let key = Av.string(Av.string_class(), c"PixelFormatType")
+    let format = Av.number(Av.number_class(), BGRA)
+    let attributes = Av.dictionary(Av.dictionary_class(), format, key)
+    let output = Av.init_output(Av.alloc(Av.output_class()), attributes)
+    objc.end_autoreleased(move attributes)
+    objc.end_autoreleased(move format)
+    objc.end_autoreleased(move key)
+    output
+}
+
+priv fn open_url(url: objc.Id<objc.AnyObj>) -> Film needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    let output = make_output()
+    let item = Av.item(Av.item_class(), url)
+    let player = Av.player(Av.player_class(), item)
+    objc.with_id(output) { id => Av.add_output(item, id) }
+    let film = Film { player: objc.retain(player), item: objc.retain(item), output }
+    objc.end_autoreleased(move item)
+    objc.end_autoreleased(move player)
+    film
+}
+
+pub fn Film.play(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.play(p) } }
+pub fn Film.pause(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.pause(p) } }
+pub fn Film.is_playing(f: Film) -> bool needs { Av } { objc.with_id(f.player) { p => Av.rate(p) > 0.0f32 } }
+pub fn Film.set_volume(f: Film, volume: f32) needs { Av } { objc.with_id(f.player) { p => Av.set_volume(p, volume) } }
+/// AVPlayer cannot play this film.
+pub fn Film.failed(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 2 } }
+
+/// The position in seconds.
+pub fn Film.position(f: Film) -> f64 needs { Av } { objc.with_id(f.player) { p => Av.seconds_of(Av.current_time(p)) } }
+
+/// The length in seconds. It is 0 before the player knows it.
+pub fn Film.length(f: Film) -> f64 needs { Av } {
+    let seconds = objc.with_id(f.item) { i => Av.seconds_of(Av.duration(i)) }
+    if seconds > 0.0 { seconds } else { 0.0 }
+}
+
+pub fn Film.seek(f: Film, seconds: f64) needs { Av } {
+    objc.with_id(f.player) { p => Av.seek(p, Av.time_of(seconds, 600), Av.time_of(0.1, 600), Av.time_of(0.1, 600)) }
+}
+
+/// The picture for this moment, if it is a new one. Give it back with `release`.
+pub fn Film.picture(f: Film) -> Option<Pixels> needs { Av } {
+    objc.with_id(f.output) { o =>
+        let now = Av.time_now(o, Av.host_time())
+        if Av.has_pixels(o, now) { Av.copy_pixels(o, now, .None) } else { .None }
+    }
+}
+
+pub fn Pixels.size(p: Pixels) -> (u64, u64) needs { Av } { (Av.pixels_width(p), Av.pixels_height(p)) }
+pub fn Pixels.release(p: Pixels) needs { Av } { Av.release_pixels(p) }
+pub fn Pixels.address(p: Pixels) -> u64 { p.raw }
+
+pub fn Film.close(move f: Film) needs { Av, objc.ObjcArc } {
+    f.pause()
+    let Film { player, item, output } = f
+    objc.release(move output)
+    objc.release(move item)
+    objc.release(move player)
+}
+
+/// The clock of the player, in seconds.
+pub fn host_now() -> f64 needs { Av } { Av.host_time() }
+
+/// Lets the player do its work when the app has no window. A window does this itself.
+pub fn run_player_events() needs { Av, objc.AutoreleasePool } {
+    let mode = Av.string(Av.string_class(), c"kCFRunLoopDefaultMode")
+    let _ = Av.run_loop(mode, 0.004, false)
+    objc.end_autoreleased(move mode)
+}

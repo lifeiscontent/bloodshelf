@@ -12,6 +12,9 @@ pid=
 stop() { [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; } || :; pid=; }
 trap 'stop; rm -rf "$work"' EXIT
 (cd client && blood build -o "$work/client")
+# The Mac app builds while the videos are made.
+mac=
+[ "$(uname)" != Darwin ] || { (cd ../mac && blood build media_mac.shots.main -o "$work/mac") & mac=$!; }
 get() { "$work/client" get "$url$1"; }
 start() {
     "$server" --port 8667 --database "$work/library.db" "$work/videos" &
@@ -139,6 +142,23 @@ while get /api/items | grep -q '"title":"Newcomer"'; do
     sleep 1
 done
 echo "ok: the running server follows the changes in the directory"
+
+# The Mac app must show the film with its true colours, and must save the position on the server. The
+# script plays the film for some seconds, goes 30 s forward, and leaves the player.
+if [ -n "$mac" ]; then
+    wait "$mac"
+    "$work/mac" "$url" shots "$(id_of Fractal)" "$id"
+    "$bmpeg" -v error -i shots/player.png "$work/player.ppm"
+    set -- $(sed -n 2p "$work/player.ppm" | tr -d '\000')
+    head=$(head -n 3 "$work/player.ppm" | wc -c)
+    # This point is in the second bar, which is green.
+    at=$((head + ($2 * 2 / 5 * $1 + $1 / 4) * 3 + 1))
+    green=$(od -An -tu1 -j "$at" -N 1 "$work/player.ppm" | tr -d ' ')
+    [ "$green" -gt 205 ] && [ "$green" -lt 230 ] || { echo "The green in the Mac app is $green." >&2; exit 1; }
+    saved=$(get /api/items | sed -E "s/.*\"id\":$id,[^}]*\"position_ms\":([0-9]+).*/\1/")
+    [ "$saved" -gt 30000 ] && [ "$saved" -lt 40000 ] || { echo "The Mac app saved the position $saved." >&2; exit 1; }
+    echo "ok: the Mac app plays a film and saves its position"
+fi
 
 "$work/client" put "$url/api/items/$id/position" '{"position_ms":30000}'
 stop

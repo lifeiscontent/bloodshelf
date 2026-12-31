@@ -1,0 +1,149 @@
+/// Talks to the media server. The work is done in other threads, thus the window never waits.
+namespace media_mac
+
+@derive(std.Json, Eq, Show)
+pub struct Item {
+    pub id: i64,
+    pub title: str,
+    pub year: Option<i64>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub duration_ms: i64,
+    pub height: i64,
+    pub position_ms: i64,
+    pub resume_ms: i64,
+    pub finished: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Series { pub title: str, pub episodes: Vec<Item> }
+
+@derive(std.Json, Eq, Show)
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [] }
+
+@derive(std.Json, Eq, Show)
+priv struct Details { plot: str }
+
+@derive(std.Json)
+priv struct Position { position_ms: i64 }
+
+/// The shape that a picture gets.
+@derive(Copy, Eq, Show)
+pub enum Shape { Poster, Wide, Scene }
+
+pub enum Ask {
+    Home
+    /// `key` is the address of the picture on the server.
+    Picture { key: str, shape: Shape }
+    Plot { id: i64 }
+    Next { id: i64 }
+    Save { id: i64, position_ms: i64 }
+}
+
+pub enum Answer {
+    Home { home: Home }
+    /// The pixels are RGBA. There are none when the server has no such picture.
+    Picture { key: str, width: u64, height: u64, pixels: Vec<u8> }
+    Plot { id: i64, text: str }
+    Next { item: Item }
+    Trouble { text: str }
+}
+
+priv const MAX_PIXELS: u64 = 40_000_000
+/// The colour of the page, into which the large picture fades.
+pub const NIGHT: u32 = 0x0F2429
+
+priv fn fetch(url: str) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 20_000 }))?.filter_status_ok()?.body
+}
+
+/// Decodes a JPEG or PNG picture to a width, a height and RGB samples.
+priv fn decode_picture(data: [u8]) -> Option<(u64, u64, Vec<u8>)> {
+    if data.len() < 12 { return .None }
+    if data[0] == 0xff {
+        let made: Option<jpeg.Image> = try jpeg.decode(data, MAX_PIXELS)
+        let .Some(i) = made else { return .None }
+        return .Some((i.width, i.height, i.rgb.clone()))
+    }
+    let made: Option<png.Image> = try png.decode(data, MAX_PIXELS)
+    let .Some(i) = made else { return .None }
+    .Some((i.width, i.height, i.rgb.clone()))
+}
+
+/// Cuts the middle of a picture to `shape`, and gives it as RGBA of the size that the window needs.
+@overflow(wrap)
+priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u8>) {
+    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64) }
+    // The largest part of the picture with the new shape.
+    let cut_w = std.num.min(w, h * to_w / to_h)
+    let cut_h = std.num.min(h, w * to_h / to_w)
+    let left = (w - cut_w) / 2
+    let top = (h - cut_h) / 4
+    let out: Vec<u8> = Vec.with_capacity(to_w * to_h * 4)
+    let night: [f32; 3] = [((NIGHT >> 16) & 255).to_f32(), ((NIGHT >> 8) & 255).to_f32(), (NIGHT & 255).to_f32()]
+    for y in 0..to_h {
+        let y0 = top + y * cut_h / to_h
+        let y1 = std.num.max(top + (y + 1) * cut_h / to_h, y0 + 1)
+        let down = y.to_f32() / to_h.to_f32()
+        for x in 0..to_w {
+            let x0 = left + x * cut_w / to_w
+            let x1 = std.num.max(left + (x + 1) * cut_w / to_w, x0 + 1)
+            let across = x.to_f32() / to_w.to_f32()
+            // How much of the picture stays, for text on the left and at the bottom.
+            let keep = if shape is .Scene { smooth(across, 0.0, 0.62) * 0.92 * smooth(1.0 - down, 0.0, 0.5) + 0.08 * smooth(1.0 - down, 0.02, 0.4) * smooth(across, 0.0, 0.15) } else { 1.0f32 }
+            for c in 0..3u64 {
+                let sum: u64 = 0
+                for sy in y0..y1 { for sx in x0..x1 { sum += rgb[(sy * w + sx) * 3 + c].to_u64() } }
+                let level = (sum / ((y1 - y0) * (x1 - x0))).to_f32()
+                out.push((level * keep + night[c] * (1.0 - keep)).to_u8())
+            }
+            out.push(255u8)
+        }
+    }
+    (to_w, to_h, out)
+}
+
+/// Goes from 0 to 1 between `from` and `to`, without a corner.
+priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
+    let t = std.f32.clamp((v - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn do_ask(server: str, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    match a {
+        .Home => .Some(.Home { home: http.Client.execute(http.ClientRequest.get("$server/api/home"))?.filter_status_ok()?.json<Home>()? }),
+        .Picture { key, shape } => {
+            let data = fetch("$server$key")?
+            let .Some((w, h, rgb)) = decode_picture(data) else { return .Some(.Picture { key: key.clone(), width: 0, height: 0, pixels: [] }) }
+            let (width, height, pixels) = make_pixels(rgb, w, h, shape)
+            .Some(.Picture { key: key.clone(), width, height, pixels })
+        },
+        .Plot { id } => .Some(.Plot { id, text: http.Client.execute(http.ClientRequest.get("$server/api/items/$id/details"))?.filter_status_ok()?.json<Details>()?.plot.clone() }),
+        .Next { id } => {
+            let res = http.Client.execute(http.ClientRequest.get("$server/api/items/$id/next"))?.filter_status_ok()?
+            if res.body.is_empty() { return .None }
+            .Some(.Next { item: res.json<Item>()? })
+        },
+        .Save { id, position_ms } => {
+            let _ = http.Client.execute(http.ClientRequest.put("$server/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
+            // The first page shows the new position.
+            .Some(.Home { home: http.Client.execute(http.ClientRequest.get("$server/api/home"))?.filter_status_ok()?.json<Home>()? })
+        },
+    }
+}
+
+/// Answers the questions of the window until `asks` closes.
+pub fn work(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>) needs { http.Client } {
+    loop {
+        let next: Option<Ask> = try asks.recv()
+        let .Some(a) = move next else { return }
+        let about = if a is .Picture { key, .. } { key.clone() } else { "" }
+        let made: Option<Option<Answer>> = try do_ask(server, move a)
+        match move made {
+            .Some(.Some(answer)) => { let _ = answers.try_send(move answer) },
+            .Some(.None) => {},
+            // One picture that is absent is not a trouble.
+            .None => { let _ = answers.try_send(if about.len() > 0 { .Picture { key: about, width: 0, height: 0, pixels: [] } } else { .Trouble { text: "The app cannot reach the server at $server." } }) },
+        }
+    }
+}

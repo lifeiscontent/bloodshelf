@@ -1,0 +1,25 @@
+/// Takes pictures of the pages for the tests. Usage: `shots ADDRESS DIRECTORY SHOW FILM`, with the ids
+/// of the first episode of a show and of a film. It makes no window, unless there is a fifth word.
+namespace media_mac.shots
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, media_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+        std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        let args = std.os.args()
+        if args.len() < 4 { return 2 }
+        let show: Option<i64> = try std.num.parse_i64(args[2])
+        let film: Option<i64> = try std.num.parse_i64(args[3])
+        let dir = args[1].clone()
+        media_mac.run(args[0], [
+            media_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+            media_mac.Step { seconds: 1.5, shot: "$dir/show.png", msg: .Some(.Back) },
+            media_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
+            media_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+            media_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Jump { by: 30.0 }) },
+            media_mac.Step { seconds: 1.5, shot: "$dir/jump.png", msg: .Some(.Back) },
+            media_mac.Step { seconds: 1.0, shot: "$dir/after.png" },
+        ], args.len() == 4)
+    }
+}

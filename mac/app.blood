@@ -1,0 +1,572 @@
+/// The window: its pages, and what each message changes. It does not talk to the server or to the
+/// player. It leaves orders for them in the state, and `main.blood` carries them out.
+namespace media_mac
+
+@derive(Copy, Eq, Show)
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player }
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Open { id: i64 }
+    /// `id` is the first episode of the show.
+    OpenShow { id: i64 }
+    Play { id: i64, fresh: bool }
+    Back
+    Slide { rack: u64, right: bool }
+    Toggle
+    Jump { by: f32 }
+    Seek { part: f32 }
+    Mute
+    Full
+    Wake
+}
+
+/// What the player must do.
+@derive(Copy, Eq, Show)
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close }
+
+@derive(Copy)
+pub struct Loaded { pub image: ui.ImageId }
+
+pub struct Playing {
+    pub item: Item,
+    pub position: f64 = 0.0,
+    pub length: f64 = 0.0,
+    pub playing: bool = true,
+    pub muted: bool = false,
+    /// The player has a picture to show.
+    pub ready: bool = false,
+    /// The moment of the last movement of the pointer. The controls go away some time after it.
+    pub woke: f64 = 0.0,
+    pub quiet: bool = false,
+    pub trouble: str = "",
+    pub width: u64 = 16,
+    pub height: u64 = 9,
+}
+
+pub struct State {
+    pub home: Home = Home {},
+    pub loaded: bool = false,
+    pub trouble: str = "",
+    pub pictures: std.Map<str, Loaded> = std.Map.new(),
+    pub plots: std.Map<i64, str> = std.Map.new(),
+    pub pages: Vec<Page> = [],
+    /// The first card that each rack shows.
+    pub starts: [u64; 3] = [0; 3],
+    /// The open film, or nothing.
+    pub film: Vec<Playing> = [],
+    pub orders: Vec<Order> = [],
+    pub now: f64 = 0.0,
+}
+
+priv const NIGHT_C: ui.Color = ui.Color.from_rgb(0x0F2429, 1.0)
+priv const BENCH: ui.Color = ui.Color.from_rgb(0x1A363C, 1.0)
+priv const SHELF: ui.Color = ui.Color.from_rgb(0x2A4C53, 1.0)
+priv const GLASS: ui.Color = ui.Color.from_rgb(0xD5E4E4, 1.0)
+priv const LABEL: ui.Color = ui.Color.from_rgb(0xFFFDF5, 1.0)
+priv const SOFT: ui.Color = ui.Color.from_rgb(0xB4C8CA, 1.0)
+priv const BLOOD: ui.Color = ui.Color.from_rgb(0xC8102E, 1.0)
+/// The faces that `main.blood` loads.
+pub const HEAVY: u8 = 16
+pub const BOLD: u8 = 17
+pub const MEDIUM: u8 = 18
+priv const SIDE: f32 = 44.0
+priv const GAP: f32 = 14.0
+/// The seconds before the controls go away.
+pub const QUIET_AFTER: f64 = 2.8
+
+pub fn poster_key(id: i64) -> str { "/media/$id/poster" }
+pub fn wide_key(id: i64) -> str { "/media/$id/backdrop" }
+pub fn still_key(id: i64) -> str { "/media/$id/still" }
+/// The server ignores what comes after `?`. The key is different, because the shape is different.
+pub fn scene_key(id: i64) -> str { "/media/$id/backdrop?scene" }
+
+pub fn find_item(h: Home, id: i64) -> Option<Item> {
+    for i in h.films { if i.id == id { return .Some(i.clone()) } }
+    for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
+    .None
+}
+
+priv fn find_show(h: Home, id: i64) -> Option<Series> {
+    for s in h.shows { if s.episodes[0].id == id { return .Some(s.clone()) } }
+    .None
+}
+
+/// The episode that the button of a show plays.
+priv fn next_of(h: Home, s: Series) -> Item {
+    for i in h.up_next { if i.season.is_some() && i.title == s.title { return i.clone() } }
+    for e in s.episodes { if !e.finished { return e.clone() } }
+    s.episodes[0].clone()
+}
+
+priv fn picture_of(s: State, key: str) -> ui.ImageId {
+    let found: Option<Loaded> = try s.pictures.get(key)
+    if found is .Some(p) { p.image } else { ui.ImageId.none() }
+}
+
+priv fn plot_of(s: State, id: i64) -> str {
+    let found: Option<str> = try s.plots.get(id)
+    found ?? ""
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn name_of(i: Item) -> str {
+    let .Some(season) = i.season else { return i.title.clone() }
+    "${i.title} S${two(season)}E${two(i.episode ?? 0)}"
+}
+
+priv fn length_text(ms: i64) -> str {
+    let minutes = (ms + 30_000) / 60_000
+    if ms <= 0 { return "" }
+    if minutes < 1 { return "${std.num.max(ms / 1000, 1)} sec" }
+    if minutes < 60 { "$minutes min" } else { "${minutes / 60} hr ${minutes % 60} min" }
+}
+
+priv fn facts_of(i: Item) -> str {
+    let parts: Vec<str> = []
+    if i.year is .Some(y) { parts.push("$y") }
+    if i.duration_ms > 0 { parts.push(length_text(i.duration_ms)) }
+    if i.height > 0 { parts.push("${i.height}p") }
+    std.text.join(parts, ", ")
+}
+
+pub fn clock_text(seconds: f64) -> str {
+    let s = std.f64.max(seconds, 0.0).to_i64()
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+
+priv fn seen_of(i: Item) -> f32 {
+    if i.duration_ms <= 0 { return 0.0 }
+    std.f32.clamp(i.position_ms.to_f32() / i.duration_ms.to_f32(), 0.0, 1.0)
+}
+
+/// The item whose picture fills the top of the first page.
+pub fn hero_of(h: Home) -> Option<Item> {
+    if h.up_next.len() > 0 { return .Some(h.up_next[0].clone()) }
+    if h.films.len() > 0 { return .Some(h.films[0].clone()) }
+    if h.shows.len() > 0 { .Some(h.shows[0].episodes[0].clone()) } else { .None }
+}
+
+/// The pictures that the pages need now, the most important ones first.
+pub fn wanted(s: State) -> Vec<(str, Shape)> {
+    let out: Vec<(str, Shape)> = []
+    for p in s.pages {
+        match p {
+            .Details { id } => { out.push((scene_key(id), .Scene)); out.push((poster_key(id), .Poster)) },
+            .Show { id } => {
+                out.push((scene_key(id), .Scene))
+                if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } }
+            },
+            .Player => {},
+        }
+    }
+    if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
+    for i in s.home.up_next { out.push((wide_key(i.id), .Wide)) }
+    for show in s.home.shows { out.push((poster_key(show.episodes[0].id), .Poster)) }
+    for i in s.home.films { out.push((poster_key(i.id), .Poster)) }
+    out
+}
+
+/// The items whose description the pages need now.
+pub fn wanted_plots(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if hero_of(s.home) is .Some(i) { out.push(i.id) }
+    for p in s.pages {
+        match p { .Details { id } | .Show { id } => out.push(id), .Player => {} }
+    }
+    out
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Open { id } => s.pages.push(.Details { id }),
+        .OpenShow { id } => s.pages.push(.Show { id }),
+        .Play { id, fresh } => start(mut s, id, fresh),
+        .Back => {
+            let last: Option<Page> = try s.pages.pop()
+            if last is .Some(.Player) { s.orders.push(.Close) }
+        },
+        .Slide { rack, right } => {
+            if right { s.starts[rack] += 3 } else { s.starts[rack] = s.starts[rack].saturating_sub(3) }
+        },
+        .Toggle => {
+            if s.film.len() > 0 {
+                s.film[0].playing = !s.film[0].playing
+                s.orders.push(if s.film[0].playing { .Play } else { .Pause })
+            }
+            wake(mut s)
+        },
+        .Jump { by } => {
+            if s.film.len() > 0 {
+                s.film[0].position = std.f64.clamp(s.film[0].position + by.to_f64(), 0.0, std.f64.max(s.film[0].length - 0.5, 0.0))
+                s.orders.push(.Seek { seconds: s.film[0].position })
+            }
+            wake(mut s)
+        },
+        .Seek { part } => {
+            if s.film.len() > 0 {
+                s.film[0].position = part.to_f64() * s.film[0].length
+                s.orders.push(.Seek { seconds: s.film[0].position })
+            }
+            wake(mut s)
+        },
+        .Mute => {
+            if s.film.len() > 0 {
+                s.film[0].muted = !s.film[0].muted
+                s.orders.push(.Volume { level: if s.film[0].muted { 0.0 } else { 1.0 } })
+            }
+            wake(mut s)
+        },
+        .Full => cmds.fullscreen(),
+        .Wake => wake(mut s),
+    }
+    cmds
+}
+
+priv fn wake(mut s: State) {
+    if s.film.len() > 0 {
+        s.film[0].woke = s.now
+        s.film[0].quiet = false
+    }
+}
+
+/// Opens the player with the item `id`.
+pub fn start(mut s: State, id: i64, fresh: bool) {
+    let .Some(item) = find_item(s.home, id) else { return }
+    let from_ms = if fresh { 0i64 } else { item.resume_ms }
+    s.film = [Playing { item, position: from_ms.to_f64() / 1000.0, woke: s.now }]
+    s.orders.push(.Open { id, from_ms })
+    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
+}
+
+priv fn face(face: u8, size: f32) -> ui.Font { ui.Font { face, size_pt: size, explicit_face: true } }
+
+priv fn write(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// Draws a vial: a glass tube whose blood level shows how much of the video you watched.
+priv fn vial(mut v: ui.View<Msg>, key: str, w: f32, h: f32, level: f32) {
+    v.canvas(key, ui.Size { w, h }, { mut c, _t =>
+        let mid = w / 2.0
+        let inside = h - w
+        c.line(.{ x: mid, y: w * 0.35 }, .{ x: mid, y: inside + w * 0.4 }, ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x0A1A1E, 0.62), width: w - 2.0 })
+        if level > 0.0 {
+            let top = w * 0.4 + inside * (1.0 - level)
+            c.line(.{ x: mid, y: std.f32.min(top, inside + w * 0.35) }, .{ x: mid, y: inside + w * 0.4 }, ui.canvas.StrokeStyle { ink: BLOOD, width: w - 3.0 })
+        }
+        let glass = ui.canvas.StrokeStyle { ink: GLASS, width: 1.5 }
+        c.line(.{ x: 0.8, y: 0.0 }, .{ x: 0.8, y: h - mid }, glass)
+        c.line(.{ x: w - 0.8, y: 0.0 }, .{ x: w - 0.8, y: h - mid }, glass)
+        c.arc(.{ x: mid, y: h - mid }, mid - 0.8, 0.0, 3.1416, glass)
+    })
+}
+
+priv fn pill(mut v: ui.View<Msg>, key: str, text: str, solid: bool, move msg: Msg) {
+    let fill = if solid { BLOOD } else { SHELF }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(22.0, 11.0), corners: .Capsule, bg: .Some(fill), hover_bg: .Some(ui.Color.over_srgb(fill, LABEL, 0.14)),
+        pressed_bg: .Some(ui.Color.over_srgb(fill, NIGHT_C, 0.25)), color: .Some(LABEL), font: face(BOLD, 14.0), overlay: false,
+    })
+    v.button_box(key, text, .Hug, .Hug, st, move msg)
+}
+
+/// A card with a picture. It shows its name when it has no picture yet.
+priv fn card(mut v: ui.View<Msg>, s: State, n: u64, key: str, name: str, level: f32, w: f32, h: f32, move msg: Msg) {
+    let id = v.id_at("card", n)
+    let hover = v.is_hovered(id)
+    let box = v.style(ui.Style { bg: .Some(BENCH), radius: 8.0, clip_children: true, scale: if hover { 1.04 } else { 1.0 }, animate: true })
+    v.stack_at("card", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: box }) { mut v =>
+        v.on_click(move msg)
+        let picture = picture_of(s, key)
+        if !picture.is_none() {
+            let st = v.style(ui.Style { radius: 8.0, fade_enter: true })
+            v.image_styled("picture", ui.Size { w, h }, picture, st)
+        } else {
+            v.col("words", ui.Box { pad: ui.Insets.all(16.0), w: .Fixed { pt: w - 20.0 } }) { mut v => write(mut v, "name", name, face(HEAVY, 20.0), LABEL) }
+        }
+        if level > 0.0 {
+            v.row("level", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(9.0) }) { mut v => vial(mut v, "vial", 9.0, h * 0.4, level) }
+        }
+    }
+}
+
+struct Card { key: str, name: str, under: str, level: f32, msg: Msg }
+
+priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, title: str, cards: [Card], w: f32, h: f32, full: f32) {
+    if cards.is_empty() { return }
+    let fits = std.num.max(((full - SIDE * 2.0 + GAP) / (w + GAP)).to_u64(), 1)
+    let first = std.num.min(s.starts[n], cards.len().saturating_sub(fits))
+    v.col_at("rack", n, ui.Box { gap: 12.0, pad: ui.Insets { left: SIDE, top: 14.0, right: SIDE, bottom: 14.0, specified: true } }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            write(mut v, "title", title, face(BOLD, 19.0), LABEL)
+            if cards.len() > fits {
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                arrow(mut v, "back", "chevron.left", first > 0, .Slide { rack: n, right: false })
+                arrow(mut v, "more", "chevron.right", first + fits < cards.len(), .Slide { rack: n, right: true })
+            }
+        }
+        v.row("cards", ui.Box { gap: GAP }) { mut v =>
+            for i in first..std.num.min(first + fits, cards.len()) {
+                let c = cards[i]
+                v.col_ix(i, ui.Box { w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
+                    card(mut v, s, 0, c.key, c.name, c.level, w, h, c.msg)
+                    if c.under.len() > 0 {
+                        v.col("under", ui.Box { gap: 2.0 }) { mut v =>
+                            write(mut v, "name", c.name, face(BOLD, 14.0), LABEL)
+                            write(mut v, "facts", c.under, face(MEDIUM, 12.0), SOFT)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn arrow(mut v: ui.View<Msg>, key: str, symbol: str, works: bool, move msg: Msg) {
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(BENCH), hover_bg: .Some(SHELF), opacity: if works { 1.0 } else { 0.3 } })
+    v.row(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if works { v.on_click(move msg) }
+        v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL } })
+    }
+}
+
+/// The large picture, with the words `body` at its lower left. The picture already fades into the page.
+priv fn scene(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("scene", ui.Box { w: .Fill, h: .Fixed { pt: size.h }, style: clip }) { mut v =>
+        let picture = picture_of(s, scene_key(id))
+        if !picture.is_none() {
+            // The full height of the picture stays in view, thus no head is cut off. The left edge of the
+            // picture is the colour of the page. In a wide place, the picture is on the right.
+            let w = size.h * 16.0 / 9.0
+            let st = v.style(ui.Style { fade_enter: true })
+            v.row("cover", ui.Box { w: .Fill, h: .Fill, justify: if w < size.w { .End } else { .Start } }) { mut v => v.image_styled("picture", ui.Size { w, h: size.h }, picture, st) }
+        }
+        v.col("words", ui.Box { w: .Fill, h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: SIDE, top: 60.0, right: SIDE, bottom: 26.0, specified: true } }) { mut v => body(mut v) }
+    }
+}
+
+/// Cuts a long text between two words.
+priv fn shorten(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while end > 0 && text.byte(end) != ' ' { end -= 1 }
+    "${text[0..end]}…"
+}
+
+priv fn words(mut v: ui.View<Msg>, s: State, name: str, facts: str, id: i64, size: f32) {
+    v.col("about", ui.Box { w: .Fixed { pt: 560.0 }, gap: 10.0 }) { mut v =>
+        write(mut v, "name", name, face(HEAVY, size), LABEL)
+        write(mut v, "facts", facts, face(BOLD, 14.0), SOFT)
+        let plot = plot_of(s, id)
+        if plot.len() > 0 {
+            let st = v.style(ui.Style { font: ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, color: .Some(LABEL) })
+            v.text("plot", shorten(plot, 320), st)
+        }
+    }
+}
+
+priv fn play_buttons(mut v: ui.View<Msg>, i: Item, more: bool) {
+    v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        pill(mut v, "play", if i.resume_ms > 0 { "Resume at ${clock_text(i.resume_ms.to_f64() / 1000.0)}" } else { "Play" }, true, .Play { id: i.id, fresh: false })
+        if more { pill(mut v, "more", "Details", false, .Open { id: i.id }) } else if i.resume_ms > 0 { pill(mut v, "again", "Start over", false, .Play { id: i.id, fresh: true }) }
+    }
+}
+
+priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    v.scroll("home", ui.Box.fill()) { mut v =>
+        if hero_of(s.home) is .Some(i) {
+            scene(mut v, s, i.id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.68, 380.0) }) { mut v =>
+                words(mut v, s, name_of(i), facts_of(i), i.id, 54.0)
+                play_buttons(mut v, i, true)
+            }
+        }
+        let next: Vec<Card> = [Card {
+            key: wide_key(i.id), name: name_of(i), under: if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { facts_of(i) }, level: seen_of(i), msg: .Open { id: i.id },
+        } for i in s.home.up_next]
+        rack(mut v, s, 0, "Keep watching", next, 288.0, 162.0, size.w)
+        let shows: Vec<Card> = []
+        for show in s.home.shows {
+            let done: u64 = 0
+            for e in show.episodes { if e.finished { done += 1 } }
+            shows.push(Card { key: poster_key(show.episodes[0].id), name: show.title.clone(), under: "", level: done.to_f32() / show.episodes.len().to_f32(), msg: .OpenShow { id: show.episodes[0].id } })
+        }
+        rack(mut v, s, 1, "Shows", shows, 168.0, 252.0, size.w)
+        let films: Vec<Card> = [Card { key: poster_key(i.id), name: i.title.clone(), under: "", level: seen_of(i), msg: .Open { id: i.id } } for i in s.home.films]
+        rack(mut v, s, 2, "Films", films, 168.0, 252.0, size.w)
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
+    }
+}
+
+priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(i) = find_item(s.home, id) else { return }
+    scene(mut v, s, id, size) { mut v =>
+        v.row("sheet", ui.Box { gap: 36.0, align: .End }) { mut v =>
+            let picture = picture_of(s, poster_key(id))
+            if !picture.is_none() {
+                let st = v.style(ui.Style { radius: 10.0, fade_enter: true })
+                v.image_styled("poster", ui.Size { w: 200.0, h: 300.0 }, picture, st)
+            }
+            v.col("side", ui.Box { gap: 6.0 }) { mut v =>
+                words(mut v, s, name_of(i), facts_of(i), id, 50.0)
+                play_buttons(mut v, i, false)
+            }
+        }
+    }
+}
+
+priv fn draw_show(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(show) = find_show(s.home, id) else { return }
+    let next = next_of(s.home, show)
+    v.scroll("show", ui.Box.fill()) { mut v =>
+        scene(mut v, s, id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.62, 360.0) }) { mut v =>
+            words(mut v, s, show.title, if show.episodes.len() == 1 { "1 episode" } else { "${show.episodes.len()} episodes" }, id, 54.0)
+            v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                pill(mut v, "play", "${if next.resume_ms > 0 { "Resume" } else { "Play" }} season ${next.season ?? 1}, episode ${next.episode ?? 1}", true, .Play { id: next.id, fresh: false })
+            }
+        }
+        let season: i64 = -1
+        for n in 0..show.episodes.len() {
+            let e = show.episodes[n]
+            if (e.season ?? 0) != season {
+                season = e.season ?? 0
+                v.col_at("season", n, ui.Box { pad: ui.Insets { left: SIDE, top: 18.0, right: SIDE, bottom: 6.0, specified: true } }) { mut v =>
+                    write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, 19.0), LABEL)
+                }
+            }
+            v.col_at("line", n, ui.Box { pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 4.0, specified: true } }) { mut v => episode(mut v, s, e, std.f32.min(size.w - SIDE * 2.0, 900.0)) }
+        }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
+    }
+}
+
+priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(BENCH), hover_bg: .Some(SHELF), radius: 8.0, clip_children: true })
+    v.row("episode", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 108.0 }, gap: 20.0, align: .Center, pad: ui.Insets.all(9.0), style: st }) { mut v =>
+        v.on_click(.Open { id: e.id })
+        v.stack("shot", ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 90.0 } }) { mut v =>
+            let picture = picture_of(s, still_key(e.id))
+            if !picture.is_none() {
+                let round = v.style(ui.Style { radius: 5.0, fade_enter: true })
+                v.image_styled("picture", ui.Size { w: 160.0, h: 90.0 }, picture, round)
+            }
+        }
+        write(mut v, "number", "${e.episode ?? 0}", face(HEAVY, 22.0), LABEL)
+        write(mut v, "name", "Episode ${e.episode ?? 0}", face(BOLD, 15.0), LABEL)
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "Resume at ${clock_text(e.resume_ms.to_f64() / 1000.0)}" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.0), SOFT)
+        vial(mut v, "vial", 10.0, 84.0, if e.finished { 1.0 } else { seen_of(e) })
+    }
+}
+
+priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+    v.stack("player", ui.Box { style: black, ..ui.Box.fill() }) { mut v =>
+        v.on_input({ move e => match e.kind {
+            .Move => .Send(.Wake),
+            .Down { button: .Left, clicks } => .Send(if clicks == 2 { .Full } else { .Toggle }),
+            _ => .Pass,
+        } })
+        if f.ready {
+            // The film keeps its shape.
+            let shape = f.width.to_f32() / std.f32.max(f.height.to_f32(), 1.0)
+            let w = std.f32.min(size.w, size.h * shape)
+            v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("film", ui.Size { w, h: w / shape }, ui.ImageId.external(FILM)) }
+        }
+        if !f.quiet || !f.playing || f.trouble.len() > 0 { controls(mut v, f, size) }
+    }
+    v.key(.Space, ui.Mods {}, .Toggle)
+    v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
+    v.key(.Right, ui.Mods {}, .Jump { by: 30.0 })
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
+}
+
+/// The place where the player puts the film.
+pub const FILM: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+
+priv fn key_button(mut v: ui.View<Msg>, key: str, symbol: str, move msg: Msg) {
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.18)) })
+    v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.icon("icon", symbol, ui.Size { w: 22.0, h: 22.0 }, ui.IconSpec { weight: 2, tint: .Color { color: LABEL } })
+    }
+}
+
+priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
+    // The controls are above the picture of the film.
+    let over = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true })
+    v.col("controls", ui.Box { style: over, ..ui.Box.fill() }) { mut v =>
+        let shade = ui.Color.srgb(0, 0, 0, 0.88)
+        let none = ui.Color.srgb(0, 0, 0, 0.0)
+        let top = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: shade, to: none, vertical: true }) })
+        v.row("top", ui.Box { h: .Fixed { pt: 170.0 }, pad: ui.Insets { left: SIDE - 10.0, top: 22.0, right: SIDE, bottom: 0.0, specified: true }, gap: 12.0, style: top }) { mut v =>
+            key_button(mut v, "back", "chevron.left", .Back)
+            v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { name_of(f.item) }, face(BOLD, 19.0), LABEL)
+            }
+        }
+        v.rect("middle", ui.Box.fill())
+        let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })
+        v.col("bottom", ui.Box { gap: 4.0, pad: ui.Insets { left: SIDE, top: 130.0, right: SIDE, bottom: 18.0, specified: true }, style: bottom }) { mut v =>
+            let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }
+            let long = size.w - SIDE * 2.0
+            v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                v.canvas("line", ui.Size { w: long, h: 22.0 }, { mut c, _t =>
+                    c.line(.{ x: 3.0, y: 11.0 }, .{ x: long - 3.0, y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.35), width: 5.0 })
+                    if part > 0.0 { c.line(.{ x: 3.0, y: 11.0 }, .{ x: 3.0 + (long - 6.0) * part, y: 11.0 }, ui.canvas.StrokeStyle { ink: BLOOD, width: 5.0 }) }
+                    c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 11.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: LABEL, width: 7.0 })
+                })
+                v.on_input({ move e => match e.kind {
+                    .Down { button: .Left, .. } => .Send(.Seek { part: std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0) }),
+                    .Move => .Send(.Wake),
+                    _ => .Pass,
+                } })
+            }
+            v.row("keys", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                key_button(mut v, "toggle", if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
+                key_button(mut v, "rewind", "gobackward.10", .Jump { by: -10.0 })
+                key_button(mut v, "skip", "goforward.30", .Jump { by: 30.0 })
+                key_button(mut v, "mute", if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
+                write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), LABEL)
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                key_button(mut v, "full", "arrow.up.left.and.arrow.down.right", .Full)
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let night = v.style(ui.Style { bg: .Some(NIGHT_C) })
+    v.stack("root", ui.Box { style: night, ..ui.Box.fill() }) { mut v =>
+        if s.pages.is_empty() {
+            if s.home.films.is_empty() && s.home.shows.is_empty() {
+                v.col("empty", ui.Box { pad: ui.Insets.all(SIDE * 2.0), gap: 12.0 }) { mut v =>
+                    write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
+                    if s.trouble.len() > 0 { write(mut v, "trouble", s.trouble, face(MEDIUM, 17.0), SOFT) }
+                    else if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
+                }
+            } else { draw_home(mut v, s, size) }
+        } else {
+            let page = s.pages[s.pages.len() - 1]
+            match page {
+                .Details { id } => draw_details(mut v, s, id, size),
+                .Show { id } => draw_show(mut v, s, id, size),
+                .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size) } },
+            }
+            if page != .Player {
+                let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(ui.Color.srgb(15, 36, 41, 0.8)), hover_bg: .Some(SHELF) })
+                v.row("back-place", ui.Box { pad: ui.Insets { left: SIDE - 6.0, top: 20.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.row("back", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
+                        v.on_click(.Back)
+                        v.icon("icon", "chevron.left", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
+                    }
+                }
+            }
+            v.key(.Escape, ui.Mods {}, .Back)
+        }
+    }
+}

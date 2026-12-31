@@ -1,0 +1,214 @@
+/// The program: connects the window, the server and the player.
+namespace media_mac
+
+priv const SAVE_EVERY: f64 = 5.0
+
+/// One step of a script. The tests use a script in place of a person.
+pub struct Step { pub seconds: f64, pub msg: Option<Msg> = .None, pub shot: str = "" }
+
+/// Usage: `blood-media [ADDRESS]`. The address is that of the media server.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+        std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        let args = std.os.args()
+        run(if args.len() > 0 { args[0].clone() } else { "http://localhost:8666" }, [], false)
+    }
+}
+
+/// Runs the app. With a script, it stops after the last step. When `hidden` is true, it has no window.
+pub fn run(server: str, script: [Step], hidden: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, http.Client } {
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
+    let code: u8 = 0
+    scope {
+        // These threads load the pictures and the texts.
+        let first = fork { work(server, asks, answers) }
+        let second = fork { work(server, asks, answers) }
+        let third = fork { work(server, asks, answers) }
+        let fourth = fork { work(server, asks, answers) }
+        code = window(server, asks, answers, script, hidden)
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move third)
+        std.tasks.Task.join_ok(move fourth)
+    }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move answers)
+    code
+}
+
+priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
+    let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
+    let sh = ui.Window.open(1180.0, 760.0, "Blood Media", ui.tokens.Theme.Dark, mode)
+    if sh.is_open() {
+        let _ = sh.font(HEAVY, "Avenir Next Heavy", 3u8)
+        let _ = sh.font(BOLD, "Avenir Next", 2u8)
+        let _ = sh.font(MEDIUM, "Avenir Next", 1u8)
+    }
+    sh
+}
+
+/// Puts an answer of the server into the state.
+priv fn take(mut s: State, mut sh: ui.Window, move a: Answer) needs { ui.WindowHost } {
+    match move a {
+        .Home { home } => {
+            s.home = move home
+            s.loaded = true
+            s.trouble = ""
+        },
+        .Picture { key, width, height, pixels } => {
+            let image = if pixels.is_empty() { ui.ImageId.none() } else { sh.upload_image(pixels, width, height) }
+            let _ = s.pictures.put(move key, Loaded { image })
+        },
+        .Plot { id, text } => { let _ = s.plots.put(id, move text) },
+        .Next { item } => {
+            // The person can leave the player while the server looks for the next episode.
+            if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
+        },
+        .Trouble { text } => { s.trouble = move text },
+    }
+}
+
+/// Asks the server for what the pages need and do not have.
+priv fn ask_missing(s: State, asks: std.sync.Channel<Ask>, mut asked: std.Set<str>) {
+    for w in wanted(s) {
+        if asked.contains(w.0) { continue }
+        let _ = asked.insert(w.0.clone())
+        let _ = asks.try_send(.Picture { key: w.0.clone(), shape: w.1 })
+    }
+    for id in wanted_plots(s) {
+        let name = "plot $id"
+        if asked.contains(name) { continue }
+        let _ = asked.insert(name)
+        let _ = asks.try_send(.Plot { id })
+    }
+}
+
+priv fn save(s: State, asks: std.sync.Channel<Ask>) {
+    if s.film.is_empty() || !s.film[0].ready { return }
+    let _ = asks.try_send(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
+}
+
+priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, script: [Step], hidden: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool } {
+    let sh = open_window(hidden)
+    if !sh.is_open() { return 2 }
+    let s = State {}
+    let w = ui.Scene.open<Msg>(256, 1180.0, 760.0)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 8.5 }
+    let asked: std.Set<str> = std.Set.new()
+    let film: Vec<Film> = Vec.new_linear<Film>()
+    let saved = 0.0
+    let step: u64 = 0
+    let step_at = host_now()
+    let _ = asks.try_send(.Home)
+    loop {
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, draw, on)
+        }
+        if !open { break }
+        s.now = host_now()
+        if hidden {
+            run_player_events()
+            // A display moves the animations. Without a window there is no display.
+            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, draw, on)
+        }
+        loop {
+            let got: Option<Answer> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+            let .Some(a) = move got else { break }
+            take(mut s, mut sh, move a)
+            w.invalidate()
+        }
+        ask_missing(s, asks, mut asked)
+        if s.orders.len() > 0 { w.invalidate() }
+        for o in std.mem.replace(mut s.orders, []) {
+            match o {
+                .Open { id, from_ms } => {
+                    close_all(mut film)
+                    if Film.open("$server/media/$id/film.m3u8") is .Some(f) { film.push_linear(move f) }
+                    if film.len() > 0 {
+                        if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
+                        if script.len() > 0 { film[0].set_volume(0.0f32) }
+                        film[0].play()
+                    }
+                    saved = s.now
+                },
+                .Play => { if film.len() > 0 { film[0].play() } },
+                .Pause => {
+                    if film.len() > 0 { film[0].pause() }
+                    save(s, asks)
+                },
+                .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
+                .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
+                .Close => {
+                    save(s, asks)
+                    close_all(mut film)
+                    sh.clear_external(FILM)
+                    s.film.clear()
+                },
+            }
+        }
+        if film.len() > 0 && s.film.len() > 0 {
+            if film[0].picture() is .Some(p) {
+                if sh.bind_external(FILM, .PixelBuffer, p.address(), false) {
+                    let size = p.size()
+                    s.film[0].ready = true
+                    s.film[0].width = size.0
+                    s.film[0].height = size.1
+                }
+                p.release()
+                s.film[0].position = film[0].position()
+                w.invalidate()
+            }
+            s.film[0].length = film[0].length()
+            if film[0].failed() && s.film[0].trouble.is_empty() {
+                s.film[0].trouble = "The player cannot play this video."
+                w.invalidate()
+            }
+            if s.film[0].playing && !s.film[0].quiet && s.now - s.film[0].woke > QUIET_AFTER {
+                s.film[0].quiet = true
+                w.invalidate()
+            }
+            if s.film[0].playing && s.now - saved > SAVE_EVERY {
+                save(s, asks)
+                saved = s.now
+            }
+            if s.film[0].ready && s.film[0].playing && s.film[0].length > 0.0 && film[0].position() >= s.film[0].length - 0.05 {
+                s.film[0].playing = false
+                s.film[0].position = s.film[0].length
+                save(s, asks)
+                if s.film[0].item.season.is_some() { let _ = asks.try_send(.Next { id: s.film[0].item.id }) }
+                w.invalidate()
+            }
+        }
+        let kind = w.step_host_with(s, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
+        }
+        if step < script.len() && s.now - step_at > script[step].seconds {
+            if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
+            if script[step].msg is .Some(m) {
+                let _ = on(mut s, m, ui.Cmds.new<Msg>())
+                w.invalidate()
+            }
+            step += 1
+            step_at = s.now
+            if step == script.len() { break }
+        }
+    }
+    save(s, asks)
+    Vec.drain_with(move film) { move f => f.close() }
+    sh.close()
+    0
+}
+
+priv fn close_all(mut film: Vec<Film>) needs { Av, objc.ObjcArc } {
+    while film.len() > 0 {
+        let last: Option<Film> = try film.pop_linear()
+        if move last is .Some(f) { f.close() }
+    }
+}
