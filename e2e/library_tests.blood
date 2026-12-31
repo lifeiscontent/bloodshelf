@@ -32,8 +32,11 @@ test "a vial opens the details, and then the player with the stream of that vide
         page.locator("#start").click()?
         page.wait_for_function("document.getElementById('player').open")?
         assert page.eval<str>("document.getElementById('video').getAttribute('src')")?.starts_with("/media/")
-        page.by_role("button").named("Close").click()?
-        page.wait_for_function("!document.getElementById('player').open")?
+        page.locator("#close").click()?
+        // The page that opened the player is there again, and Close goes back to the library.
+        page.wait_for_function("!document.getElementById('player').open && document.getElementById('details').open")?
+        page.locator("#back").click()?
+        page.wait_for_function("!document.querySelector('dialog[open]')")?
         assert page.page_errors()?.is_empty()
     }
 }

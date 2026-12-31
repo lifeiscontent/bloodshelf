@@ -112,6 +112,16 @@ for list in picture/list.m3u8 sound/1/list.m3u8 sound/2/list.m3u8; do
 done
 echo "ok: the HLS lists and all their parts are there"
 
+# A video without artwork shows one of its own frames. The colours must be those of the video: this
+# film is HD, whose colours are not those of a JPEG file.
+get "/media/$id/still/12" >"$work/still.jpg"
+"$bmpeg" -v error -i "$work/still.jpg" "$work/still.ppm"
+[ "$(head -n 2 "$work/still.ppm" | tr '\n' ' ')" = "P6 320 180 " ]
+# The second bar is green. A browser shows its level as 216, and the numbers of BT.601 give 255.
+green=$(tail -c +15 "$work/still.ppm" | od -An -tu1 -j $(((60 * 320 + 80) * 3 + 2)) -N 1 | tr -d ' ')
+[ "$green" -gt 205 ] && [ "$green" -lt 230 ] || { echo "The green of the frame is $green." >&2; exit 1; }
+echo "ok: the server takes a frame out of a video"
+
 # The running server must find a new file and lose a removed file.
 wait_for() {
     n=0

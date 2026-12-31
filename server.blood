@@ -106,12 +106,21 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             let .Some(text) = read_subtitles(path, (req.param(1) ?? "").replace(".vtt", ""))? else { return not_found() }
             http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
         },
-        9 | 10 | 22 => {
+        9 | 10 | 22 | 23 | 24 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id)? else { return not_found() }
             if req.route_id() == 9 { return http.Response.json(200, item_details(id, path)?) }
             // Many videos have no picture, thus this is not an error.
-            let .Some(picture) = (if req.route_id() == 10 { item_poster(id, path)? } else { item_backdrop(id, path)? }) else { return http.Response.no_content() }
+            let .Some(picture) = (match req.route_id() {
+                10 => item_poster(id, path)?,
+                22 => item_backdrop(id, path)?,
+                23 => item_still(id, path)?,
+                _ => {
+                    let second: Option<u32> = try std.num.parse_u32(req.param(1) ?? "")
+                    let .Some(at) = second else { return not_found() }
+                    preview(path, at.to_i64() * 1000)?
+                },
+            }) else { return http.Response.no_content() }
             let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
             http.Response.bytes(200, move picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=3600")
         },
@@ -194,6 +203,8 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Get, "/api/people", 17)?
         b.add(.Get, "/media/{id}/film.m3u8", 20)?
         b.add(.Get, "/media/{id}/backdrop", 22)?
+        b.add(.Get, "/media/{id}/still", 23)?
+        b.add(.Get, "/media/{id}/still/{second}", 24)?
         b.add(.Get, "/media/{id}/subtitles/{track}/list.m3u8", 21)?
         b.add(.Post, "/api/people", 18)?
         b.add(.Delete, "/api/people/{id}", 19)?

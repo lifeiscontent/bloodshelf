@@ -1,0 +1,189 @@
+/// Takes pictures out of the videos. A video without artwork then shows one of its own frames.
+///
+/// The server decodes only keyframes, because a keyframe needs no other frame.
+namespace blood_media
+
+/// The page shows a frame as a backdrop, thus it must fill a large part of a screen.
+priv const STILL_HEIGHT: u64 = 720
+priv const PREVIEW_HEIGHT: u64 = 180
+/// The size of the numbers in a JPEG file, from 1 (best) to 31 (smallest).
+priv const JPEG_QUALITY: u64 = 5
+/// Where to look for a good frame, in parts of 100 of the video. The start and the end are often black.
+priv const PLACES: [u64; 6] = [22, 35, 48, 12, 60, 74]
+/// The contrast that makes a frame good. A black or plain frame has almost none.
+priv const GOOD_CONTRAST: f64 = 34.0
+
+/// A frame with one full plane of light and two half planes of colour.
+priv struct Frame { width: u64, height: u64, planes: Vec<u8> }
+
+priv fn bad_frame(reason: str) -> BadMedia { BadMedia { reason: "frame: $reason" } }
+
+/// Makes one plane smaller. Each new sample is the average of the samples that it covers.
+@overflow(wrap)
+priv fn shrink(plane: [u8], w: u64, h: u64, to_w: u64, to_h: u64, mut out: Vec<u8>) {
+    for y in 0..to_h {
+        let top = y * h / to_h
+        let bottom = std.num.max((y + 1) * h / to_h, top + 1)
+        for x in 0..to_w {
+            let left = x * w / to_w
+            let right = std.num.max((x + 1) * w / to_w, left + 1)
+            let sum: u64 = 0
+            for row in top..bottom {
+                for sample in plane[row * w + left..row * w + right] { sum += sample.to_u64() }
+            }
+            out.push((sum / ((bottom - top) * (right - left))).to_u8())
+        }
+    }
+}
+
+/// Gives the frame in the shape of the video, with an even size and not higher than `height`.
+priv fn fit(f: Frame, shape_w: u64, shape_h: u64, height: u64) -> Frame {
+    let h = std.num.max(std.num.min(f.height, height) / 2 * 2, 2)
+    let w = std.num.max(h * shape_w / std.num.max(shape_h, 1) / 2 * 2, 2)
+    let light = f.width * f.height
+    let colour = light / 4
+    let planes: Vec<u8> = Vec.with_capacity(w * h * 3 / 2)
+    shrink(f.planes[0..light], f.width, f.height, w, h, mut planes)
+    shrink(f.planes[light..light + colour], f.width / 2, f.height / 2, w / 2, h / 2, mut planes)
+    shrink(f.planes[light + colour..light + colour * 2], f.width / 2, f.height / 2, w / 2, h / 2, mut planes)
+    Frame { width: w, height: h, planes }
+}
+
+/// Video uses the levels 16 to 235, and JPEG uses 0 to 255.
+priv fn stretch(mut f: Frame) {
+    let light = f.width * f.height
+    for n in 0..f.planes.len() {
+        let level = f.planes[n].to_i64()
+        let wide = if n < light { (level - 16) * 255 / 219 } else { (level - 128) * 255 / 224 + 128 }
+        f.planes[n] = std.num.clamp(wide, 0, 255).to_u8()
+    }
+}
+
+/// HD video makes its colours with the numbers of BT.709, and JPEG uses those of BT.601. Without this
+/// change, green is too light and skin is too red.
+priv fn to_jpeg_colours(mut f: Frame) {
+    let light = f.width * f.height
+    let (w, half) = (f.width / 2, light / 4)
+    for y in 0..f.height {
+        for x in 0..f.width {
+            let at = light + y / 2 * w + x / 2
+            let blue = f.planes[at].to_i64() - 128
+            let red = f.planes[at + half].to_i64() - 128
+            let spot = y * f.width + x
+            f.planes[spot] = std.num.clamp(f.planes[spot].to_i64() + (blue * 1016 + red * 1961) / 10000, 0, 255).to_u8()
+        }
+    }
+    for at in light..light + half {
+        let blue = f.planes[at].to_i64() - 128
+        let red = f.planes[at + half].to_i64() - 128
+        f.planes[at] = std.num.clamp((blue * 9899 - red * 1107) / 10000 + 128, 0, 255).to_u8()
+        f.planes[at + half] = std.num.clamp((red * 9834 - blue * 725) / 10000 + 128, 0, 255).to_u8()
+    }
+}
+
+/// The standard deviation of the light.
+priv fn contrast(f: Frame) -> f64 {
+    let sum = 0.0
+    let squares = 0.0
+    let count: u64 = 0
+    for n in 0..f.width * f.height / 7 {
+        let level = f.planes[n * 7].to_f64()
+        sum += level
+        squares += level * level
+        count += 1
+    }
+    let mean = sum / count.to_f64()
+    std.f64.max(squares / count.to_f64() - mean * mean, 0.0).sqrt()
+}
+
+/// Decodes the keyframe at or before `ms`. The result is `None` when the server cannot decode this codec.
+priv fn frame_at(media: remux.Media, ms: i64, height: u64) -> Option<Frame> needs { remux.Source } fails { BadMedia, remux.Error } {
+    let .Some(v) = media.tracks.find_index({ t => t.kind is .Video }) else { return .None }
+    let t = media.tracks[v]
+    if !(t.codec is .H264) { return .None }
+    let packets = media.packets_of([v])?
+    let _ = packets.seek(media, v, remux.TimeBase { num: 1, den: 1000 }.convert(ms, t.time_base))?
+    while packets.next(media)? is .Some(p) {
+        if !p.key { continue }
+        let (w, h) = (t.width.to_u64(), t.height.to_u64())
+        let decoder = avc.Decoder.new(t.codec_private, w, h) catch { avc.Error { reason } => fail bad_frame(reason) }
+        let planes = decoder.decode(p.data) catch { avc.Error { reason } => fail bad_frame(reason) }
+        let shape = if t.display_width > 0u32 && t.display_height > 0u32 { (t.display_width.to_u64(), t.display_height.to_u64()) } else { (w, h) }
+        let small = fit(Frame { width: w, height: h, planes }, shape.0, shape.1, height)
+        let colour = t.color ?? remux.Color {}
+        if !colour.full_range { stretch(mut small) }
+        // Browsers also use BT.709 for HD video that does not name its colours.
+        if colour.matrix == 1u16 || (colour.matrix == 2u16 && h >= 720) { to_jpeg_colours(mut small) }
+        return .Some(small)
+    }
+    .None
+}
+
+priv fn jpeg_of(f: Frame) -> Vec<u8> fails { BadMedia } {
+    jpeg.encode(f.width, f.height, f.planes, JPEG_QUALITY) catch { jpeg.Error { reason } => fail bad_frame(reason) }
+}
+
+/// Gives a small JPEG of the video at `ms`.
+pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { remux.file.OnDisk(path) } {
+        let media = remux.open() catch { e => fail bad(e) }
+        let found = frame_at(media, ms, PREVIEW_HEIGHT) catch {
+            BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+            e => fail bad(e),
+        }
+        let .Some(f) = found else { return .None }
+        .Some(jpeg_of(f)?)
+    }
+}
+
+/// Finds a frame that shows something, and gives it as a JPEG.
+priv fn best_frame(path: str, duration_ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { remux.file.OnDisk(path) } {
+        let media = remux.open() catch { e => fail bad(e) }
+        let best: Option<Frame> = .None
+        let most = -1.0
+        for place in PLACES {
+            let found = frame_at(media, duration_ms * place.to_i64() / 100, STILL_HEIGHT) catch {
+                BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+                e => fail bad(e),
+            }
+            let .Some(f) = found else { return .None }
+            let c = contrast(f)
+            if c > most {
+                most = c
+                best = .Some(move f)
+            }
+            if most >= GOOD_CONTRAST { break }
+        }
+        let .Some(f) = best else { return .None }
+        .Some(jpeg_of(f)?)
+    }
+}
+
+@derive(sql.Row)
+priv struct Still { duration_ms: i64, stamp: str, stored: Option<str>, picture: Option<Vec<u8>> }
+
+/// Gives the frame that represents the item `id`. The server makes it once and keeps it, until the
+/// file changes. An empty picture means that the server cannot decode this video.
+pub fn item_still(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let rows = sql"""
+        SELECT i.duration_ms, i.stamp, s.stamp AS stored, s.picture FROM items i LEFT JOIN stills s ON s.item = i.id WHERE i.id = $id
+        """.query_as<Still>()?
+    let last: Option<Still> = try rows.pop()
+    let .Some(row) = last else { return .None }
+    let stamp = row.stamp.clone()
+    if row.picture is .Some(kept) && row.stored == .Some(stamp.clone()) {
+        return if kept.len() > 0 { .Some(kept.clone()) } else { .None }
+    }
+    let made: Option<Vec<u8>> = .None
+    try { made = best_frame(path, row.duration_ms)? } catch {
+        BadMedia { .. } => { made = .None },
+        std.sys.IoError { kind, path: at } => fail std.sys.IoError { kind, path: at.clone() },
+    }
+    let picture = made ?? []
+    let _ = sql"""
+        INSERT INTO stills(item, stamp, picture) VALUES($id, $stamp, $picture)
+        ON CONFLICT(item) DO UPDATE SET stamp = excluded.stamp, picture = excluded.picture
+        """.exec()?
+    if picture.len() > 0 { .Some(picture) } else { .None }
+}

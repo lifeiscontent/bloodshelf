@@ -71,6 +71,7 @@ h1 { margin-right: auto; font-size: 1.6rem; font-weight: 800; letter-spacing: -.
 .card.wide .words, .card.pictured .words { background: linear-gradient(to top, #0a1a1ef2, #0a1a1e00); }
 .card.pictured:not(.wide) .words { opacity: 0; transition: opacity .25s; }
 .card.pictured:hover .words, .card.pictured:focus-visible .words { opacity: 1; }
+.card.framed .words { align-content: end; background: linear-gradient(to top, #0a1a1ef2 10%, #0a1a1e00 75%); }
 .name { font-size: 1.05rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .words .facts { color: var(--soft); font-size: .82rem; }
 
@@ -83,13 +84,17 @@ img { transition: opacity .5s; }
 #note[hidden] + #hero[hidden] + #racks:empty { min-height: 60dvh; }
 
 dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; padding: 0; border: 0; background: var(--night); color: var(--label); overflow-y: auto; overscroll-behavior: contain; }
-dialog[open] { animation: arrive .32s var(--ease); }
+dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
+/* A card grows into its page. The browser moves the picture between the two places. */
+::view-transition-group(art) { animation-duration: .42s; animation-timing-function: var(--ease); overflow: clip; border-radius: 8px; }
+::view-transition-old(art), ::view-transition-new(art) { width: 100%; height: 100%; object-fit: cover; object-position: center 25%; }
 @keyframes arrive { from { opacity: 0; transform: translateY(1.2rem); } }
 .bar { position: absolute; z-index: 3; top: 1.1rem; right: var(--side); }
 .round { padding: .6rem 1.2rem; border: 0; border-radius: 3rem; background: #0f2429d0; color: var(--label); font-weight: 700; }
 .round:hover { background: var(--shelf); }
 #details .scene { min-height: 100dvh; padding: 6rem var(--side) 3.5rem; }
 #details .scene::after { background: linear-gradient(to top, #0f2429 4%, #0f242966 55%, #0f242900), linear-gradient(to right, #0f2429f5 20%, #0f2429c9 62%, #0f242900 92%); }
+.sheet.bare { grid-template-columns: minmax(0, 44rem); } .sheet.bare #art { display: none; }
 .sheet { display: grid; grid-template-columns: minmax(9rem, 17rem) minmax(0, 44rem); gap: 2rem clamp(1.5rem, 4vw, 4rem); align-items: end; }
 #art { position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: 10px; background: linear-gradient(160deg, var(--shelf), var(--bench)); box-shadow: 0 20px 50px #04101399; }
 #art img { width: 100%; height: 100%; object-fit: cover; }
@@ -97,22 +102,40 @@ dialog[open] { animation: arrive .32s var(--ease); }
 #plot { max-width: 60ch; margin-top: 1.1rem; font-size: 1.1rem; line-height: 1.6; white-space: pre-line; }
 #details .actions { margin-top: 1.7rem; }
 #credit { margin-top: 1.5rem; color: var(--soft); font-size: .82rem; }
-@media (max-width: 40rem) { .sheet { grid-template-columns: 1fr; gap: 1.5rem; } #art { width: 9rem; } #hero { min-height: 72dvh; } #hero .actions, #details .actions { display: grid; } }
+@media (max-width: 40rem) { .episode .facts { grid-column: 3; } .episode .shot { grid-row: span 2; } .episode { row-gap: 0; } .sheet { grid-template-columns: 1fr; gap: 1.5rem; } #art { width: 9rem; } #hero { min-height: 72dvh; } #hero .actions, #details .actions { display: grid; } }
 
+#series .scene { min-height: min(64dvh, 38rem); padding: 6rem var(--side) 2rem; }
+#series-title { max-width: 18ch; font-size: clamp(2.4rem, 6vw, 4.6rem); font-weight: 800; line-height: .98; letter-spacing: -.045em; overflow-wrap: anywhere; }
+#series-facts { margin-top: .9rem; color: var(--soft); font-weight: 600; }
+#series-plot { max-width: 60ch; margin-top: .9rem; }
+#series .actions { margin-top: 1.5rem; }
 .sheet-series { padding: 5rem var(--side) 4rem; }
+#seasons { padding-top: 1.5rem; }
 .sheet-series > h2 { margin-bottom: 2rem; font-size: clamp(2.2rem, 5.5vw, 4rem); font-weight: 800; line-height: 1; letter-spacing: -.04em; }
 .sheet-series h3 { margin-bottom: .8rem; font-size: 1.2rem; }
-.sheet-series ol, #people-list { list-style: none; margin: 0 0 2.5rem; padding: 0; max-width: 48rem; display: grid; gap: .5rem; }
-.episode { position: relative; width: 100%; display: grid; grid-template-columns: 2.2rem 1fr auto; align-items: center; gap: 1rem; padding: 1.1rem 2.4rem 1.1rem 1.2rem; border: 0; border-radius: 8px; background: var(--bench); font-weight: 600; text-align: left; transition: background .2s; }
+.sheet-series ol, #people-list { list-style: none; margin: 0 0 2.5rem; padding: 0; max-width: 60rem; display: grid; gap: .5rem; }
+.episode { position: relative; width: 100%; display: grid; grid-template-columns: clamp(7.5rem, 24vw, 13rem) 1.6rem 1fr auto; align-items: center; gap: clamp(.7rem, 2vw, 1.4rem); padding: .6rem 2.6rem .6rem .6rem; border: 0; border-radius: 8px; background: var(--bench); font-weight: 600; text-align: left; transition: background .2s; }
 .episode:hover { background: var(--shelf); }
 .episode .vial { right: .9rem; top: .7rem; bottom: .7rem; height: auto; }
+.shot { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 5px; background: linear-gradient(120deg, var(--shelf), var(--night)); }
+.shot img { width: 100%; height: 100%; object-fit: cover; transition: opacity .5s, transform .5s var(--ease); }
+.episode:hover .shot img { transform: scale(1.05); }
 .episode .facts { color: var(--soft); font-size: .9rem; }
 .number { font-size: 1.4rem; font-weight: 800; }
-#people-list { max-width: 32rem; }
-#people-list li { display: flex; gap: .5rem; }
-.person { flex: 1; padding: 1.1rem 1.4rem; border: 0; border-radius: 8px; background: var(--bench); font-size: 1.15rem; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
-.person:hover { background: var(--shelf); }
-.person[aria-current] { background: var(--blood); }
+/* Each person is a vial. */
+.crowd { min-height: 100dvh; display: grid; align-content: center; justify-items: center; gap: 2.5rem; padding: 5rem var(--side) 3rem; }
+#people-title { font-size: clamp(2.2rem, 5.5vw, 4rem); font-weight: 800; line-height: 1; letter-spacing: -.04em; text-align: center; }
+#people .crowd #people-list { max-width: none; margin: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 1.5rem clamp(1.2rem, 4vw, 3rem); }
+#people-list li { width: 7.5rem; display: grid; justify-items: center; align-content: start; gap: .6rem; }
+.person { width: 100%; display: grid; justify-items: center; gap: .9rem; padding: 0; border: 0; border-radius: 8px; background: none; font-size: 1.1rem; font-weight: 700; overflow-wrap: anywhere; }
+.tube { position: relative; display: grid; place-items: center; width: 5rem; height: 9.5rem; overflow: hidden; border: 3px solid var(--glass); border-top: 0; border-radius: 3px 3px 3rem 3rem; background: var(--bench); font-size: 2.4rem; font-weight: 800; transition: transform .35s var(--ease); }
+.tube::before { content: ""; position: absolute; inset: 0; background: hsl(var(--tint) 55% 34%); transform: translateY(42%); transition: transform .5s var(--ease); }
+.tube b { position: relative; margin-top: 2.6rem; }
+.person[aria-current] .tube::before { background: var(--blood); transform: translateY(14%); }
+.person:hover .tube, .person:focus-visible .tube { transform: translateY(-.4rem); }
+.person:hover .tube::before { transform: translateY(14%); }
+.drop { padding: .35rem .9rem; border: 0; border-radius: 3rem; background: none; color: var(--soft); font-size: .85rem; font-weight: 600; }
+.drop:hover { background: var(--shelf); color: var(--label); }
 #add-person { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 #add-person label { display: grid; gap: .4rem; font-weight: 600; }
 #add-person input { width: min(20rem, 80vw); padding: .75rem 1rem; border: 1px solid var(--soft); border-radius: 8px; background: var(--bench); }
@@ -134,7 +157,8 @@ dialog[open] { animation: arrive .32s var(--ease); }
 #seek::-moz-range-track { height: .4rem; border-radius: 1rem; background: linear-gradient(to right, var(--blood) var(--at), #ffffff70 var(--at), #ffffff70 var(--had), #ffffff33 var(--had)); }
 #seek::-webkit-slider-thumb { appearance: none; width: 1.1rem; height: 1.1rem; margin-top: -.35rem; border: 0; border-radius: 50%; background: var(--label); }
 #seek::-moz-range-thumb { width: 1.1rem; height: 1.1rem; border: 0; border-radius: 50%; background: var(--label); }
-#peek { position: absolute; bottom: 2rem; left: 0; padding: .2rem .6rem; border-radius: 4px; background: var(--label); color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; transform: translateX(-50%); pointer-events: none; }
+#peek { position: absolute; bottom: 2.1rem; left: 0; display: grid; justify-items: center; gap: .4rem; font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: 0 1px 6px #000; transform: translateX(-50%); pointer-events: none; }
+#peek img { display: block; width: auto; height: clamp(4.5rem, 14vh, 8rem); border: 2px solid var(--label); border-radius: 6px; background: #000; }
 #clock { min-width: 8.5rem; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 #keys { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-top: .5rem; }
 #keys button { display: grid; place-items: center; width: 2.9rem; height: 2.9rem; padding: 0; border: 0; border-radius: 50%; background: transparent; }
@@ -159,15 +183,15 @@ dialog[open] { animation: arrive .32s var(--ease); }
 <body>
 <header><h1>Blood Media</h1><input id="find" type="search" autocomplete="off" aria-label="Find a video" placeholder="Find a video"><button id="who" type="button">Home</button></header>
 <main><p id="note" role="status" hidden></p><section id="hero" class="scene" aria-labelledby="hero-name" hidden></section><div id="racks"></div></main>
-<dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" class="round" type="button">Close</button></div><div class="sheet-series"><h2 id="series-title"></h2><div id="seasons"></div></div></dialog>
+<dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" class="round" type="button">Close</button></div><div id="series-scene" class="scene"><div><h2 id="series-title"></h2><p id="series-facts"></p><p id="series-plot"></p><div class="actions"><button id="series-go" class="solid" type="button" autofocus></button></div></div></div><div id="seasons" class="sheet-series"></div></dialog>
 <dialog id="people" aria-labelledby="people-title"><div class="bar"><button id="people-close" class="round" type="button">Close</button></div>
-<div class="sheet-series"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
+<div class="crowd"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
 <form id="add-person"><label>Add a person<input id="person-name" maxlength="40" autocomplete="off" required></label><button class="plain">Add</button><p id="person-note" role="alert"></p></form></div></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" class="round" type="button">Close</button></div>
-<div id="scene" class="scene"><div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><div class="actions"><button id="start" class="solid" type="button"></button><button id="again" class="plain" type="button">Start over</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
+<div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
 <dialog id="player" aria-labelledby="now"><div id="stage"><video id="video" playsinline></video><div id="wait" role="status" aria-label="Loading"></div>
 <div id="top"><h2 id="now"></h2><button id="close" class="round" type="button">Close</button></div>
-<div id="controls"><div id="line"><output id="peek" hidden></output><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Position"><span id="clock"></span></div>
+<div id="controls"><div id="line"><div id="peek" hidden><img id="peek-picture" alt="" hidden><span id="peek-time"></span></div><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Position"><span id="clock"></span></div>
 <div id="keys"><button id="toggle" type="button" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M7 4l13 8-13 8z"/></svg></button>
 <button id="rewind" type="button" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 3-6.2M7 2v4h4"/><text x="8.2" y="14.8">10</text></svg></button>
 <button id="skip" type="button" aria-label="Forward 30 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-3-6.2M17 2v4h-4"/><text x="8" y="14.8">30</text></svg></button>
@@ -178,7 +202,7 @@ dialog[open] { animation: arrive .32s var(--ease); }
 <script>
 const $ = id => document.getElementById(id);
 const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next"), people = $("people");
-let home = { up_next: [], shows: [], films: [] }, current = null, opened = null, savedAt = 0, stream = null;
+let home = { up_next: [], shows: [], films: [] }, current = null, opened = null, shownSeries = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
 function nameOf(i) { return i.season == null ? i.title : `${i.title} S${pad(i.season)}E${pad(i.episode)}`; }
@@ -198,14 +222,71 @@ function clockOf(ms) {
 }
 
 // A picture appears only when it is complete, thus the page never flashes or jumps.
-function picture(address, alt, done) {
+function picture(address, alt, done, failed) {
   const img = el("img", "fresh");
   img.alt = alt;
   img.decoding = "async";
   img.onload = () => { done?.(img); requestAnimationFrame(() => img.classList.remove("fresh")); };
-  img.onerror = () => img.remove();
+  img.onerror = () => { img.remove(); failed?.(); };
   img.src = address;
   return img;
+}
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+// Each page is a layer on the page below it. The Back button closes the top layer.
+const layers = [];
+function openLayer(d) {
+  if (d.open) return;
+  d.showModal();
+  layers.push(d);
+  history.pushState({ depth: layers.length }, "");
+}
+for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", () => {
+  const at = layers.indexOf(d);
+  if (at < 0) return;
+  const count = layers.length - at;
+  layers.length = at;
+  history.go(-count);
+});
+addEventListener("popstate", event => {
+  const depth = event.state?.depth || 0;
+  while (layers.length > depth) shrinkLayer(layers.pop());
+});
+// Moves the picture `from` to the place of the picture that `change` shows.
+function move(from, change) {
+  if (!from?.isConnected || !document.startViewTransition || calm.matches) { change(); return; }
+  let to = null;
+  from.style.viewTransitionName = "art";
+  document.startViewTransition(async () => {
+    from.style.viewTransitionName = "";
+    to = change();
+    if (!to) return;
+    to.style.viewTransitionName = "art";
+    const img = to.matches("img") ? to : to.querySelector("img");
+    // The picture is mostly in the cache of the browser. Do not wait long for a slow one.
+    if (img) { await Promise.race([img.decode().catch(() => {}), new Promise(done => setTimeout(done, 250))]); img.classList.remove("fresh"); }
+  }).finished.finally(() => { if (to) to.style.viewTransitionName = ""; });
+}
+const grown = new Map();
+const artOf = d => d === series ? $("series-scene").querySelector(":scope > img") : $("sheet").classList.contains("bare") ? $("scene").querySelector(":scope > img") : $("art");
+function growLayer(d, card, fill) {
+  grown.set(d, card);
+  const moves = Boolean(card && document.startViewTransition && !calm.matches);
+  d.classList.toggle("grown", moves);
+  move(card, () => { fill(); openLayer(d); return artOf(d); });
+}
+function shrinkLayer(d) {
+  const card = grown.get(d);
+  grown.delete(d);
+  if (!card?.isConnected) { d.close(); return; }
+  move(artOf(d), () => { d.close(); return card; });
+}
+function backdrop(scene, id) {
+  const old = scene.querySelector(":scope > img");
+  if (old?.dataset.id === String(id)) return;
+  old?.remove();
+  const img = picture(`/media/${id}/backdrop`, "");
+  img.dataset.id = id;
+  scene.prepend(img);
 }
 function vialAt(seen) {
   const vial = el("span", "vial");
@@ -213,25 +294,35 @@ function vialAt(seen) {
   vial.style.setProperty("--fill", seen + "%");
   return vial;
 }
+const tintOf = name => [...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7);
+const bare = new Set(); // The videos that have no poster.
 function cardOf(name, facts, seen, id, wide, open) {
   const li = el("li"), b = el("button", wide ? "card wide" : "card"), words = el("span", "words");
   words.append(el("span", "name", name), el("span", "facts", facts));
   b.type = "button";
   // A film without a picture always gets the same colour.
-  b.style.setProperty("--tint", [...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7));
+  b.style.setProperty("--tint", tintOf(name));
   b.setAttribute("aria-label", `${name}${seen ? `, ${seen}% watched` : ""}`);
-  b.append(picture(`/media/${id}/${wide ? "backdrop" : "poster"}`, "", () => b.classList.add("pictured")), words);
+  // Without a poster, the card shows a frame of the video and its name.
+  const show = (part, cls, failed) => {
+    const img = picture(`/media/${id}/${part}`, "", () => b.classList.add(cls), failed);
+    img.loading = "lazy";
+    b.prepend(img);
+  };
+  b.append(words);
+  if (wide) show("backdrop", "pictured");
+  else show("poster", "pictured", () => { bare.add(id); show("still", "framed"); });
   if (seen) b.append(vialAt(seen));
-  b.onclick = open;
+  b.onclick = () => open(b);
   li.append(b);
   return li;
 }
-const itemCard = wide => i => cardOf(nameOf(i), i.resume_ms ? `${lengthOf(i.duration_ms - i.resume_ms)} left` : factsOf(i), seenOf(i), i.id, wide, () => showDetails(i));
+const itemCard = wide => i => cardOf(nameOf(i), i.resume_ms ? `${lengthOf(i.duration_ms - i.resume_ms)} left` : factsOf(i), seenOf(i), i.id, wide, card => showDetails(i, card));
 function showCard(s) {
   const seasons = new Set(s.episodes.map(e => e.season)).size, n = s.episodes.length;
   const seen = Math.round(s.episodes.filter(e => e.finished).length / n * 100);
   const facts = `${seasons > 1 ? `${seasons} seasons, ` : ""}${n} ${n > 1 ? "episodes" : "episode"}`;
-  return cardOf(s.title, facts, seen, s.episodes[0].id, false, () => showSeries(s));
+  return cardOf(s.title, facts, seen, s.episodes[0].id, false, card => showSeries(s, card));
 }
 function rackOf(title, cards) {
   const section = el("section", title === "Found videos" ? "found" : ""), shelf = el("div", "shelf"), ul = el("ul", "rack");
@@ -239,7 +330,7 @@ function rackOf(title, cards) {
     const b = el("button", `slide ${cls}`, text);
     b.type = "button";
     b.setAttribute("aria-label", label);
-    b.onclick = () => ul.scrollBy({ left: way * ul.clientWidth * .85, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    b.onclick = () => ul.scrollBy({ left: way * ul.clientWidth * .85, behavior: calm.matches ? "auto" : "smooth" });
     return b;
   };
   const back = slide("back", "\u2039", `${title}: back`, -1), on = slide("on", "\u203a", `${title}: more`, 1);
@@ -301,41 +392,58 @@ function draw() {
   $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then wait half a minute.";
 }
 
-function showSeries(s) {
+function showSeries(s, card) { growLayer(series, card, () => fillSeries(s)); series.scrollTop = 0; }
+async function fillSeries(s) {
+  shownSeries = s;
+  const e = home.up_next.find(i => i.season != null && i.title.toLowerCase() === s.title.toLowerCase()) || s.episodes.find(e => !e.finished) || s.episodes[0];
+  const first = s.episodes[0], count = new Set(s.episodes.map(e => e.season)).size;
+  backdrop($("series-scene"), first.id);
   $("series-title").textContent = s.title;
+  $("series-facts").textContent = [first.year, count > 1 ? `${count} seasons` : "", `${s.episodes.length} ${s.episodes.length > 1 ? "episodes" : "episode"}`].filter(Boolean).join(", ");
+  $("series-go").textContent = `${e.resume_ms ? "Resume" : "Play"} season ${e.season}, episode ${e.episode}`;
+  $("series-go").onclick = () => play(e);
   const seasons = Map.groupBy ? Map.groupBy(s.episodes, e => e.season) : s.episodes.reduce((m, e) => m.set(e.season, [...(m.get(e.season) || []), e]), new Map());
   $("seasons").replaceChildren(...[...seasons].map(([n, episodes]) => {
     const section = el("section"), list = el("ol");
     list.append(...episodes.map(e => {
       const li = el("li"), b = el("button", "episode");
       b.type = "button";
-      b.append(vialAt(seenOf(e)), el("span", "number", String(e.episode)), el("span", "", `Episode ${e.episode}`),
+      const shot = el("span", "shot"), img = picture(`/media/${e.id}/still`, "");
+      img.loading = "lazy";
+      shot.append(img);
+      b.append(shot, vialAt(seenOf(e)), el("span", "number", String(e.episode)), el("span", "", `Episode ${e.episode}`),
         el("span", "facts", e.finished ? "Watched" : e.resume_ms ? `Resume at ${clockOf(e.resume_ms)}` : lengthOf(e.duration_ms)));
-      b.onclick = () => { series.close(); showDetails(e); };
+      b.onclick = () => showDetails(e, shot);
       li.append(b);
       return li;
     }));
     section.append(el("h3", "", n === 0 ? "Specials" : `Season ${n}`), list);
     return section;
   }));
-  series.showModal();
+  $("series-plot").textContent = "";
+  try {
+    const res = await fetch(`/api/items/${first.id}/details`);
+    if (res.ok && shownSeries === s) $("series-plot").textContent = (await res.json()).plot;
+  } catch { /* The page still shows the episodes. */ }
 }
 
-async function showDetails(i) {
+function showDetails(i, card) {
+  growLayer(details, card, () => fillDetails(i));
+  details.scrollTop = 0;
+}
+async function fillDetails(i) {
   opened = i;
-  $("art").replaceChildren(picture(`/media/${i.id}/poster`, `Poster of ${nameOf(i)}`), ...(seenOf(i) ? [vialAt(seenOf(i))] : []));
-  $("scene").querySelector(":scope > img")?.remove();
-  $("scene").prepend(picture(`/media/${i.id}/backdrop`, ""));
+  $("sheet").classList.toggle("bare", bare.has(i.id));
+  $("art").replaceChildren(picture(`/media/${i.id}/poster`, `Poster of ${nameOf(i)}`, null, () => { bare.add(i.id); if (opened === i) $("sheet").classList.add("bare"); }), ...(seenOf(i) ? [vialAt(seenOf(i))] : []));
+  backdrop($("scene"), i.id);
   $("title").textContent = nameOf(i);
   $("facts").textContent = factsOf(i);
   $("plot").textContent = "";
   $("credit").hidden = true;
   $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
   $("again").hidden = !i.resume_ms;
-  $("start").onclick = () => { details.close(); play(i); };
-  $("again").onclick = () => { details.close(); play({ ...i, resume_ms: 0 }); };
-  details.showModal();
-  $("start").focus();
+  $("start").onclick = () => play(i);
+  $("again").onclick = () => play({ ...i, resume_ms: 0 });
   try {
     const res = await fetch(`/api/items/${i.id}/details`);
     if (!res.ok || opened !== i) return;
@@ -352,7 +460,7 @@ function play(i) {
   $("now").textContent = nameOf(i);
   video.onloadedmetadata = () => { if (i.resume_ms) video.currentTime = i.resume_ms / 1000; };
   video.oncanplay = null;
-  if (!player.open) player.showModal();
+  openLayer(player);
   $("wait").hidden = false;
   wake();
   addSubtitles(i);
@@ -497,10 +605,10 @@ function leaveStream() {
 }
 
 function save() {
-  if (!current || video.readyState < 1) return;
+  if (!current || video.readyState < 1) return null;
   current.position_ms = Math.round(video.currentTime * 1000);
   savedAt = Date.now();
-  fetch(`/api/items/${current.id}/position`, {
+  return fetch(`/api/items/${current.id}/position`, {
     method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ position_ms: current.position_ms }),
   }).catch(() => {});
@@ -532,13 +640,17 @@ async function loadPeople() {
   $("who").textContent = me.name;
   $("who").setAttribute("aria-label", `${me.name} is watching. Change the person`);
   $("people-list").replaceChildren(...all.map(p => {
-    const li = el("li"), pick = el("button", "person", p.name);
+    const li = el("li"), pick = el("button", "person"), tube = el("span", "tube");
+    tube.append(el("b", "", [...p.name][0].toUpperCase()));
+    tube.style.setProperty("--tint", tintOf(p.name));
+    tube.setAttribute("aria-hidden", "true");
+    pick.append(tube, el("span", "", p.name));
     pick.type = "button";
     if (p === me) pick.setAttribute("aria-current", "true");
     pick.onclick = () => choosePerson(p.id);
     li.append(pick);
     if (all.length > 1) {
-      const drop = el("button", "drop plain", "Remove");
+      const drop = el("button", "drop", "Remove");
       drop.type = "button";
       drop.setAttribute("aria-label", `Remove ${p.name}`);
       drop.onclick = async () => {
@@ -556,7 +668,7 @@ async function choosePerson(id) {
   people.close();
   await Promise.all([loadPeople(), load()]);
 }
-$("who").onclick = () => { $("person-note").textContent = ""; people.showModal(); };
+$("who").onclick = () => { $("person-note").textContent = ""; openLayer(people); };
 $("people-close").onclick = () => people.close();
 $("add-person").onsubmit = async event => {
   event.preventDefault();
@@ -612,11 +724,32 @@ $("mute").onclick = () => { video.muted = !video.muted; };
 $("volume").oninput = () => { video.muted = false; video.volume = $("volume").value; };
 $("full").onclick = fullScreen;
 $("seek").oninput = () => { video.currentTime = $("seek").value; showTime(); wake(); };
+// Shows a picture of the place under the pointer. Only one picture loads at a time.
+let peekWant = "", peekHas = "", peekBusy = false;
+function loadPeek() {
+  const want = peekWant;
+  if (peekBusy || want === peekHas) return;
+  peekBusy = true;
+  const img = new Image(), end = ok => {
+    peekBusy = false;
+    peekHas = want;
+    if (ok) $("peek-picture").src = img.src;
+    $("peek-picture").hidden = !ok;
+    loadPeek();
+  };
+  img.onload = () => end(true);
+  img.onerror = () => end(false);
+  img.src = want;
+}
 $("line").onpointermove = event => {
   const box = $("seek").getBoundingClientRect(), part = (event.clientX - box.left) / box.width;
-  $("peek").hidden = !(part >= 0 && part <= 1) || !video.duration;
-  $("peek").style.left = `${event.clientX - box.left}px`;
-  $("peek").textContent = clockOf(part * video.duration * 1000);
+  $("peek").hidden = !(part >= 0 && part <= 1) || !video.duration || !current;
+  if ($("peek").hidden) return;
+  const half = $("peek").offsetWidth / 2, step = Math.max(2, Math.ceil(video.duration / 300));
+  $("peek").style.left = `${Math.max(half, Math.min(box.width - half, event.clientX - box.left))}px`;
+  $("peek-time").textContent = clockOf(part * video.duration * 1000);
+  peekWant = `/media/${current.id}/still/${Math.floor(part * video.duration / step) * step}`;
+  loadPeek();
 };
 $("line").onpointerleave = () => { $("peek").hidden = true; };
 $("text").onchange = () => { [...video.textTracks].forEach((t, n) => { t.mode = n === Number($("text").value) ? "showing" : "disabled"; }); };
@@ -665,10 +798,23 @@ video.onended = async () => {
   } catch { /* The player stays at the end of this episode. */ }
 };
 video.onplay = () => { hideNext(); showState(); };
-$("leave").onclick = () => series.close();
-$("back").onclick = () => details.close();
+$("leave").onclick = $("back").onclick = () => history.back();
 $("close").onclick = () => player.close();
-player.onclose = () => { if (document.fullscreenElement) document.exitFullscreen(); hideNext(); save(); current = null; leaveStream(); video.removeAttribute("src"); video.load(); load(); };
+player.onclose = async () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  hideNext();
+  const last = current, saved = save();
+  current = null;
+  leaveStream();
+  video.removeAttribute("src");
+  video.load();
+  await saved;
+  await load();
+  // The pages below show the new position.
+  const items = [...home.films, ...home.shows.flatMap(s => s.episodes)], show = home.shows.find(s => s.title === shownSeries?.title), item = items.find(i => i.id === last?.id);
+  if (series.open && show) fillSeries(show);
+  if (details.open && item) fillDetails(item);
+};
 load();
 </script>
 </body>
