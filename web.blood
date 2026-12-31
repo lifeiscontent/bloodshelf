@@ -132,11 +132,14 @@ async function showDetails(i) {
 function play(i) {
   current = i;
   $("now").textContent = nameOf(i);
-  video.onloadedmetadata = () => { video.currentTime = i.resume_ms / 1000; };
+  video.onloadedmetadata = () => { if (i.resume_ms) video.currentTime = i.resume_ms / 1000; };
+  video.oncanplay = null;
   player.showModal();
   addSubtitles(i);
-  if (i.segmented) playSegments(i); else video.src = `/media/${i.id}`;
+  if (!i.segmented) video.src = `/media/${i.id}`;
+  // Safari permits sound only if the click starts the video, thus call this before the segments load.
   video.play().catch(() => {});
+  if (i.segmented) playSegments(i);
 }
 
 function subtitleName(s) {
@@ -174,8 +177,11 @@ async function playSegments(i) {
     mine.url = URL.createObjectURL(source);
     video.disableRemotePlayback = true;
     const opened = new Promise(done => source.addEventListener("sourceopen", done, { once: true }));
+    // In Safari the clock can stay at the start time if the page seeks after it asks to play.
+    // Thus go to the start time first, and play when the video has data.
+    video.pause();
+    video.oncanplay = () => { video.oncanplay = null; video.play().catch(() => {}); };
     video.src = mine.url;
-    video.play().catch(() => {});
     await opened;
     const buffer = source.addSourceBuffer(info.mime);
     source.duration = info.duration;
