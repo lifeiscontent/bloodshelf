@@ -25,10 +25,14 @@ mkdir -p "$work/videos/Shows" shots
 card="$work/videos/The.Test.Card.1999.720p.mp4"
 ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:r=30:d=60 -f lavfi -i sine=440:d=60 -c:v libx264 -preset ultrafast -b:v 3M -pix_fmt yuv420p -c:a aac "$card"
 ffmpeg -v error -f lavfi -i testsrc=s=640x360:r=24:d=5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$work/videos/Shows/Fractal.S01E02.mp4"
+film="$work/videos/Zebra.2020.mkv"
+# The default preset makes B-frames, whose decode order is not their display order.
+ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=24:d=20 -f lavfi -i sine=330:d=20 -c:v libx264 -g 48 -pix_fmt yuv420p -c:a aac "$film"
 head -c 5000 "$card" >"$work/videos/broken.mp4"
 
 start
-id=$(sed -E 's/.*"id":([0-9]+),"title":"The Test Card".*/\1/' "$work/items.json")
+id_of() { sed -E "s/.*\"id\":([0-9]+),\"title\":\"$1\".*/\1/" "$work/items.json"; }
+id=$(id_of "The Test Card")
 
 # Get the file in windows, as a player does, and compare it with the original.
 size=$(wc -c <"$card" | tr -d ' ')
@@ -47,6 +51,25 @@ echo "ok: the stream is the same as the file ($size bytes)"
 frames=$(ffmpeg -v error -xerror -i "$url/media/$id" -map 0:v -f null -progress - - | sed -n 's/^frame=//p' | tail -1)
 [ "$frames" = 1800 ] || { echo "ffmpeg decoded '$frames' frames, not 1800." >&2; exit 1; }
 echo "ok: ffmpeg decoded 1800 frames over HTTP"
+
+# Get the MKV film in segments. The pictures and the sound must be those of the original.
+zebra=$(id_of Zebra)
+count=$(curl -fs "$url/api/items/$zebra/stream" | grep -o '"start"' | wc -l | tr -d ' ')
+[ "$count" -gt 1 ] || { echo "The film has $count segments." >&2; exit 1; }
+curl -fs "$url/media/$zebra/init" >"$work/film.mp4"
+cp "$work/film.mp4" "$work/last.mp4"
+n=0
+while [ "$n" -lt "$count" ]; do
+    curl -fs "$url/media/$zebra/$n" >"$work/part"
+    cat "$work/part" >>"$work/film.mp4"
+    n=$((n + 1))
+done
+cat "$work/part" >>"$work/last.mp4"
+sum() { ffmpeg -v error -xerror -i "$1" "$2" "$3" "$4" "$5" -fps_mode passthrough -f md5 -; }
+[ "$(sum "$film" -map 0:v -c:v rawvideo)" = "$(sum "$work/film.mp4" -map 0:v -c:v rawvideo)" ] || { echo "The pictures are different." >&2; exit 1; }
+[ "$(sum "$film" -map 0:a -c copy)" = "$(sum "$work/film.mp4" -map 0:a -c copy)" ] || { echo "The sound is different." >&2; exit 1; }
+sum "$work/last.mp4" -map 0:v -c:v rawvideo >/dev/null
+echo "ok: the $count segments have the pictures and the sound of the MKV file"
 
 curl -fs -X PUT -H 'Content-Type: application/json' -d '{"position_ms":30000}' "$url/api/items/$id/position"
 stop

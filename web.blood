@@ -42,7 +42,7 @@ video { width: 100%; height: 100%; }
 <script>
 const $ = id => document.getElementById(id);
 const video = $("video"), player = $("player");
-let items = [], current = null, savedAt = 0;
+let items = [], current = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
 function nameOf(i) { return i.season == null ? i.title : `${i.title} S${pad(i.season)}E${pad(i.episode)}`; }
@@ -61,7 +61,7 @@ function draw() {
     const li = el("li"), b = el("button", "vial"), tag = el("span", "tag"), level = el("span", "level");
     const seen = i.duration_ms > 0 ? Math.min(100, Math.round(i.position_ms / i.duration_ms * 100)) : 0;
     level.style.setProperty("--fill", seen + "%");
-    const facts = [i.year, lengthOf(i.duration_ms), i.height ? i.height + "p" : ""].filter(Boolean).join(", ");
+    const facts = [i.year, lengthOf(i.duration_ms), i.height ? i.height + "p" : "", i.audio_codec.endsWith("no sound") ? "no sound" : ""].filter(Boolean).join(", ");
     tag.append(el("span", "name", nameOf(i)), el("span", "facts", facts));
     b.type = "button";
     b.setAttribute("aria-label", `Play ${nameOf(i)}${seen ? `, ${seen}% watched` : ""}`);
@@ -71,16 +71,82 @@ function draw() {
     return li;
   }));
   $("note").hidden = shown.length > 0;
-  $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 files to the directory, then start the server again.";
+  $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then start the server again.";
 }
 
 function play(i) {
   current = i;
   $("now").textContent = nameOf(i);
-  video.src = `/media/${i.id}`;
   video.onloadedmetadata = () => { video.currentTime = i.resume_ms / 1000; };
   player.showModal();
+  if (i.segmented) playSegments(i); else video.src = `/media/${i.id}`;
   video.play().catch(() => {});
+}
+
+// Plays an MKV or WebM file. The server sends it as MP4 segments, and this keeps the next 30
+// seconds in the browser.
+async function playSegments(i) {
+  const mine = stream = { loaded: new Set(), busy: false };
+  const alive = () => stream === mine;
+  const refuse = why => { if (alive()) $("now").textContent = why; };
+  try {
+    const res = await fetch(`/api/items/${i.id}/stream`);
+    if (!res.ok) throw new Error((await res.json()).message);
+    const info = await res.json(), Source = window.ManagedMediaSource || window.MediaSource;
+    if (!alive()) return;
+    if (!Source || !Source.isTypeSupported(info.mime)) return refuse(`Your browser cannot play ${nameOf(i)} (${i.video_codec}, ${i.audio_codec || "no audio"}).`);
+    const source = new Source();
+    mine.url = URL.createObjectURL(source);
+    video.disableRemotePlayback = true;
+    const opened = new Promise(done => source.addEventListener("sourceopen", done, { once: true }));
+    video.src = mine.url;
+    video.play().catch(() => {});
+    await opened;
+    const buffer = source.addSourceBuffer(info.mime);
+    source.duration = info.duration;
+    const change = act => new Promise((done, failed) => {
+      buffer.addEventListener("updateend", done, { once: true });
+      buffer.addEventListener("error", () => failed(new Error("The browser refused a part of this video.")), { once: true });
+      act();
+    });
+    const get = async part => {
+      const r = await fetch(`/media/${i.id}/${part}`);
+      if (!r.ok) throw new Error("The server could not send this video.");
+      return r.arrayBuffer();
+    };
+    const init = await get("init");
+    if (!alive()) return;
+    await change(() => buffer.appendBuffer(init));
+    const end = s => s.start + s.duration;
+    mine.fill = async () => {
+      if (mine.busy) return;
+      mine.busy = true;
+      try {
+        while (alive()) {
+          const now = video.readyState ? video.currentTime : i.resume_ms / 1000;
+          const next = info.segments.findIndex((s, n) => end(s) > now && s.start < now + 30 && !mine.loaded.has(n));
+          if (next < 0) break;
+          const bytes = await get(next);
+          if (!alive()) return;
+          if (now > 60) {
+            await change(() => buffer.remove(0, now - 30));
+            info.segments.forEach((s, n) => { if (s.start < now - 30) mine.loaded.delete(n); });
+          }
+          await change(() => buffer.appendBuffer(bytes));
+          mine.loaded.add(next);
+          if (next === info.segments.length - 1 && source.readyState === "open") source.endOfStream();
+        }
+      } catch (e) { refuse(e.message); } finally { mine.busy = false; }
+    };
+    // The browser can drop parts by itself. Get the part at this time again.
+    mine.stalled = () => {
+      const t = video.currentTime, b = video.buffered;
+      for (let n = 0; n < b.length; n++) if (b.start(n) <= t && t < b.end(n)) return;
+      mine.loaded.delete(info.segments.findIndex(s => s.start <= t && t < end(s)));
+      mine.fill();
+    };
+    mine.fill();
+  } catch (e) { refuse(e.message || "The page cannot reach the server."); }
 }
 
 function save() {
@@ -102,13 +168,15 @@ async function load() {
   } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
 }
 
-video.ontimeupdate = () => { if (!video.paused && Date.now() - savedAt > 5000) save(); };
+video.onseeking = () => stream?.fill?.();
+video.onwaiting = () => stream?.stalled?.();
+video.ontimeupdate = () => { stream?.fill?.(); if (!video.paused && Date.now() - savedAt > 5000) save(); };
 video.onpause = save;
 video.onerror = () => { if (current) $("now").textContent = `Your browser cannot play ${nameOf(current)} (${current.video_codec}, ${current.audio_codec || "no audio"}).`; };
 addEventListener("pagehide", save);
 $("find").oninput = draw;
 $("close").onclick = () => player.close();
-player.onclose = () => { save(); current = null; video.removeAttribute("src"); video.load(); load(); };
+player.onclose = () => { save(); current = null; if (stream?.url) URL.revokeObjectURL(stream.url); stream = null; video.removeAttribute("src"); video.load(); load(); };
 load();
 </script>
 </body>

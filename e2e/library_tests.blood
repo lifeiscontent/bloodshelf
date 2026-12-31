@@ -1,6 +1,6 @@
 namespace blood_media_e2e
 
-// `run.sh` starts the server on this address with two sample videos.
+// `run.sh` starts the server on this address with three sample videos.
 const HOME: str = "http://127.0.0.1:8667/"
 const CARD: str = "#rack li:nth-child(2) .vial"
 
@@ -8,7 +8,7 @@ test "the library shows each video and the search finds one" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
-        page.locator("#rack li").wait_for_count(2)?
+        page.locator("#rack li").wait_for_count(3)?
         page.locator("#rack").wait_for_text("Fractal S01E02")?
         page.locator(CARD).wait_for_text("1999, 1 min, 720p")?
         page.by_label("Find a video").fill("test card")?
@@ -28,6 +28,17 @@ test "a vial opens the player with the stream of that video" {
         assert page.eval<str>("document.getElementById('video').getAttribute('src')")?.starts_with("/media/")
         page.by_role("button").named("Close").click()?
         page.wait_for_function("!document.getElementById('player').open")?
+        assert page.page_errors()?.is_empty()
+    }
+}
+
+// Blood Browser has no Media Source Extensions, thus the page must say that it cannot play.
+test "the player says when the browser cannot play an MKV file" {
+    provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
+        let page = bloodwright.new_context()?.new_page()?
+        page.goto(HOME)?
+        page.locator("#rack li:nth-child(3) .vial").click()?
+        page.locator("#now").wait_for_text("Your browser cannot play Zebra (h264, aac).")?
         assert page.page_errors()?.is_empty()
     }
 }

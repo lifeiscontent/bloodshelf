@@ -26,7 +26,7 @@ pub fn main() -> u8 {
                 open_library()?
                 let r = scan(args.directory)?
                 say("Found ${r.added} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
-                provide { MediaServer } {
+                provide { SegmentsLive, MediaServer } {
                     let listener = http.listen(args.port)?
                     defer { std.sys.Net.close(move listener) ?? () }
                     let signals = std.sys.Signals.open([.Int, .Term])?

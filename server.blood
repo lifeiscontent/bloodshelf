@@ -50,7 +50,7 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
     res
 }
 
-priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db } fails { sql.Error, std.sys.IoError } {
+priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, Segments } fails { sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
         0 => http.Response.text(200, PAGE.clone()).with_header("Content-Type", "text/html; charset=utf-8"),
         1 => http.Response.json(200, list_items()?),
@@ -69,16 +69,37 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db } 
             }
             if save_position(id, p.position_ms)? { http.Response.no_content() } else { not_found() }
         },
+        4 | 5 | 6 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id)? else { return not_found() }
+            match req.route_id() {
+                4 => http.Response.json(200, Segments.info(path)?),
+                5 => segment_response(Segments.init(path)?),
+                _ => {
+                    let index: Option<u64> = try std.num.parse_u64(req.param(1) ?? "")
+                    let .Some(n) = index else { return not_found() }
+                    let .Some(bytes) = Segments.segment(path, n)? else { return not_found() }
+                    segment_response(move bytes)
+                },
+            }
+        },
         _ => not_found(),
     }
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db } {
+priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
+    http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
+}
+
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?
+        b.add(.Get, "/api/items/{id}/stream", 4)?
+        b.add(.Get, "/media/{id}/init", 5)?
+        b.add(.Get, "/media/{id}/{segment}", 6)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -90,6 +111,11 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db } {
                 std.sys.Stdio.eprintln("error: cannot read $path: ${std.text.show(kind)}")
                 http.Response.error_json(500, "read_failed", "The server could not read the file.")
             },
+            BadMedia { reason } => {
+                std.sys.Stdio.eprintln("error: cannot make segments: $reason")
+                http.Response.error_json(500, "bad_media", "The video file is damaged.")
+            },
+            UnsupportedMedia { codec } => http.Response.error_json(415, "unsupported", "The server cannot play $codec video."),
             e => {
                 std.sys.Stdio.eprintln("error: cannot use the catalogue: ${std.text.show(e)}")
                 http.Response.error_json(500, "database_failed", "The server could not use the database.")

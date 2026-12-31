@@ -29,6 +29,24 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
+      name: "remux"
+      url: "https://github.com/8bury/remux.blood.git"
+      version: "0.1.0"
+      commit: "53e06be346e71e3dc84dd6f34787a2277829c9e3"
+      hash: "blake3:85da4eac1df57fb529b27b3b9085ea6a316fada2c1be3db6801952661c062405"
+      path: "remux"
+    }
+    LockedDep {
+      name: "remux.file"
+      url: "https://github.com/8bury/remux.blood.git"
+      version: "0.1.0"
+      commit: "53e06be346e71e3dc84dd6f34787a2277829c9e3"
+      hash: "blake3:a88ad53ff15ead377777be9a831536bbd1f85a59ba94d71e2e032d8323c4ee8b"
+      path: "file"
+      deps: ["remux"]
+      caps: [.Fs]
+    }
+    LockedDep {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
