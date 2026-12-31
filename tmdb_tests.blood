@@ -1,0 +1,32 @@
+namespace blood_media
+
+test "all episodes of a show share one lookup, and the files of the user come first" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory,
+        http.Client.Stub(.empty()),
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Pilot.Light.S01E01.mp4", tiny_mp4(10))?
+        std.sys.Fs.write("/v/Pilot.Light.S01E02.mp4", tiny_mp4(10))?
+        std.sys.Fs.write("/v/Pilot.Light.S01E02.nfo", [b for b in std.bytes.of_str("<plot>Mine.</plot>")])?
+        let _ = scan("/v")?
+        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7,"overview":"Theirs.","poster_path":"/p.jpg"},{"overview":"Other."}]}"#)
+        http.ClientStubCtrl.on_get("/t/p/w500/p.jpg", 200, "picture")
+        fill_from_tmdb("token")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].headers.contains("Authorization")
+        assert !sent[1].headers.contains("Authorization")
+        let items = list_items()?
+        assert sql"SELECT count(*) FROM tmdb".scalar<i64>()? == 1
+        assert item_details(items[0].id, "/v/Pilot.Light.S01E01.mp4")? == Details { plot: "Theirs.", has_poster: true, from_tmdb: true }
+        assert item_details(items[1].id, "/v/Pilot.Light.S01E02.mp4")?.plot == "Mine."
+        assert item_poster(items[1].id, "/v/Pilot.Light.S01E02.mp4")? == .Some(std.bytes.of_str("picture"))
+    }
+}
+
+test "the search has the title and the year" {
+    let w = Work { path: "", title: "Tom & Ada", year: .Some(1979), is_show: false }
+    assert search_url(w) == "https://api.themoviedb.org/3/search/movie?query=Tom%20%26%20Ada&year=1979"
+}

@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS items(
   audio_codec TEXT NOT NULL,
   missing INTEGER NOT NULL DEFAULT 0,
   position_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tmdb(
+  work TEXT PRIMARY KEY,
+  plot TEXT NOT NULL,
+  poster BLOB NOT NULL
 )
 """
 

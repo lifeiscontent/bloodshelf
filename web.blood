@@ -44,6 +44,7 @@ video { width: 100%; height: 100%; }
 #art .vial { width: 12rem; height: 27rem; border-radius: 6px 6px 6rem 6rem; cursor: default; }
 .sheet h2 { margin: 0; font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 800; line-height: 1; letter-spacing: -.035em; overflow-wrap: anywhere; }
 #plot { max-width: 60ch; font-size: 1.15rem; line-height: 1.55; white-space: pre-line; }
+#credit { font-size: .85rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.75rem; }
 .actions button { padding: .85rem 1.75rem; border: 2px solid var(--blood); border-radius: 3px; background: var(--blood); color: var(--label); font: inherit; font-size: 1.15rem; font-weight: 700; cursor: pointer; }
 .actions #again { background: transparent; color: var(--blood); }
@@ -54,7 +55,7 @@ video { width: 100%; height: 100%; }
 <header><h1>Blood Media</h1><label>Find a video<input id="find" type="search" autocomplete="off"></label></header>
 <main><p id="note" role="status">Loading the library.</p><ul id="rack"></ul></main>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" type="button">Close</button></div>
-<div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><div class="actions"><button id="start" type="button"></button><button id="again" type="button">Start over</button></div></div></div></dialog>
+<div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><div class="actions"><button id="start" type="button"></button><button id="again" type="button">Start over</button></div></div></div></dialog>
 <dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video></dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -106,6 +107,7 @@ async function showDetails(i) {
   $("title").textContent = nameOf(i);
   $("facts").textContent = factsOf(i);
   $("plot").textContent = "";
+  $("credit").hidden = true;
   $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
   $("again").hidden = !i.resume_ms;
   $("start").onclick = () => { details.close(); play(i); };
@@ -118,6 +120,7 @@ async function showDetails(i) {
     const found = await res.json();
     if (opened !== i) return;
     $("plot").textContent = found.plot;
+    $("credit").hidden = !found.from_tmdb;
     if (!found.has_poster) return;
     const img = el("img");
     img.alt = `Poster of ${nameOf(i)}`;

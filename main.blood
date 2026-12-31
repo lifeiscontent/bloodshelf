@@ -32,7 +32,14 @@ pub fn main() -> u8 {
                     let signals = std.sys.Signals.open([.Int, .Term])?
                     defer signals.close() ?? ()
                     say("Open http://localhost:${args.port}")
-                    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+                    let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
+                    provide { std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                        scope {
+                            let lookup = fork { if token.len() > 0 { fill_from_tmdb(token)? } }
+                            defer std.tasks.Task.cancel(move lookup)
+                            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+                        }
+                    }
                 }
             }
             0

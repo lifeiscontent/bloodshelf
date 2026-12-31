@@ -10,6 +10,8 @@ priv const IMAGE_ENDS: [str; 4] = [".jpg", ".jpeg", ".png", ".webp"]
 pub struct Details {
     pub plot: str,
     pub has_poster: bool,
+    /// A part comes from TMDB, and the page must say so.
+    pub from_tmdb: bool = false,
 }
 
 /// Lists the names of the files next to the video at `path`.
@@ -74,4 +76,27 @@ priv fn beside(path: str, name: str) -> str { std.path.join(std.path.parent(path
 pub fn read_poster(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(name) = poster_name(names_beside(path)?, std.path.file_name(path) ?? "") else { return .None }
     .Some(std.sys.Fs.read_regular_bounded_nofollow(beside(path, name), MAX_POSTER_BYTES)?.into_vec())
+}
+
+/// Gets the details of the item `id`. The files next to the video come before TMDB.
+pub fn item_details(id: i64, path: str) -> Details needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let d = read_details(path)?
+    if d.has_poster && d.plot.len() > 0 { return d }
+    let .Some(t) = tmdb_details(id)? else { return d }
+    if d.plot.len() == 0 && t.plot.len() > 0 {
+        d.plot = t.plot.clone()
+        d.from_tmdb = true
+    }
+    if !d.has_poster && t.poster.len() > 0 {
+        d.has_poster = true
+        d.from_tmdb = true
+    }
+    d
+}
+
+/// Gets the poster of the item `id`. The files next to the video come before TMDB.
+pub fn item_poster(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if read_poster(path)? is .Some(own) { return .Some(own) }
+    let .Some(t) = tmdb_details(id)? else { return .None }
+    .Some(t.poster.clone())
 }

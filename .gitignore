@@ -10,3 +10,4 @@
 /*.db
 /*.db-*
 /e2e/shots/
+.env
