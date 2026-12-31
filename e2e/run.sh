@@ -35,6 +35,7 @@ making_card=$!
 "$bmpeg" -v error -f lavfi -i testsrc=s=640x360:r=24:d=5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$work/videos/Shows/Fractal.S01E02.mp4"
 # The default preset makes B-frames, whose decode order is not their display order.
 "$bmpeg" -v error -f lavfi -i testsrc2=s=640x360:r=24:d=20 -f lavfi -i sine=330:d=20 -c:v libx264 -g 48 -pix_fmt yuv420p -c:a aac "$film"
+"$bmpeg" -v error -f lavfi -i testsrc2=s=1280x720:r=24:d=8 -c:v libx265 -pix_fmt yuv420p "$work/videos/Harbor.mkv"
 wait "$making_card"
 # This film starts at 10 s in the file, and its sound starts 23 ms before its picture.
 cp late.mkv "$work/videos/Zulu.mkv"
@@ -114,6 +115,28 @@ for list in picture/list.m3u8 sound/1/list.m3u8 sound/2/list.m3u8; do
     done
 done
 echo "ok: the HLS lists and all their parts are there"
+
+# The server must make the pictures smaller, and change HEVC to H.264. The joined pieces must have all
+# pictures of the film, and a picture from the middle must be the correct one.
+get "/media/$id/film.m3u8" | grep -q 'RESOLUTION=854x480'
+for title in "The Test Card" Harbor; do
+    film_id=$(id_of "$title")
+    get "/media/$film_id/converted/480/list.m3u8" >"$work/list.m3u8"
+    get "/media/$film_id/converted/480/init.mp4" >"$work/small.mp4"
+    for part in $(grep -v '^#' "$work/list.m3u8"); do get "/media/$film_id/converted/480/$part" >>"$work/small.mp4"; done
+    "$bmpeg" -v error -y -i "$work/small.mp4" "$work/small.y4m"
+    # Each picture of 854x480 has 614880 bytes and a line with "FRAME".
+    bytes=$(wc -c <"$work/small.y4m" | tr -d ' ')
+    case $title in Harbor) pictures=192;; *) pictures=600;; esac
+    [ $((bytes / 614886)) -eq "$pictures" ] || { echo "$title has $((bytes / 614886)) converted pictures." >&2; exit 1; }
+done
+# The clock of the test picture is in the upper left corner. It must be the same as in the original.
+"$bmpeg" -v error -ss 5 -i "$work/videos/Harbor.mkv" -frames:v 1 -vf scale=854:480 "$work/before.ppm"
+"$bmpeg" -v error -ss 5 -i "$work/small.mp4" -frames:v 1 "$work/after.ppm"
+different=$(cmp -l "$work/before.ppm" "$work/after.ppm" | awk '{ a = 0; b = 0; for (i = 1; i <= 3; i++) { a = a * 8 + substr(sprintf("%03d", $2), i, 1); b = b * 8 + substr(sprintf("%03d", $3), i, 1) } if (a - b > 60 || b - a > 60) n++ } END { print n + 0 }')
+[ "$different" -lt 12000 ] || { echo "The converted picture has $different wrong samples." >&2; exit 1; }
+rm "$work/small.y4m"
+echo "ok: the server converts pictures"
 
 # A video without artwork shows one of its own frames. The colours must be those of the video: this
 # film is HD, whose colours are not those of a JPEG file.

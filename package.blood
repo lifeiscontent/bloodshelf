@@ -16,7 +16,10 @@ Package {
         // The sound codecs of bmpeg.
         Dep { name: "ac3", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "ac3" }, caps: [] }
         // The picture codecs of bmpeg.
-        Dep { name: "avc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "avc" }, caps: [] }
+        Dep { name: "avc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "avc" }, caps: [.Scheduler] }
+        Dep { name: "avcquant", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "avcquant" }, caps: [.Scheduler] }
+        // This commit is not merged yet: https://github.com/HarjjotSinghh/bloodmpeg/pull/1. The merged code does not compile on this Blood.
+        Dep { name: "hevcdec", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "70e958eb7b37323658f998b5ef0a5a3a73a311cc", path: "hevcdec" }, caps: [.Scheduler] }
         Dep { name: "jpeg", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "jpeg" }, caps: [] }
         Dep { name: "aacenc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "aacenc" }, caps: [.Fs] }
     ]

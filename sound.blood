@@ -11,7 +11,7 @@ priv const AAC_EARLY: i64 = 2
 priv const AAC_BITRATE: u64 = 192_000
 /// The packets that the AC-3 decoder needs before its sound is correct.
 priv const AC3_EARLY: i64 = 2
-priv const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
+const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
 pub fn can_convert(t: remux.Track) -> bool { t.codec is .Ac3 | .Eac3 }
 

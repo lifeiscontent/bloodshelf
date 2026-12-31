@@ -1,0 +1,399 @@
+/// Makes the pictures of a video smaller, for a slow network, or changes them to H.264, which each
+/// browser can play.
+///
+/// The server converts only the piece that the player asks for. A piece is short, thus the player does
+/// not wait long. The decoder stays open after a piece, and the next piece continues from there.
+namespace blood_media
+
+/// A size that the player can ask for. The picture fits into `width` and `height`.
+@derive(Copy)
+priv struct Size { width: u64, height: u64, bitrate: u64 }
+
+priv const SIZES: [Size; 4] = [
+    Size { width: 1920, height: 1080, bitrate: 8_000_000 }, Size { width: 1280, height: 720, bitrate: 4_000_000 },
+    Size { width: 854, height: 480, bitrate: 1_800_000 }, Size { width: 640, height: 360, bitrate: 900_000 },
+]
+
+/// The pictures that one encoder makes. Encoders work at the same time, and each one starts with a
+/// keyframe.
+priv const GROUP: u64 = 24
+priv const PIECE_SECONDS: f64 = 2.0
+/// The largest number of pictures that a file can store before a picture that the player shows first.
+/// The standards of H.264 and HEVC permit 16.
+priv const MOST_REORDERED: u64 = 16
+/// The decoders that stay open. Each one is for one person who watches.
+priv const MAX_OPEN: u64 = 3
+priv const TICKS: remux.TimeBase = remux.TimeBase { num: 1, den: 90_000 }
+/// The times in a file are rounded. Two times are the same if they are nearer than this.
+priv const NEAR: i64 = 500_000
+
+/// One quality of the pictures.
+@derive(std.Json, Eq, Show)
+pub struct Quality {
+    /// The number in the address of the quality.
+    pub lines: u64,
+    pub width: u64,
+    pub height: u64,
+    /// Bits in one second.
+    pub bitrate: u64,
+    pub mime: str,
+}
+
+priv fn bad_picture(reason: str) -> BadMedia { BadMedia { reason: "pictures: $reason" } }
+
+/// The size of the video with square pixels.
+priv fn shape_of(t: remux.Track) -> (u64, u64) {
+    let (w, h) = (t.width.to_u64(), t.height.to_u64())
+    let (dw, dh) = (t.display_width.to_u64(), t.display_height.to_u64())
+    if dw == 0 || dh == 0 { (w, h) } else { (h * dw / dh, h) }
+}
+
+/// The size of `t` in the space of `s`. It is never larger than the original.
+priv fn fitted(t: remux.Track, s: Size) -> (u64, u64) {
+    let (w, h) = shape_of(t)
+    let part = (s.width.to_f64() / w.to_f64()).min(s.height.to_f64() / h.to_f64()).min(1.0)
+    (even_part(w, part), even_part(h, part))
+}
+
+/// H.264 needs even sizes of 16 or more.
+priv fn even_part(n: u64, part: f64) -> u64 { std.num.max((n.to_f64() * part / 2.0).round().to_u64() * 2, 16) }
+
+/// Tells if each browser can play the pictures as they are: H.264 with 8 bits and usual colours.
+priv fn plays_everywhere(t: remux.Track) -> bool {
+    t.codec is .H264 && t.codec_private.len() > 1 && (t.codec_private[1] is 66u8 | 77u8 | 88u8 | 100u8)
+}
+
+/// The sizes that are useful for `t`. The largest is first.
+priv fn sizes_for(t: remux.Track) -> Vec<Size> {
+    if !(t.codec is .H264 | .Hevc) || t.width < 32u32 || t.height < 32u32 { return [] }
+    let (w, h) = shape_of(t)
+    let out: Vec<Size> = []
+    for s in SIZES {
+        let smaller = s.width < w || s.height < h
+        if !smaller && plays_everywhere(t) { continue }
+        // The full size is there one time.
+        if !smaller { out.clear() }
+        out.push(s)
+    }
+    out
+}
+
+priv fn encoder_for(size: (u64, u64), bitrate: u64, frame_ns: u64, colour: remux.Color) -> avcquant.Encoder fails { avcquant.Error } {
+    let e = avcquant.Encoder.with_bitrate(size.0, size.1, bitrate, frame_ns)?
+    e.set_cabac(true)?
+    e.set_colour(avcquant.Colour {
+        full: colour.full_range, primaries: colour.primaries.to_u64(), transfer: colour.transfer.to_u64(), matrix: colour.matrix.to_u64(),
+    })?
+    e
+}
+
+/// The encoder settings that a player needs do not depend on the segment.
+priv fn picture_muxer(t: remux.Track, s: Size) -> remux.Muxer fails { BadMedia } {
+    let size = fitted(t, s)
+    let e = encoder_for(size, s.bitrate, 16_666_667, t.color ?? remux.Color {}) catch { avcquant.Error { reason } => fail bad_picture(reason) }
+    let track = remux.MuxTrack {
+        kind: .Video, codec: .H264, codec_private: e.configuration(), timescale: TICKS.den, width: size.0.to_u32(), height: size.1.to_u32(), color: t.color,
+    }
+    remux.Muxer.new([track], 0.0) catch { e => fail bad(e) }
+}
+
+pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
+    let out: Vec<Quality> = []
+    for s in sizes_for(t) {
+        let (width, height) = fitted(t, s)
+        out.push(Quality { lines: s.height, width, height, bitrate: s.bitrate, mime: picture_muxer(t, s)?.mime() })
+    }
+    out
+}
+
+/// A decoded picture and its time in the segments, in nanoseconds.
+priv struct Shot { at: i64, planes: Vec<u8> }
+
+priv enum AnyDecoder { Avc(avc.Decoder), Hevc { decoder: hevcdec.Decoder, prefix: u64 }, Closed }
+
+/// Splits a packet into its parts. Each part has its length before it.
+priv fn units_of(data: [u8], prefix: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at + prefix <= data.len() {
+        let size: u64 = 0
+        for i in 0..prefix { size = (size << 8) | data[at + i].to_u64() }
+        at += prefix
+        if size == 0 || size > data.len() - at { break }
+        out.push((at, at + size))
+        at += size
+    }
+    out
+}
+
+/// The parameter sets of an `hvcC` record.
+priv fn hevc_sets(config: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if config.len() < 23 { return out }
+    let at: u64 = 23
+    for _ in 0..config[22].to_u64() {
+        if at + 3 > config.len() { break }
+        let count = config[at + 1].to_u64() * 256 + config[at + 2].to_u64()
+        at += 3
+        for _ in 0..count {
+            if at + 2 > config.len() { return out }
+            let size = config[at].to_u64() * 256 + config[at + 1].to_u64()
+            at += 2
+            if size > config.len() - at { return out }
+            if size > 0 { out.push((at, at + size)) }
+            at += size
+        }
+    }
+    out
+}
+
+priv fn open_decoder(t: remux.Track) -> AnyDecoder needs { std.tasks.Tasks } fails { avc.Error, hevcdec.Error } {
+    if t.codec is .Hevc {
+        let decoder = hevcdec.Decoder.new()
+        for (from, to) in hevc_sets(t.codec_private) { decoder.unit(t.codec_private[from..to], 0)? }
+        let prefix = if t.codec_private.len() > 21 { (t.codec_private[21] & 3).to_u64() + 1 } else { 4 }
+        return .Hevc { decoder: move decoder, prefix }
+    }
+    .Avc(avc.Decoder.new(t.codec_private, t.width.to_u64(), t.height.to_u64())?)
+}
+
+priv struct Coded { at: i64, key: bool, data: Vec<u8> }
+
+/// Encodes some pictures that follow each other.
+priv fn encode_group(shots: [Shot], size: (u64, u64), bitrate: u64, frame_ns: u64, colour: remux.Color) -> Vec<Coded> needs { std.tasks.Tasks } fails { avcquant.Error } {
+    let e = encoder_for(size, bitrate, frame_ns, colour)?
+    e.set_gop(GROUP)?
+    let out: Vec<Coded> = []
+    for n in 0..shots.len() { out.push(Coded { at: shots[n].at, key: n == 0, data: e.encode_tasks(shots[n].planes)? }) }
+    out
+}
+
+/// Encodes the pictures `shots`, which are in the order of their times.
+priv fn encode_all(shots: [Shot], size: (u64, u64), bitrate: u64, frame_ns: u64, colour: remux.Color) -> Vec<Coded> needs { std.tasks.Tasks } fails { avcquant.Error } {
+    let starts: Vec<u64> = [n * GROUP for n in 0..(shots.len() + GROUP - 1) / GROUP]
+    let made = std.tasks.par_map(starts, { from => try encode_group(shots[from..std.num.min(from + GROUP, shots.len())], size, bitrate, frame_ns, colour) })
+    let out: Vec<Coded> = []
+    for group in move made {
+        match move group {
+            .Ok(coded) => out.append_move(move coded),
+            .Err(e) => fail e,
+        }
+    }
+    out
+}
+
+/// Makes the header of the quality `lines`. The result is `None` when the video does not have it.
+pub fn converted_init(t: remux.Track, lines: u64) -> Option<Vec<u8>> fails { BadMedia } {
+    let sizes = sizes_for(t)
+    let .Some(n) = sizes.find_index({ s => s.height == lines }) else { return .None }
+    .Some(picture_muxer(t, sizes[n])?.init())
+}
+
+/// The parts of the video that the server converts. The original segments can be much longer.
+pub fn pieces_of(segments: [remux.Segment]) -> Vec<SegmentTime> {
+    let out: Vec<SegmentTime> = []
+    for s in segments {
+        let count = std.num.max((s.duration / PIECE_SECONDS).round().to_u64(), 1)
+        let length = s.duration / count.to_f64()
+        for n in 0..count { out.push(SegmentTime { start: s.start + length * n.to_f64(), duration: length }) }
+    }
+    out
+}
+
+/// A packet that the decoder did not get yet.
+priv struct Stored { at: i64, data: Vec<u8> }
+
+/// An open decoder in the middle of a video.
+pub struct Converter {
+    path: str
+    stamp: str
+    lines: u64
+    /// The piece that continues from here.
+    next: u64
+    media: remux.Media
+    packets: remux.Packets
+    video: u64
+    zero: i64
+    size: Size
+    decoder: AnyDecoder
+    /// The time of the keyframe where the decoder started.
+    begin: Option<i64> = .None
+    ended: bool = false
+    stored: Vec<Stored> = []
+    /// The times of the pictures that no piece has yet.
+    times: Vec<i64> = []
+    /// Decoded pictures in the new size.
+    ready: Vec<Shot> = []
+}
+
+priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, zero: i64, start: i64, index: u64) -> Converter needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+    let media = remux.open()?
+    let packets = media.packets_of([v])?
+    let _ = packets.seek(media, v, NANOSECOND.convert(zero + start + NEAR, media.tracks[v].time_base))?
+    let decoder = open_decoder(media.tracks[v]) catch { avc.Error { reason } | hevcdec.Error { reason } => fail bad_picture(reason) }
+    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, media: move media, packets: move packets, video: v, zero, size, decoder: move decoder }
+}
+
+/// Reads packets until all pictures before `end` are there.
+priv fn Converter.read(mut c: Converter, end: i64) needs { remux.Source } fails { remux.Error } {
+    let base = c.media.tracks[c.video].time_base
+    let later: u64 = 0
+    for at in c.times { if at >= end { later += 1 } }
+    while !c.ended && later <= MOST_REORDERED {
+        let .Some(p) = c.packets.next(c.media)? else {
+            c.ended = true
+            break
+        }
+        let at = base.convert(p.pts, NANOSECOND) - c.zero
+        if c.begin.is_none() && p.key { c.begin = .Some(at) }
+        // A picture before the first keyframe needs pictures that the decoder does not have.
+        let .Some(begin) = c.begin else { continue }
+        if at < begin { continue }
+        if at >= end { later += 1 }
+        c.times.push(at)
+        c.stored.push(Stored { at, data: p.data.clone() })
+    }
+}
+
+/// Decodes some of the stored packets. The result is false when there is nothing more to decode.
+priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bool needs { std.tasks.Tasks } fails { avc.Error, hevcdec.Error } {
+    let raw: Vec<Shot> = []
+    let last = c.stored.is_empty()
+    let taken: Vec<Stored> = []
+    let decoder = std.mem.replace(mut c.decoder, .Closed)
+    match move decoder {
+        .Closed => return false,
+        .Avc(d) => {
+            let step = d.batch()
+            let data: Vec<Vec<u8>> = []
+            let coming: Vec<Vec<u8>> = []
+            let times: Vec<i64> = []
+            for s in move std.mem.take(mut c.stored) {
+                if data.len() < step {
+                    times.push(s.at)
+                    data.push(s.data.clone())
+                } else {
+                    if coming.len() < step { coming.push(s.data.clone()) }
+                    taken.push(move s)
+                }
+            }
+            c.stored = move taken
+            let made = d.decode_batch(data, coming)
+            if made.failure is .Some(reason) { fail avc.Error { reason: reason.clone() } }
+            for i in 0..made.images.len() { raw.push(Shot { at: times[i], planes: std.mem.replace(mut made.images[i], []) }) }
+            c.decoder = .Avc(move d)
+        },
+        .Hevc { decoder: d, prefix } => {
+            let count: u64 = 0
+            for s in move std.mem.take(mut c.stored) {
+                if count >= 16 {
+                    taken.push(move s)
+                    continue
+                }
+                count += 1
+                for (a, b) in units_of(s.data, prefix) {
+                    // The tag comes back with the picture. A time is never negative here.
+                    d.unit(s.data[a..b], std.num.max(s.at, 0).to_u64())?
+                    while d.take() is .Some(p) { raw.push(Shot { at: p.tag.to_i64(), planes: p.take_8bit() }) }
+                }
+            }
+            c.stored = move taken
+            if last && c.ended {
+                loop {
+                    d.finish()?
+                    let more = false
+                    while d.take() is .Some(p) {
+                        more = true
+                        raw.push(Shot { at: p.tag.to_i64(), planes: p.take_8bit() })
+                    }
+                    if !more { break }
+                }
+            }
+            c.decoder = .Hevc { decoder: move d, prefix }
+        },
+    }
+    // The decoder needs the pictures before `start`, but the player does not.
+    let useful: Vec<Shot> = []
+    for shot in move raw { if shot.at >= start { useful.push(move shot) } }
+    if shrinker.is_needed() {
+        useful = std.tasks.par_map(useful, { shot => Shot { at: shot.at, planes: shrinker.shrink(shot.planes) } })
+    }
+    c.ready.append_move(move useful)
+    !last
+}
+
+/// Makes the pictures from `start` to `end`.
+priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> Vec<Coded> needs { remux.Source, std.tasks.Tasks } fails { remux.Error, avc.Error, hevcdec.Error, avcquant.Error } {
+    let t = c.media.tracks[c.video]
+    let size = fitted(t, c.size)
+    let shrinker = Shrinker.new(t.width.to_u64() / 2 * 2, t.height.to_u64() / 2 * 2, size.0, size.1)
+    c.read(end)?
+    let due: u64 = 0
+    let later: Vec<i64> = []
+    for at in c.times {
+        if at >= end { later.push(at) } else if at >= start { due += 1 }
+    }
+    c.times = move later
+    loop {
+        let have: u64 = 0
+        for shot in c.ready { if shot.at < end { have += 1 } }
+        if have >= due { break }
+        // An HEVC decoder gives a picture some packets later.
+        if c.stored.is_empty() && !c.ended { c.read(end + c.stored.len().to_i64() + 1_000_000_000)? }
+        if !c.decode(start, shrinker)? { break }
+    }
+    let shots: Vec<Shot> = []
+    let rest: Vec<Shot> = []
+    for shot in move std.mem.take(mut c.ready) {
+        if shot.at < end { shots.push(move shot) } else { rest.push(move shot) }
+    }
+    c.ready = move rest
+    shots.sort_by { a, b => a.at.cmp(b.at) }
+    if shots.is_empty() { return [] }
+    let frame_ns = std.num.clamp((shots[shots.len() - 1].at - shots[0].at) / std.num.max(shots.len() - 1, 1).to_i64(), 1_000_000, 1_000_000_000)
+    encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), t.color ?? remux.Color {})?
+}
+
+/// What the converter must know about a video.
+pub struct Cut { path: str, stamp: str, track: u64, zero: i64, pieces: Vec<SegmentTime> }
+
+/// Converts the piece `index`. The result is `None` when the video does not have it.
+pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u64) -> Option<Vec<u8>> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+    if index >= cut.pieces.len() { return .None }
+    let piece = cut.pieces[index]
+    let start = if index == 0 { 0i64 } else { NANOSECOND.ticks(piece.start) - NEAR }
+    let end = NANOSECOND.ticks(piece.start + piece.duration)
+    // The end that the file gives can be too early for the last pictures.
+    let stop = if index + 1 == cut.pieces.len() { end + 1_000_000_000 } else { end - NEAR }
+    let known = open.find_index({ c => c.path == cut.path && c.stamp == cut.stamp && c.lines == lines && c.next == index })
+    let kept: Option<Converter> = if known is .Some(n) { try open.remove(n) } else { .None }
+    let c = match move kept {
+        .Some(k) => move k,
+        .None => {
+            let media = remux.open()?
+            let sizes = sizes_for(media.tracks[cut.track])
+            let .Some(n) = sizes.find_index({ s => s.height == lines }) else { return .None }
+            open_converter(cut.path, cut.stamp, lines, sizes[n], cut.track, cut.zero, start, index)?
+        },
+    }
+    let coded = try { c.make(start, stop)? } catch {
+        avc.Error { reason } | hevcdec.Error { reason } | avcquant.Error { reason } => fail bad_picture(reason),
+        e => fail e,
+    }
+    let muxer = picture_muxer(c.media.tracks[c.video], c.size)?
+    c.next = index + 1
+    if c.next < cut.pieces.len() {
+        if open.len() >= MAX_OPEN { let _oldest: Option<Converter> = try open.remove(0) }
+        open.push(move c)
+    }
+    if coded.is_empty() { return .Some([]) }
+    let ticks: Vec<i64> = [NANOSECOND.convert(p.at, TICKS) for p in coded]
+    ticks.push(std.num.max(NANOSECOND.convert(end, TICKS), ticks[ticks.len() - 1] + 1))
+    let packets: Vec<remux.Packet> = []
+    for i in 0..coded.len() {
+        packets.push(remux.Packet {
+            track: 0, pts: ticks[i], dts: .Some(ticks[i]), duration: .Some((ticks[i + 1] - ticks[i]).to_u64()), key: coded[i].key, data: coded[i].data.clone(),
+        })
+    }
+    .Some(muxer.fragment(index.to_u32() + 1, packets)?)
+}

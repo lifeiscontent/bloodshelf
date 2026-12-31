@@ -126,7 +126,7 @@ priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bo
             let _ = s.pictures.put(move key, Loaded { image })
         },
         .Plot { id, text } => { let _ = s.plots.put(id, move text) },
-        .Tracks { id, sounds, subtitles } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles) } },
+        .Tracks { id, sounds, subtitles, qualities } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
         .Cues { id, track, cues } => {
             if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
         },
@@ -229,6 +229,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                 .Cues => {
                     if s.film.len() > 0 && s.film[0].words >= 0 { l.ask(.Cues { id: s.film[0].item.id, track: s.film[0].subtitles[s.film[0].words.to_u64()].id.clone() }) }
                 },
+                .Limit { width, height } => { if film.len() > 0 { film[0].limit(width, height) } },
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
                     if film.len() > 0 { film[0].pause() }

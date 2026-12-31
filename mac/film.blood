@@ -41,6 +41,7 @@ pub extern service Av {
     @objc("objectAtIndex:") priv fn at(array: objc.Id<objc.AnyObj>, n: u64) -> objc.Id<objc.AnyObj>
     @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select(item: objc.Id<objc.AnyObj>, option: objc.Id<objc.AnyObj>, group: objc.Id<objc.AnyObj>)
     @objc("playerWithPlayerItem:") priv fn player(c: objc.ObjcClass, item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("setPreferredMaximumResolution:") priv fn limit_size(item: objc.Id<objc.AnyObj>, move size: objc.CgSize)
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
     @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)
     @objc("rate") priv fn rate(p: objc.Id<objc.AnyObj>) -> f32
@@ -155,6 +156,11 @@ pub fn Film.failed(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => A
 
 /// The player knows the film, thus it can change the sound.
 pub fn Film.is_ready(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 1 } }
+
+/// Lets the player take only the qualities that are not larger than this. Two zeros remove the limit.
+pub fn Film.limit(f: Film, width: u64, height: u64) needs { Av } {
+    objc.with_id(f.item) { i => Av.limit_size(i, objc.CgSize { width: width.to_f64(), height: height.to_f64() }) }
+}
 
 /// Plays the sound number `n` of the list of the server.
 pub fn Film.choose_sound(f: Film, n: u64) needs { Av, objc.AutoreleasePool } {

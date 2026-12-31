@@ -168,9 +168,13 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 #keys svg { width: 1.7rem; height: 1.7rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #keys svg .full { fill: currentColor; }
 #keys svg text { fill: currentColor; stroke: none; font: 800 7px "Avenir Next", sans-serif; }
-#keys label { display: flex; align-items: center; gap: .5rem; font-size: .9rem; font-weight: 600; }
-#keys select { max-width: 11rem; padding: .45rem .7rem; border: 0; border-radius: 3rem; background: #ffffff26; }
-#keys option { background: var(--bench); color: var(--label); }
+#choices { position: absolute; z-index: 3; right: var(--side); bottom: 8.2rem; display: flex; gap: 2.5rem; max-width: calc(100% - 2 * var(--side)); max-height: calc(100% - 12rem); padding: 1.4rem 1.6rem; overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--bench); animation: arrive .25s var(--ease); }
+#choices fieldset { min-width: 9rem; max-width: 18rem; margin: 0; padding: 0; border: 0; }
+#choices legend { margin-bottom: .5rem; padding: 0; color: var(--soft); font-size: .9rem; font-weight: 600; }
+#choices label { display: flex; align-items: center; gap: .75rem; min-height: 2.6rem; font-weight: 600; cursor: pointer; }
+#choices input { flex: none; appearance: none; width: .75rem; height: 1.5rem; margin: 0; border: 2px solid var(--glass); border-top: 0; border-radius: 1px 1px 1rem 1rem; opacity: .55; cursor: pointer; }
+#choices label:hover input { opacity: 1; }
+#choices input:checked { background: linear-gradient(to top, var(--blood) 70%, transparent 70%); opacity: 1; }
 #volume { width: 5.5rem; accent-color: var(--label); }
 .push { flex: 1; }
 #wait { position: absolute; z-index: 1; inset: 0; margin: auto; width: 1.6rem; height: 4.6rem; overflow: hidden; border: 3px solid var(--glass); border-top: 0; border-radius: 2px 2px 2rem 2rem; pointer-events: none; }
@@ -178,7 +182,7 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 @keyframes draw { from { transform: translateY(85%); } to { transform: translateY(15%); } }
 #next { position: absolute; z-index: 3; right: var(--side); bottom: 9rem; width: min(24rem, calc(100vw - 2 * var(--side))); padding: 1.3rem 1.5rem 1.5rem; border-radius: 12px; background: var(--bench); animation: arrive .35s var(--ease); }
 #next p { margin-bottom: 1rem; font-size: 1.1rem; font-weight: 700; }
-@media (max-width: 40rem) { #volume, #keys .word { display: none; } #keys { flex-wrap: nowrap; gap: .15rem; } #keys button { flex: none; width: 2.75rem; height: 2.75rem; } #keys label { min-width: 0; } #keys select { width: 100%; max-width: 5.2rem; } #clock { min-width: 0; font-size: .85rem; } header { flex-wrap: wrap; gap: .7rem; padding-top: 1rem; } h1 { font-size: 1.4rem; } #find { order: 3; width: 100%; } #who { max-width: 9rem; padding: .5rem 1rem; } }
+@media (max-width: 40rem) { #volume { display: none; } #choices { inset: auto 1rem 8rem; flex-wrap: wrap; gap: 1.2rem 2rem; max-width: none; padding: 1.2rem; } #keys { flex-wrap: nowrap; gap: .15rem; } #keys button { flex: none; width: 2.75rem; height: 2.75rem; } #clock { min-width: 0; font-size: .85rem; } header { flex-wrap: wrap; gap: .7rem; padding-top: 1rem; } h1 { font-size: 1.4rem; } #find { order: 3; width: 100%; } #who { max-width: 9rem; padding: .5rem 1rem; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .card:hover, .card:focus-visible { transform: none; } }
 </style>
 </head>
@@ -198,8 +202,9 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 <button id="rewind" type="button" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 3-6.2M7 2v4h4"/><text x="8.2" y="14.8">10</text></svg></button>
 <button id="skip" type="button" aria-label="Forward 30 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-3-6.2M17 2v4h-4"/><text x="8" y="14.8">30</text></svg></button>
 <button id="mute" type="button" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="full" d="M4 9v6h4l5 4V5L8 9z"/><path id="waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></button><input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume"><span class="push"></span>
-<label id="sound-choice" hidden><span class="word">Sound</span><select id="sound" aria-label="Sound"></select></label><label id="text-choice" hidden><span class="word">Subtitles</span><select id="text" aria-label="Subtitles"></select></label>
+<button id="choose" type="button" aria-label="Sound, subtitles and quality" aria-expanded="false" aria-controls="choices" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11h-8l-4 4v-4H4zM8 9h8M8 12h5"/></svg></button>
 <button id="full" type="button" aria-label="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div></div>
+<div id="choices" role="group" aria-label="Sound, subtitles and quality" hidden><fieldset id="sound"></fieldset><fieldset id="text"></fieldset><fieldset id="quality"></fieldset></div>
 <div id="next" role="status" hidden><p id="next-name"></p><div class="actions"><button id="next-play" class="solid" type="button">Play now</button><button id="next-stop" class="plain" type="button">Stop here</button></div></div></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -470,10 +475,11 @@ function play(i) {
   $("wait").hidden = false;
   wake();
   addSubtitles(i);
-  if (!i.segmented) video.src = `/media/${i.id}`;
+  const parts = i.segmented || window.ManagedMediaSource || window.MediaSource;
+  if (!parts) video.src = `/media/${i.id}`;
   // Safari permits sound only if the click starts the video, thus call this before the segments load.
   video.play().catch(() => {});
-  if (i.segmented) playSegments(i);
+  if (parts) playSegments(i);
 }
 
 function trackName(s, other) {
@@ -481,6 +487,27 @@ function trackName(s, other) {
   try { language = s.language && new Intl.DisplayNames(undefined, { type: "language" }).of(s.language); } catch {}
   if (s.title.toLowerCase().includes(language.toLowerCase())) return s.title || other;
   return [language, s.title].filter(Boolean).join(", ");
+}
+
+// What you chose for the last film is the first choice for the next one. A private window can refuse this.
+function recall(name) { try { return localStorage.getItem(name) || ""; } catch { return ""; } }
+function keep(name, value) { try { localStorage.setItem(name, value); } catch {} }
+
+// Shows a list in the panel of the player. `act` gets the number of the choice.
+function offer(id, title, names, at, act) {
+  $(id).replaceChildren(el("legend", "", title), ...names.map((name, n) => {
+    const row = el("label"), box = el("input");
+    Object.assign(box, { type: "radio", name: id, checked: n === at, onchange: () => act(n) });
+    row.append(box, el("span", "", name));
+    return row;
+  }));
+  $(id).hidden = $("choose").hidden = false;
+}
+function showChoices(open) {
+  $("choices").hidden = !open;
+  $("choose").setAttribute("aria-expanded", open);
+  if (open) $("choices").querySelector("input:checked")?.focus();
+  wake();
 }
 
 // The browser gets the text of a track when you pick it.
@@ -492,8 +519,11 @@ async function addSubtitles(i) {
     video.append(...found.map(s => Object.assign(document.createElement("track"), {
       kind: "subtitles", label: trackName(s, "Subtitles"), srclang: s.language, src: `/media/${i.id}/subtitles/${s.id}`,
     })));
-    $("text").replaceChildren(new Option("Off", -1), ...found.map((s, n) => new Option(trackName(s, `Subtitles ${n + 1}`) || `Subtitles ${n + 1}`, n)));
-    $("text-choice").hidden = found.length === 0;
+    const show = n => [...video.textTracks].forEach((t, at) => { t.mode = at === n - 1 ? "showing" : "disabled"; });
+    const names = found.map((s, n) => trackName(s, `Subtitles ${n + 1}`) || `Subtitles ${n + 1}`);
+    const first = names.indexOf(recall("text")) + 1;
+    if (found.length) offer("text", "Subtitles", ["Off", ...names], first, n => { keep("text", n ? names[n - 1] : ""); show(n); });
+    if (first) show(first);
   } catch { /* The video plays without subtitles. */ }
 }
 
@@ -503,7 +533,14 @@ function soundSource(Source, i, sound) {
   return sound.converts ? { mime: 'audio/mp4; codecs="mp4a.40.2"', path: `/media/${i.id}/aac/${sound.id}/` } : null;
 }
 
-// Plays a file in segments. The pictures and the sound have their own buffers, thus another sound
+// The pictures in each quality that this browser can play. The best is first.
+function pictureChoices(Source, i, info) {
+  const all = [{ name: "Original", mime: info.mime, rate: info.bitrate, path: `/media/${i.id}/picture/`, parts: info.segments, original: true }];
+  for (const q of info.qualities) all.push({ name: `${q.lines}p`, mime: q.mime, rate: q.bitrate, path: `/media/${i.id}/converted/${q.lines}/`, parts: info.pieces });
+  return all.filter(q => Source.isTypeSupported(q.mime));
+}
+
+// Plays a file in parts. The pictures and the sound have their own buffers, thus another sound
 // does not load the pictures again. The page keeps the next 30 seconds in the browser.
 async function playSegments(i) {
   const mine = stream = { busy: false };
@@ -511,11 +548,18 @@ async function playSegments(i) {
   const refuse = why => { if (alive()) { $("now").textContent = why; $("wait").hidden = true; } };
   try {
     const res = await fetch(`/api/items/${i.id}/stream`);
-    if (!res.ok) throw new Error((await res.json()).message);
+    if (!alive()) return;
+    if (!res.ok) {
+      if (i.segmented) throw new Error((await res.json()).message);
+      video.src = `/media/${i.id}`;
+      video.play().catch(() => {});
+      return;
+    }
     const info = await res.json(), Source = window.ManagedMediaSource || window.MediaSource;
     if (!alive()) return;
     const sounds = Source ? info.sounds.map(s => ({ ...s, from: soundSource(Source, i, s) })).filter(s => s.from) : [];
-    if (!Source || !Source.isTypeSupported(info.mime)) return refuse(`Your browser cannot play ${nameOf(i)} (${i.video_codec}, ${i.audio_codec || "no audio"}).`);
+    const pictures = Source ? pictureChoices(Source, i, info) : [];
+    if (!pictures.length) return refuse(`Your browser cannot play ${nameOf(i)} (${i.video_codec}, ${i.audio_codec || "no audio"}).`);
     if (info.sounds.length && !sounds.length) $("now").textContent = `${nameOf(i)} (no sound: the server cannot convert ${info.sounds[0].codec})`;
     const source = new Source();
     mine.url = URL.createObjectURL(source);
@@ -527,12 +571,57 @@ async function playSegments(i) {
     video.oncanplay = () => { video.oncanplay = null; video.play().catch(() => {}); };
     video.src = mine.url;
     await opened;
+
+    // The automatic quality is the best one that arrives in time. `speed` is in bits for each second.
+    let speed = Number(recall("speed")) || Infinity, chosen = pictures.findIndex(q => q.name === recall("quality")), calmUntil = 0;
+    const fits = () => { const n = pictures.findIndex(q => q.rate * 1.4 < speed); return n < 0 ? pictures.length - 1 : n; };
+    let level = chosen < 0 ? fits() : chosen;
+    const now = () => video.readyState ? video.currentTime : i.resume_ms / 1000;
+    const ahead = () => {
+      const b = video.buffered, t = now();
+      for (let n = 0; n < b.length; n++) if (b.start(n) <= t + .1 && t < b.end(n)) return b.end(n) - t;
+      return 0;
+    };
     const get = async address => {
       const r = await fetch(address);
       if (!r.ok) throw new Error("The server could not send this video.");
       return r.arrayBuffer();
     };
-    const lane = (mime, path) => ({ buffer: source.addSourceBuffer(mime), path, loaded: new Set() });
+    // Gets a part of the pictures. The result is null if a smaller quality must replace it.
+    const getPictures = async (address, part) => {
+      const stop = new AbortController(), asked = performance.now();
+      const r = await fetch(address, { signal: stop.signal });
+      if (!r.ok) throw new Error("The server could not send this video.");
+      const size = Number(r.headers.get("Content-Length")), began = pictures[level].original ? asked : performance.now();
+      const reader = r.body.getReader(), pieces = [];
+      let got = 0;
+      const seconds = () => (performance.now() - began) / 1000;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pieces.push(value);
+        got += value.length;
+        const late = size && seconds() > 1 && seconds() * size / got > Math.max(part.duration, ahead());
+        if (chosen < 0 && late && level < pictures.length - 1) {
+          speed = got * 8 / seconds();
+          stop.abort();
+          level = Math.max(level + 1, fits());
+          return null;
+        }
+      }
+      const total = (performance.now() - asked) / 1000;
+      // A very small time says nothing about the network.
+      if (got > 50000) speed = seconds() < .02 ? Math.max(speed, 1e8) : speed === Infinity ? got * 8 / seconds() : speed * .6 + got * 8 / seconds() * .4;
+      if (Number.isFinite(speed)) keep("speed", Math.round(speed));
+      if (chosen < 0) {
+        // The server can be too slow for this quality. Then wait before the next try.
+        if (total > part.duration && ahead() < 10 && level < pictures.length - 1) { level++; calmUntil = Date.now() + 60000; }
+        else if (fits() > level) level = fits();
+        else if (fits() < level && ahead() > 8 && Date.now() > calmUntil) level = fits();
+      }
+      return new Blob(pieces).arrayBuffer();
+    };
+    const lane = (from, parts) => ({ buffer: source.addSourceBuffer(from.mime), path: from.path, parts, loaded: new Set() });
     const change = (l, act) => new Promise((done, failed) => {
       const end = ok => { l.buffer.removeEventListener("updateend", good); l.buffer.removeEventListener("error", bad); ok ? done() : failed(new Error("The browser refused a part of this video.")); };
       const good = () => end(true), bad = () => end(false);
@@ -540,8 +629,10 @@ async function playSegments(i) {
       l.buffer.addEventListener("error", bad);
       act();
     });
-    const lanes = [lane(info.mime, `/media/${i.id}/picture/`)];
-    if (sounds.length) lanes.push(lane(sounds[0].from.mime, sounds[0].from.path));
+    const lanes = [lane(pictures[level], pictures[level].parts)];
+    lanes[0].quality = level;
+    let sound = Math.max(0, sounds.findIndex((s, n) => (trackName(s, `Sound ${n + 1}`) || `Sound ${n + 1}`) === recall("sound")));
+    if (sounds.length) lanes.push(lane(sounds[sound].from, info.segments));
     source.duration = info.duration;
     const start = async l => {
       const header = await get(l.path + "init");
@@ -550,15 +641,29 @@ async function playSegments(i) {
     await Promise.all(lanes.map(start));
     if (!alive()) return;
     const end = s => s.start + s.duration;
+    // The two streams have different parts. Do not get a part again if the browser has all of it.
+    const changePictures = async () => {
+      const l = lanes[0], to = pictures[level], b = l.buffer, t = now();
+      if (mine.soon) await change(l, () => b.remove(t + 4, Infinity));
+      mine.soon = false;
+      b.changeType(to.mime);
+      Object.assign(l, { path: to.path, parts: to.parts, quality: level });
+      l.loaded = new Set([...to.parts.keys()].filter(n => {
+        for (let k = 0; k < b.buffered.length; k++) if (b.buffered.start(k) <= to.parts[n].start + .1 && end(to.parts[n]) - .1 <= b.buffered.end(k)) return true;
+        return false;
+      }));
+      await start(l);
+      tellQuality();
+    };
     const load = async l => {
-      const now = video.readyState ? video.currentTime : i.resume_ms / 1000;
-      const next = info.segments.findIndex((s, n) => end(s) > now && s.start < now + 30 && !l.loaded.has(n));
+      const at = now(), next = l.parts.findIndex((s, n) => end(s) > at && s.start < at + 30 && !l.loaded.has(n));
       if (next < 0) return false;
-      const bytes = await get(l.path + next);
+      const bytes = l === lanes[0] ? await getPictures(l.path + next, l.parts[next]) : await get(l.path + next);
       if (!alive()) return false;
-      if (now > 60) {
-        await change(l, () => l.buffer.remove(0, now - 30));
-        info.segments.forEach((s, n) => { if (s.start < now - 30) l.loaded.delete(n); });
+      if (!bytes) return true;
+      if (at > 60) {
+        await change(l, () => l.buffer.remove(0, at - 30));
+        l.parts.forEach((s, n) => { if (s.start < at - 30) l.loaded.delete(n); });
       }
       if (bytes.byteLength) await change(l, () => l.buffer.appendBuffer(bytes));
       l.loaded.add(next);
@@ -570,35 +675,52 @@ async function playSegments(i) {
       try {
         while (alive()) {
           if (mine.sound) {
-            const sound = mine.sound, l = lanes[1];
+            const from = mine.sound.from, l = lanes[1];
             mine.sound = null;
             await change(l, () => l.buffer.remove(0, Infinity));
-            l.buffer.changeType(sound.from.mime);
-            l.path = sound.from.path;
+            l.buffer.changeType(from.mime);
+            l.path = from.path;
             l.loaded.clear();
             await start(l);
           }
+          if (lanes[0].quality !== level) await changePictures();
           const more = await Promise.all(lanes.map(load));
-          const last = info.segments.length - 1;
-          if (alive() && !mine.sound && source.readyState === "open" && lanes.every(l => l.loaded.has(last))) source.endOfStream();
-          if (!mine.sound && !more.includes(true)) break;
+          if (alive() && !mine.sound && source.readyState === "open" && lanes.every(l => l.loaded.has(l.parts.length - 1))) source.endOfStream();
+          if (!mine.sound && lanes[0].quality === level && !more.includes(true)) break;
         }
       } catch (e) { refuse(e.message); } finally { mine.busy = false; }
     };
     // The browser can drop parts by itself. Get the parts at this time again.
     mine.stalled = () => {
-      const t = video.currentTime, at = info.segments.findIndex(s => s.start <= t && t < end(s));
+      const t = video.currentTime;
       for (const l of lanes) {
         const b = l.buffer.buffered;
         let has = false;
         for (let n = 0; n < b.length; n++) has ||= b.start(n) <= t && t < b.end(n);
-        if (!has) l.loaded.delete(at);
+        if (!has) l.loaded.delete(l.parts.findIndex(s => s.start <= t && t < end(s)));
       }
       mine.fill();
     };
-    $("sound").replaceChildren(...sounds.map((s, n) => new Option(trackName(s, `Sound ${n + 1}`) || `Sound ${n + 1}`, n)));
-    $("sound-choice").hidden = sounds.length < 2;
-    $("sound").onchange = () => { mine.sound = sounds[$("sound").value]; mine.fill(); };
+    if (sounds.length > 1) {
+      const names = sounds.map((s, n) => trackName(s, `Sound ${n + 1}`) || `Sound ${n + 1}`);
+      offer("sound", "Sound", names, sound, n => { keep("sound", names[n]); mine.sound = sounds[n]; mine.fill(); });
+    }
+    const full = `Original${i.height ? `, ${i.height}p` : ""}`;
+    function tellQuality() {
+      const auto = $("quality").querySelector("span");
+      if (auto) auto.textContent = chosen < 0 ? `Automatic (${pictures[lanes[0].quality].name})` : "Automatic";
+    }
+    if (pictures.length > 1) {
+      offer("quality", "Quality", ["Automatic", ...pictures.map(q => q.original ? full : q.name)], chosen + 1, n => {
+        chosen = n - 1;
+        level = chosen < 0 ? fits() : chosen;
+        keep("quality", chosen < 0 ? "" : pictures[chosen].name);
+        tellQuality();
+        mine.soon = true;
+        mine.fill();
+      });
+      tellQuality();
+    }
     mine.fill();
   } catch (e) { refuse(e.message || "The page cannot reach the server."); }
 }
@@ -606,7 +728,7 @@ async function playSegments(i) {
 function leaveStream() {
   if (stream?.url) URL.revokeObjectURL(stream.url);
   stream = null;
-  $("sound-choice").hidden = $("text-choice").hidden = true;
+  for (const id of ["choices", "choose", "sound", "text", "quality"]) $(id).hidden = true;
   video.replaceChildren();
 }
 
@@ -693,7 +815,7 @@ function wake() {
   $("stage").classList.remove("quiet");
   clearTimeout(quietTimer);
   quietTimer = setTimeout(() => {
-    if (!video.paused && next.hidden && !$("controls").contains(document.querySelector("#controls select:focus"))) $("stage").classList.add("quiet");
+    if (!video.paused && next.hidden && $("choices").hidden) $("stage").classList.add("quiet");
   }, 2800);
 }
 function showTime() {
@@ -758,15 +880,16 @@ $("line").onpointermove = event => {
   loadPeek();
 };
 $("line").onpointerleave = () => { $("peek").hidden = true; };
-$("text").onchange = () => { [...video.textTracks].forEach((t, n) => { t.mode = n === Number($("text").value) ? "showing" : "disabled"; }); };
+$("choose").onclick = () => showChoices($("choices").hidden);
 $("stage").onpointermove = $("stage").onpointerdown = wake;
-video.onclick = event => { if (event.pointerType !== "touch") toggle(); };
+player.oncancel = event => { if (!$("choices").hidden) { event.preventDefault(); showChoices(false); $("choose").focus(); } };
+video.onclick = event => { if (!$("choices").hidden) return showChoices(false); if (event.pointerType !== "touch") toggle(); };
 video.ondblclick = fullScreen;
 video.onvolumechange = showState;
 video.onprogress = video.ondurationchange = showTime;
 video.onplaying = () => { $("wait").hidden = true; };
 player.onkeydown = event => {
-  if (event.target.matches("select") || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.matches("[type=radio]") || event.ctrlKey || event.metaKey || event.altKey) return;
   const onButton = event.target.matches("button"), onRange = event.target.matches("input");
   const act = { " ": onButton ? null : toggle, k: toggle, f: fullScreen, m: () => { video.muted = !video.muted; }, ArrowLeft: onRange ? null : () => jump(-10), ArrowRight: onRange ? null : () => jump(30) }[event.key];
   wake();

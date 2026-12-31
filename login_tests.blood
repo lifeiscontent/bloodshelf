@@ -6,7 +6,7 @@ priv fn attempt(password: str) -> http.TestReq {
 
 test "each route needs a login, and the cookie of a login opens them" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
         Login.Password("correct horse", [1, 2, 3]), MediaServer, http.Exchange.FromApp,
     } {
         open_library()?

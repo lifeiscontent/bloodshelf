@@ -6,11 +6,11 @@ pub const PLAYLIST_TYPE: str = "application/vnd.apple.mpegurl"
 
 /// The list of the segments of one stream. The addresses are relative to the list. Some players
 /// refuse a part whose name has no known ending.
-pub fn stream_list(info: StreamInfo) -> str {
+pub fn stream_list(parts: [SegmentTime]) -> str {
     let longest: f64 = 1.0
-    for s in info.segments { longest = longest.max(s.duration) }
+    for s in parts { longest = longest.max(s.duration) }
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${longest.ceil().to_u64()}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n"
-    for n in 0..info.segments.len() { out.push("#EXTINF:${std.text.fmt_f64_fixed(info.segments[n].duration, 6)},\n$n.m4s\n") }
+    for n in 0..parts.len() { out.push("#EXTINF:${std.text.fmt_f64_fixed(parts[n].duration, 6)},\n$n.m4s\n") }
     out.push("#EXT-X-ENDLIST\n")
     out
 }
@@ -36,11 +36,19 @@ priv fn media_line(kind: str, name: str, language: str, first: bool, address: st
     "#EXT-X-MEDIA:TYPE=$kind,GROUP-ID=\"$kind\",NAME=\"${quoted(name)}\"$tongue$start,AUTOSELECT=YES,URI=\"$address\"\n"
 }
 
+priv const SOUND_BITRATE: u64 = 192_000
+
+priv fn picture_line(speed: u64, codec: str, sounds: Vec<str>, width: u64, height: u64, has_sound: bool, has_text: bool, address: str) -> str {
+    let codecs = if sounds.len() > 0 { "$codec,${std.text.join(sounds, ",")}" } else { codec.clone() }
+    let groups = "${if has_sound { ",AUDIO=\"AUDIO\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
+    "#EXT-X-STREAM-INF:BANDWIDTH=$speed,CODECS=\"$codecs\",RESOLUTION=${width}x$height$groups\n$address\n"
+}
+
 /// The first list that a player reads. It names the pictures, each sound and each subtitle track.
-/// `bytes` is the size of the file, which gives the speed that the player needs.
-pub fn film_list(info: StreamInfo, subtitles: [Subtitle], bytes: u64) -> str {
+/// Then it names the smaller qualities, and the player takes one that the network is fast enough for.
+pub fn film_list(info: StreamInfo, subtitles: [Subtitle]) -> str {
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
-    let codecs: Vec<str> = [codecs_of(info.mime)]
+    let codecs: Vec<str> = []
     let count: u64 = 0
     for s in info.sounds {
         if s.mime.len() == 0 && !s.converts { continue }
@@ -57,10 +65,9 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle], bytes: u64) -> str {
         let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
         out.push(media_line("SUBTITLES", "${n + 1}. $title", s.language, false, "subtitles/${s.id}/list.m3u8"))
     }
-    let speed = std.num.max((bytes.to_f64() * 8.0 / info.duration.max(1.0)).to_u64(), 1)
-    out.push("#EXT-X-STREAM-INF:BANDWIDTH=$speed,CODECS=\"${std.text.join(codecs, ",")}\"")
-    if count > 0 { out.push(",AUDIO=\"AUDIO\"") }
-    if subtitles.len() > 0 { out.push(",SUBTITLES=\"SUBTITLES\"") }
-    out.push("\npicture/list.m3u8\n")
+    out.push(picture_line(info.bitrate, codecs_of(info.mime), codecs, info.width, info.height, count > 0, subtitles.len() > 0, "picture/list.m3u8"))
+    for q in info.qualities {
+        out.push(picture_line(q.bitrate + SOUND_BITRATE, codecs_of(q.mime), codecs, q.width, q.height, count > 0, subtitles.len() > 0, "converted/${q.lines}/list.m3u8"))
+    }
     out
 }

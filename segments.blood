@@ -32,10 +32,18 @@ pub struct SoundTrack {
 pub struct StreamInfo {
     /// The type of the pictures.
     pub mime: str,
+    /// The bits of one second of the file.
+    pub bitrate: u64,
+    pub width: u64,
+    pub height: u64,
     pub duration: f64,
     pub segments: Vec<SegmentTime>,
     /// The sound that plays first is the first one.
     pub sounds: Vec<SoundTrack>,
+    /// What the server can change the pictures to. The largest is first.
+    pub qualities: Vec<Quality>,
+    /// The parts of the changed pictures. They are shorter than the segments.
+    pub pieces: Vec<SegmentTime>,
 }
 
 /// A part of the stream: the header, or the segment with this index.
@@ -43,9 +51,9 @@ pub struct StreamInfo {
 pub enum StreamPart { Header, Segment { index: u64 } }
 
 @derive(Copy, Eq, Show)
-pub enum StreamKind { Picture, Sound { track: u64 }, Aac { track: u64 } }
+pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64 } }
 
-priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, zero: i64 }
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, width: u64, height: u64, zero: i64 }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -108,12 +116,14 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source } fails { 
     }
     let sounds = describe_sounds(media, if tracks.len() > 1 { .Some(tracks[1]) } else { .None })
     let zero = time_zero(media, tracks) catch { e => fail bad(e) }
+    let qualities = qualities(media.tracks[tracks[0]])?
+    let (width, height) = (media.tracks[tracks[0]].width.to_u64(), media.tracks[tracks[0]].height.to_u64())
     let options = remux.RemuxOptions { tracks: tracks.clone(), target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
     for n in 0..sounds.len() {
         if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
     }
-    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, zero }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, width, height, zero }
 }
 
 /// Makes the parts of a segmented video.
@@ -136,12 +146,17 @@ priv fn plan_index(mut plans: Vec<Plan>, path: str, stamp: str) -> u64 needs { r
     plans.len() - 1
 }
 
-priv fn stream_info(p: Plan) -> StreamInfo fails { remux.Error } {
+priv fn stream_info(p: Plan, bytes: u64) -> StreamInfo fails { remux.Error } {
     StreamInfo {
         mime: p.remuxer.mime_of([p.remuxer.tracks()[0]])?,
+        bitrate: std.num.max((bytes.to_f64() * 8.0 / p.remuxer.duration().max(1.0)).to_u64(), 1),
+        width: p.width,
+        height: p.height,
         duration: p.remuxer.duration(),
         segments: [SegmentTime { start: s.start, duration: s.duration } for s in p.remuxer.segments()],
         sounds: p.sounds.clone(),
+        qualities: p.qualities.clone(),
+        pieces: if p.qualities.is_empty() { [] } else { pieces_of(p.remuxer.segments()) },
     }
 }
 
@@ -151,6 +166,8 @@ priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>
     if part is .Segment { index } && index >= segments.len() { return .None }
     let track = match kind {
         .Picture => r.tracks()[0],
+        // See `convert_part`.
+        .Converted { .. } => return .None,
         .Sound { track } => {
             if !p.sounds.any({ s => s.id == track && s.mime.len() > 0 }) { return .None }
             track
@@ -174,15 +191,26 @@ priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>
     }
 }
 
-pub layer SegmentsLive: Segments needs { std.sys.Fs } {
+/// Makes a part with converted pictures. One conversion uses all processor cores, thus the server
+/// makes one at a time.
+priv fn convert_part(converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>>, cut: Cut, lines: u64, part: StreamPart) -> Option<Vec<u8>> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+    match part {
+        .Header => converted_init(remux.open()?.tracks[cut.track], lines)?,
+        .Segment { index } => std.sync.Shared.with_mutex(converters, { mut open => converted_piece(mut open, cut, lines, index)? }),
+    }
+}
+
+pub layer SegmentsLive: Segments needs { std.sys.Fs, std.tasks.Tasks } {
     let shared: std.sync.Shared<std.sync.Mutex<Vec<Plan>>> = std.sync.Shared.new_mutex<Vec<Plan>>([])
+    let converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>> = std.sync.Shared.new_mutex<Vec<Converter>>([])
 
     fn info(path: str) -> StreamInfo fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
         let stamp = file_stamp(path)?
+        let bytes = std.sys.Fs.stat(path)?.len
         provide { remux.file.OnDisk(path) } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
                 let at = plan_index(mut plans, path, stamp)?
-                stream_info(plans[at]) catch { e => fail bad(e) }
+                stream_info(plans[at], bytes) catch { e => fail bad(e) }
             })
         }
     }
@@ -210,6 +238,16 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs } {
     fn stream_part(path: str, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
         let stamp = file_stamp(path)?
         provide { remux.file.OnDisk(path) } {
+            if kind is .Converted { lines } {
+                let cut = std.sync.Shared.with_mutex(shared, { mut plans =>
+                    let p = plans[plan_index(mut plans, path, stamp)?]
+                    Cut { path: path.clone(), stamp: stamp.clone(), track: p.remuxer.tracks()[0], zero: p.zero, pieces: pieces_of(p.remuxer.segments()) }
+                })
+                return try { convert_part(converters, cut, lines, part)? } catch {
+                    BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+                    e => fail bad(e),
+                }
+            }
             std.sync.Shared.with_mutex(shared, { mut plans =>
                 let at = plan_index(mut plans, path, stamp)?
                 try { make_part(plans[at], kind, part)? } catch {

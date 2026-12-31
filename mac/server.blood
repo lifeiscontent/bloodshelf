@@ -36,7 +36,11 @@ pub struct Person { pub id: i64, pub name: str }
 priv struct SoundTrack { language: str, title: str, mime: str, converts: bool }
 
 @derive(std.Json)
-priv struct Stream { sounds: Vec<SoundTrack> }
+priv struct Stream { sounds: Vec<SoundTrack>, height: u64, qualities: Vec<Quality> }
+
+/// A size that the server can change the pictures to.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Quality { pub lines: u64, pub width: u64, pub height: u64 }
 
 @derive(std.Json)
 priv struct SubtitleTrack { id: str, language: str, title: str }
@@ -91,7 +95,7 @@ pub enum Answer {
     /// The pixels are RGBA. There are none when the server has no such picture.
     Picture { key: str, width: u64, height: u64, pixels: Vec<u8> }
     Plot { id: i64, text: str }
-    Tracks { id: i64, sounds: Vec<Track>, subtitles: Vec<Track> }
+    Tracks { id: i64, sounds: Vec<Track>, subtitles: Vec<Track>, qualities: Vec<Quality> }
     Cues { id: i64, track: str, cues: Vec<Cue> }
     Next { item: Item }
     Trouble { text: str }
@@ -214,7 +218,9 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
             for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? {
                 subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: track_name(t.language, t.title, "Subtitles ${subtitles.len() + 1}") })
             }
-            .Some(.Tracks { id, sounds, subtitles })
+            // The player limits the size, thus only smaller sizes are a choice.
+            let qualities: Vec<Quality> = [q for q in stream.qualities if q.height < stream.height]
+            .Some(.Tracks { id, sounds, subtitles, qualities })
         },
         .Cues { id, track } => {
             let text = get(to, "/media/$id/subtitles/$track")?.text()?

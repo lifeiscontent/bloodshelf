@@ -43,6 +43,7 @@ Lock {
       hash: "blake3:c2e46fc7b52ca2d88336e4784cc9cc927e5396419ca8dbbbcff11ac1124de5b8"
       path: "avc"
       deps: ["avchead", "cabac", "cavlc", "deblock", "high8", "interpred", "intrapred"]
+      caps: [.Scheduler]
     }
     LockedDep {
       name: "avchead"
@@ -51,6 +52,16 @@ Lock {
       commit: "3921a51d828e435ba210f714602b449baa9624d8"
       hash: "blake3:09ec180ba60719cc1090a5b581b01d5f16574d75b74182e5bd49f21d10a003ce"
       path: "avchead"
+    }
+    LockedDep {
+      name: "avcquant"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:7cfca7b39d022e81e7e361e882cfeecc49d291eaeb0d2043de920376c43a2d06"
+      path: "avcquant"
+      deps: ["cavlc", "deblock", "interpred", "intrapred"]
+      caps: [.Scheduler]
     }
     LockedDep {
       name: "bsqlite"
@@ -84,6 +95,15 @@ Lock {
       commit: "3921a51d828e435ba210f714602b449baa9624d8"
       hash: "blake3:123693241bfde8eb0400aeac8c4927402731664ab27195a97922f4163169aa25"
       path: "deblock"
+    }
+    LockedDep {
+      name: "hevcdec"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "70e958eb7b37323658f998b5ef0a5a3a73a311cc"
+      hash: "blake3:c2bd91568d1e1e6eae51a7a8b913c8512d285ce0499b30a7b15c6aafebb4935f"
+      path: "hevcdec"
+      caps: [.Scheduler]
     }
     LockedDep {
       name: "high8"

@@ -1,0 +1,103 @@
+/// Makes pictures smaller. A picture has one full plane of light and two half planes of colour.
+namespace blood_media
+
+/// What each new sample takes from the old ones: `size` weights, from the old sample `first` on.
+priv struct Taps { size: u64, first: Vec<u64>, weights: Vec<i32> }
+
+/// The weights of one new sample have this sum.
+priv const ONE: i64 = 16384
+
+/// The bicubic curve of Catmull and Rom. It keeps edges sharp.
+priv fn curve(distance: f64) -> f64 {
+    let d = distance.abs()
+    if d < 1.0 { return (1.5 * d - 2.5) * d * d + 1.0 }
+    if d < 2.0 { return ((2.5 - 0.5 * d) * d - 4.0) * d + 2.0 }
+    0.0
+}
+
+/// A smaller picture needs a wider curve. Without it, thin lines flicker.
+priv fn taps(from: u64, to: u64) -> Taps {
+    let step = from.to_f64() / to.to_f64()
+    let wide = step.max(1.0)
+    let size = std.num.min((wide * 4.0).ceil().to_u64(), from)
+    let out = Taps { size, first: [], weights: [] }
+    for n in 0..to {
+        let centre = (n.to_f64() + 0.5) * step - 0.5
+        let low = std.num.clamp((centre - wide * 2.0).floor().to_i64() + 1, 0, (from - size).to_i64())
+        let own: Vec<f64> = [curve(((low + i.to_i64()).to_f64() - centre) / wide) for i in 0..size]
+        let sum: f64 = 0.0
+        for w in own { sum += w }
+        let left = ONE
+        let largest: u64 = 0
+        for i in 0..size {
+            let w = (own[i] / sum * ONE.to_f64()).round().to_i64()
+            left -= w
+            if own[i] > own[largest] { largest = i }
+            out.weights.push(w.to_i32())
+        }
+        // The rounded weights must also have the correct sum, or a flat colour changes.
+        let at = n * size + largest
+        out.weights[at] = (out.weights[at].to_i64() + left).to_i32()
+        out.first.push(low.to_u64())
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn shrink_row(row: [u8], across: Taps, mut out: [i32]) {
+    let size = across.size
+    for x in 0..out.len() {
+        let old = row[across.first[x]..across.first[x] + size]
+        let weights = across.weights[x * size..x * size + size]
+        let sum: i32 = 0
+        for i in 0..size { sum += old[i].to_i32() * weights[i] }
+        out[x] = (sum + 64) >> 7
+    }
+}
+
+@overflow(wrap)
+priv fn add_row(mut sums: [i32], row: [i32], weight: i32) {
+    let old = row[0..sums.len()]
+    for x in 0..sums.len() { sums[x] += old[x] * weight }
+}
+
+@overflow(wrap)
+priv fn finish_row(sums: [i32], mut out: Vec<u8>) {
+    for s in sums {
+        let level = (s + (1i32 << 20)) >> 21
+        out.push(std.num.clamp(level, 0i32, 255i32).to_u8())
+    }
+}
+
+priv fn shrink_plane(plane: [u8], w: u64, h: u64, across: Taps, down: Taps, mut out: Vec<u8>) {
+    let to_w = across.first.len()
+    let rows: Vec<i32> = Vec.filled(to_w * h, 0i32)
+    for y in 0..h { shrink_row(plane[y * w..y * w + w], across, mut rows.slice_mut(y * to_w, y * to_w + to_w)) }
+    for y in 0..down.first.len() {
+        let sums: Vec<i32> = Vec.filled(to_w, 0i32)
+        for i in 0..down.size {
+            let row = (down.first[y] + i) * to_w
+            add_row(mut sums.slice_mut(0, to_w), rows[row..row + to_w], down.weights[y * down.size + i])
+        }
+        finish_row(sums, mut out)
+    }
+}
+
+/// Changes pictures from one size to another. All sizes are even.
+pub struct Shrinker { w: u64, h: u64, to_w: u64, to_h: u64, light: (Taps, Taps), colour: (Taps, Taps) }
+
+pub fn Shrinker.new(w: u64, h: u64, to_w: u64, to_h: u64) -> Shrinker {
+    Shrinker { w, h, to_w, to_h, light: (taps(w, to_w), taps(h, to_h)), colour: (taps(w / 2, to_w / 2), taps(h / 2, to_h / 2)) }
+}
+
+pub fn Shrinker.is_needed(s: Shrinker) -> bool { s.w != s.to_w || s.h != s.to_h }
+
+pub fn Shrinker.shrink(s: Shrinker, planes: [u8]) -> Vec<u8> {
+    let light = s.w * s.h
+    let colour = light / 4
+    let out: Vec<u8> = Vec.with_capacity(s.to_w * s.to_h * 3 / 2)
+    shrink_plane(planes[0..light], s.w, s.h, s.light.0, s.light.1, mut out)
+    shrink_plane(planes[light..light + colour], s.w / 2, s.h / 2, s.colour.0, s.colour.1, mut out)
+    shrink_plane(planes[light + colour..light + colour * 2], s.w / 2, s.h / 2, s.colour.0, s.colour.1, mut out)
+    out
+}

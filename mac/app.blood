@@ -25,6 +25,8 @@ pub enum Msg {
     Subtitles { n: i64 }
     /// Goes to the next subtitles.
     Captions
+    /// The largest quality, by its lines. 0 is no limit.
+    Quality { lines: u64 }
     Wake
     Address { text: str }
     Password { text: str }
@@ -37,7 +39,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -63,6 +65,7 @@ pub struct Playing {
     pub words: i64 = -1,
     pub cues: Vec<Cue> = [],
     pub choices: bool = false,
+    pub qualities: Vec<Quality> = [],
 }
 
 /// The page that asks for the server and its password.
@@ -94,6 +97,8 @@ pub struct State {
     /// The languages that the person chose. The next film starts with them.
     pub sound_language: str = "",
     pub words_language: str = "",
+    /// The largest quality that the person wants. 0 is no limit.
+    pub lines: u64 = 0,
     pub orders: Vec<Order> = [],
     pub now: f64 = 0.0,
 }
@@ -282,6 +287,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             wake(mut s)
         },
+        .Quality { lines } => {
+            s.lines = lines
+            limit_quality(mut s)
+            wake(mut s)
+        },
         .Wake => wake(mut s),
         .Address { text } => { s.sign.address = text.clone() },
         .Password { text } => { s.sign.password = text.clone() },
@@ -324,11 +334,28 @@ priv fn choose_words(mut s: State, n: i64) {
     if n >= 0 { s.orders.push(.Cues) }
 }
 
+/// The quality that the choice of the person gives for this film. `None` is no limit.
+priv fn limit_of(qualities: Vec<Quality>, lines: u64) -> Option<Quality> {
+    if lines == 0 { return .None }
+    for q in qualities { if q.lines <= lines { return .Some(q) } }
+    .None
+}
+
+priv fn limit_quality(mut s: State) {
+    if s.film.is_empty() { return }
+    s.orders.push(match limit_of(s.film[0].qualities, s.lines) {
+        .Some(q) => .Limit { width: q.width, height: q.height },
+        .None => .Limit { width: 0, height: 0 },
+    })
+}
+
 /// Puts the tracks of the open film into the player, with the languages of the film before it.
-pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>) {
+pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>, move qualities: Vec<Quality>) {
     if s.film.is_empty() { return }
     s.film[0].sounds = move sounds
     s.film[0].subtitles = move subtitles
+    s.film[0].qualities = move qualities
+    if s.lines > 0 { limit_quality(mut s) }
     if s.sound_language.len() > 0 {
         for n in 0..s.film[0].sounds.len() { if s.film[0].sounds[n].language == s.sound_language { choose_sound(mut s, n); break } }
     }
@@ -674,7 +701,7 @@ priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32) {
     }
 }
 
-priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
+priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size, lines: u64) {
     let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
     v.stack("player", ui.Box { style: black, ..ui.Box.fill() }) { mut v =>
         v.on_input({ move e => match e.kind {
@@ -692,7 +719,7 @@ priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
         if !calm { controls(mut v, f, size) }
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm) }
-        if f.choices { choices(mut v, f) }
+        if f.choices { choices(mut v, f, lines) }
     }
     v.key(.Space, ui.Mods {}, .Toggle)
     v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
@@ -716,8 +743,8 @@ priv fn words_over(mut v: ui.View<Msg>, f: Playing, size: ui.Size, calm: bool) {
     }
 }
 
-/// The panel with the sounds and the subtitles.
-priv fn choices(mut v: ui.View<Msg>, f: Playing) {
+/// The panel with the sounds, the subtitles and the quality.
+priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64) {
     v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(NIGHT_C), radius: 10.0, blocks_input: true, fade_enter: true, fade_exit: true })
         v.row("choices", ui.Box { w: .Hug, gap: 26.0, pad: ui.Insets.all(20.0), align: .Start, style: st }) { mut v =>
@@ -732,13 +759,21 @@ priv fn choices(mut v: ui.View<Msg>, f: Playing) {
                 choice(mut v, 0, "Off", f.words < 0, .Subtitles { n: -1 })
                 for n in 0..f.subtitles.len() { choice(mut v, n + 1, f.subtitles[n].name, n.to_i64() == f.words, .Subtitles { n: n.to_i64() }) }
             }
+            if f.qualities.len() > 0 {
+                let limit = limit_of(f.qualities, lines)
+                v.col("quality", ui.Box { w: .Fixed { pt: 170.0 }, gap: 2.0 }) { mut v =>
+                    panel_title(mut v, "Quality")
+                    choice(mut v, 0, "Best", limit.is_none(), .Quality { lines: 0 })
+                    for n in 0..f.qualities.len() { choice(mut v, n + 1, "Up to ${f.qualities[n].lines}p", limit == .Some(f.qualities[n]), .Quality { lines: f.qualities[n].lines }) }
+                }
+            }
         }
     }
 }
 
 priv fn panel_title(mut v: ui.View<Msg>, text: str) {
     let st = v.style(ui.Style { overlay: true, font: face(BOLD, 15.0), color: .Some(LABEL) })
-    v.row("title", ui.Box { pad: ui.Insets { left: 34.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v => v.text("text", text, st) }
+    v.row("title", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v => v.text("text", text, st) }
 }
 
 priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, move msg: Msg) {
@@ -799,7 +834,7 @@ priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
                 key_button(mut v, "mute", if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), LABEL)
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                if f.sounds.len() > 1 || f.subtitles.len() > 0 { key_button(mut v, "choices", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
                 key_button(mut v, "full", "arrow.up.left.and.arrow.down.right", .Full)
             }
         }
@@ -825,7 +860,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
                 .People => draw_people(mut v, s),
-                .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size) } },
+                .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size, s.lines) } },
             }
             if page != .Player {
                 let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(ui.Color.srgb(15, 36, 41, 0.8)), hover_bg: .Some(SHELF) })
