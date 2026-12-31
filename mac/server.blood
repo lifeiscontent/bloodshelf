@@ -30,6 +30,23 @@ priv struct Position { position_ms: i64 }
 @derive(std.Json, Eq, Show)
 pub struct Person { pub id: i64, pub name: str }
 
+@derive(std.Json)
+priv struct SoundTrack { language: str, title: str, mime: str, converts: bool }
+
+@derive(std.Json)
+priv struct Stream { sounds: Vec<SoundTrack> }
+
+@derive(std.Json)
+priv struct SubtitleTrack { id: str, language: str, title: str }
+
+/// A sound or a set of subtitles that the person can choose.
+@derive(Eq, Show)
+pub struct Track { pub id: str, pub language: str, pub name: str }
+
+/// Words that the player shows from `from` to `to`, in seconds.
+@derive(Eq, Show)
+pub struct Cue { pub from: f64, pub to: f64, pub lines: Vec<str> }
+
 /// The media server that the app uses, and what the app sends with each question.
 pub struct Server {
     /// For example `http://localhost:8666`.
@@ -56,6 +73,9 @@ pub enum Ask {
     /// `key` is the address of the picture on the server.
     Picture { key: str, shape: Shape }
     Plot { id: i64 }
+    /// The sounds and the subtitles of a film.
+    Tracks { id: i64 }
+    Cues { id: i64, track: str }
     Next { id: i64 }
     Save { id: i64, position_ms: i64 }
 }
@@ -69,6 +89,8 @@ pub enum Answer {
     /// The pixels are RGBA. There are none when the server has no such picture.
     Picture { key: str, width: u64, height: u64, pixels: Vec<u8> }
     Plot { id: i64, text: str }
+    Tracks { id: i64, sounds: Vec<Track>, subtitles: Vec<Track> }
+    Cues { id: i64, track: str, cues: Vec<Cue> }
     Next { item: Item }
     Trouble { text: str }
 }
@@ -179,6 +201,23 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
             .Some(.Picture { key: key.clone(), width, height, pixels })
         },
         .Plot { id } => .Some(.Plot { id, text: get(to, "/api/items/$id/details")?.json<Details>()?.plot.clone() }),
+        .Tracks { id } => {
+            let stream = get(to, "/api/items/$id/stream")?.json<Stream>()?
+            // The list for the player leaves out a sound that the server cannot give.
+            let sounds: Vec<Track> = []
+            for t in stream.sounds {
+                if t.mime.len() > 0 || t.converts { sounds.push(Track { id: "", language: t.language.clone(), name: track_name(t.language, t.title, "Sound ${sounds.len() + 1}") }) }
+            }
+            let subtitles: Vec<Track> = []
+            for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? {
+                subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: track_name(t.language, t.title, "Subtitles ${subtitles.len() + 1}") })
+            }
+            .Some(.Tracks { id, sounds, subtitles })
+        },
+        .Cues { id, track } => {
+            let text = get(to, "/media/$id/subtitles/$track")?.text()?
+            .Some(.Cues { id, track: track.clone(), cues: read_cues(text) })
+        },
         .Next { id } => {
             let res = get(to, "/api/items/$id/next")?
             if res.body.is_empty() { return .None }
@@ -200,7 +239,7 @@ pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) 
         let Asked { to, ask } = move a
         let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
         // The first page does not need a description, thus its absence is not a trouble.
-        let small = ask is .Plot { .. } || ask is .People
+        let small = ask is .Plot { .. } || ask is .People || ask is .Tracks { .. } || ask is .Cues { .. }
         let made: Option<Option<Answer>> = try do_ask(to, move ask)
         let answer: Option<Answer> = match move made {
             .Some(got) => move got,

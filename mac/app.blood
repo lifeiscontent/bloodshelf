@@ -18,6 +18,13 @@ pub enum Msg {
     Seek { part: f32 }
     Mute
     Full
+    /// Opens or closes the choice of the sound and the subtitles.
+    Choices
+    Sound { n: u64 }
+    /// `n` is the number of the subtitles. A negative number is no subtitles.
+    Subtitles { n: i64 }
+    /// Goes to the next subtitles.
+    Captions
     Wake
     Address { text: str }
     Password { text: str }
@@ -30,7 +37,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -49,6 +56,13 @@ pub struct Playing {
     pub trouble: str = "",
     pub width: u64 = 16,
     pub height: u64 = 9,
+    pub sounds: Vec<Track> = [],
+    pub subtitles: Vec<Track> = [],
+    pub sound: u64 = 0,
+    /// The number of the subtitles, or a negative number.
+    pub words: i64 = -1,
+    pub cues: Vec<Cue> = [],
+    pub choices: bool = false,
 }
 
 /// The page that asks for the server and its password.
@@ -77,6 +91,9 @@ pub struct State {
     pub starts: [u64; 3] = [0; 3],
     /// The open film, or nothing.
     pub film: Vec<Playing> = [],
+    /// The languages that the person chose. The next film starts with them.
+    pub sound_language: str = "",
+    pub words_language: str = "",
     pub orders: Vec<Order> = [],
     pub now: f64 = 0.0,
 }
@@ -240,6 +257,25 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             wake(mut s)
         },
         .Full => cmds.fullscreen(),
+        .Choices => {
+            if s.film.len() > 0 { s.film[0].choices = !s.film[0].choices }
+            wake(mut s)
+        },
+        .Sound { n } => {
+            choose_sound(mut s, n)
+            wake(mut s)
+        },
+        .Subtitles { n } => {
+            choose_words(mut s, n)
+            wake(mut s)
+        },
+        .Captions => {
+            if s.film.len() > 0 {
+                let next = s.film[0].words + 1
+                choose_words(mut s, if next >= s.film[0].subtitles.len().to_i64() { -1 } else { next })
+            }
+            wake(mut s)
+        },
         .Wake => wake(mut s),
         .Address { text } => { s.sign.address = text.clone() },
         .Password { text } => { s.sign.password = text.clone() },
@@ -264,6 +300,34 @@ priv fn wake(mut s: State) {
     if s.film.len() > 0 {
         s.film[0].woke = s.now
         s.film[0].quiet = false
+    }
+}
+
+priv fn choose_sound(mut s: State, n: u64) {
+    if s.film.is_empty() || n >= s.film[0].sounds.len() { return }
+    s.film[0].sound = n
+    s.sound_language = s.film[0].sounds[n].language.clone()
+    s.orders.push(.Sound { n })
+}
+
+priv fn choose_words(mut s: State, n: i64) {
+    if s.film.is_empty() || n >= s.film[0].subtitles.len().to_i64() { return }
+    s.film[0].words = n
+    s.film[0].cues = []
+    s.words_language = if n >= 0 { s.film[0].subtitles[n.to_u64()].language.clone() } else { "" }
+    if n >= 0 { s.orders.push(.Cues) }
+}
+
+/// Puts the tracks of the open film into the player, with the languages of the film before it.
+pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>) {
+    if s.film.is_empty() { return }
+    s.film[0].sounds = move sounds
+    s.film[0].subtitles = move subtitles
+    if s.sound_language.len() > 0 {
+        for n in 0..s.film[0].sounds.len() { if s.film[0].sounds[n].language == s.sound_language { choose_sound(mut s, n); break } }
+    }
+    if s.words_language.len() > 0 {
+        for n in 0..s.film[0].subtitles.len() { if s.film[0].subtitles[n].language == s.words_language { choose_words(mut s, n.to_i64()); break } }
     }
 }
 
@@ -614,13 +678,67 @@ priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
             let w = std.f32.min(size.w, size.h * shape)
             v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("film", ui.Size { w, h: w / shape }, ui.ImageId.external(FILM)) }
         }
-        if !f.quiet || !f.playing || f.trouble.len() > 0 { controls(mut v, f, size) }
+        let calm = f.quiet && f.playing && !f.choices && f.trouble.is_empty()
+        if !calm { controls(mut v, f, size) }
+        // The panel would cover the words.
+        if !f.choices { words_over(mut v, f, size, calm) }
+        if f.choices { choices(mut v, f) }
     }
     v.key(.Space, ui.Mods {}, .Toggle)
     v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
     v.key(.Right, ui.Mods {}, .Jump { by: 30.0 })
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
+    v.key(.Char { ch: 'c' }, ui.Mods {}, .Captions)
+}
+
+/// Draws the subtitles. They go up when the controls are on the screen.
+priv fn words_over(mut v: ui.View<Msg>, f: Playing, size: ui.Size, calm: bool) {
+    let lines = lines_at(f.cues, f.position)
+    if lines.is_empty() { return }
+    let up = if calm { size.h * 0.07 } else { 120.0f32 }
+    v.col("words", ui.Box { justify: .End, align: .Center, gap: 3.0, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: up, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.66)), radius: 5.0 })
+        let ink = v.style(ui.Style { overlay: true, font: face(BOLD, std.f32.clamp(size.h * 0.037, 17.0, 44.0)), color: .Some(LABEL) })
+        for n in 0..lines.len() {
+            v.row_at("line", n, ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 4.0), style: st }) { mut v => v.text("text", lines[n], ink) }
+        }
+    }
+}
+
+/// The panel with the sounds and the subtitles.
+priv fn choices(mut v: ui.View<Msg>, f: Playing) {
+    v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(NIGHT_C), radius: 10.0, blocks_input: true, fade_enter: true, fade_exit: true })
+        v.row("choices", ui.Box { w: .Hug, gap: 26.0, pad: ui.Insets.all(20.0), align: .Start, style: st }) { mut v =>
+            if f.sounds.len() > 0 {
+                v.col("sounds", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
+                    panel_title(mut v, "Sound")
+                    for n in 0..f.sounds.len() { choice(mut v, n, f.sounds[n].name, n == f.sound, .Sound { n }) }
+                }
+            }
+            v.col("subtitles", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
+                panel_title(mut v, "Subtitles")
+                choice(mut v, 0, "Off", f.words < 0, .Subtitles { n: -1 })
+                for n in 0..f.subtitles.len() { choice(mut v, n + 1, f.subtitles[n].name, n.to_i64() == f.words, .Subtitles { n: n.to_i64() }) }
+            }
+        }
+    }
+}
+
+priv fn panel_title(mut v: ui.View<Msg>, text: str) {
+    let st = v.style(ui.Style { overlay: true, font: face(BOLD, 15.0), color: .Some(LABEL) })
+    v.row("title", ui.Box { pad: ui.Insets { left: 34.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v => v.text("text", text, st) }
+}
+
+priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { overlay: true, radius: 6.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.12)) })
+    v.row_at("choice", n, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        if on { v.icon("mark", "checkmark", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true }) } else { v.spacer("mark", .Fixed { pt: 13.0 }, .Fixed { pt: 13.0 }) }
+        let ink = v.style(ui.Style { overlay: true, font: face(if on { BOLD } else { MEDIUM }, 14.5), color: .Some(if on { LABEL } else { SOFT }) })
+        v.text("name", name, ink)
+    }
 }
 
 /// The place where the player puts the film.
@@ -671,6 +789,7 @@ priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
                 key_button(mut v, "mute", if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), LABEL)
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 { key_button(mut v, "choices", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
                 key_button(mut v, "full", "arrow.up.left.and.arrow.down.right", .Full)
             }
         }

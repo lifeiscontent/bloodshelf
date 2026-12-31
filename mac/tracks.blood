@@ -1,0 +1,73 @@
+/// The names of the sounds and the subtitles, and the words of the subtitles.
+namespace media_mac
+
+/// The languages by their codes of two and three letters.
+priv const LANGUAGES: [(str, str, str); 26] = [
+    ("en", "eng", "English"), ("es", "spa", "Spanish"), ("fr", "fra", "French"), ("fr", "fre", "French"),
+    ("de", "deu", "German"), ("de", "ger", "German"), ("it", "ita", "Italian"), ("pt", "por", "Portuguese"),
+    ("nl", "nld", "Dutch"), ("nl", "dut", "Dutch"), ("ja", "jpn", "Japanese"), ("ko", "kor", "Korean"),
+    ("zh", "zho", "Chinese"), ("zh", "chi", "Chinese"), ("ru", "rus", "Russian"), ("pl", "pol", "Polish"),
+    ("sv", "swe", "Swedish"), ("no", "nor", "Norwegian"), ("da", "dan", "Danish"), ("fi", "fin", "Finnish"),
+    ("tr", "tur", "Turkish"), ("ar", "ara", "Arabic"), ("he", "heb", "Hebrew"), ("hi", "hin", "Hindi"),
+    ("el", "ell", "Greek"), ("cs", "ces", "Czech"),
+]
+
+/// The name for the menu. `other` is the name when the file tells nothing about the track.
+pub fn track_name(language: str, title: str, other: str) -> str {
+    let name = language.clone()
+    for l in LANGUAGES { if l.0 == language || l.1 == language { name = l.2.clone() } }
+    if name.is_empty() || name == "und" { return if title.is_empty() { other.clone() } else { title.clone() } }
+    if title.is_empty() || title == name { name } else { "$name ($title)" }
+}
+
+/// Reads a time such as `01:02:03.450`.
+priv fn read_time(text: str) -> Option<f64> {
+    let all: f64 = 0.0
+    for part in text.trim().split(":") {
+        let n: Option<f64> = try std.num.parse_f64(part)
+        let .Some(value) = n else { return .None }
+        all = all * 60.0 + value
+    }
+    .Some(all)
+}
+
+/// Removes the marks such as `<i>`, which the player does not draw.
+priv fn plain(text: str) -> str {
+    let out: Vec<u8> = []
+    let inside = false
+    for b in std.bytes.of_str(text) {
+        if b == '<' { inside = true } else if b == '>' && inside { inside = false } else if !inside { out.push(b) }
+    }
+    let clean: Option<str> = try out.to_str()
+    (clean ?? "").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
+}
+
+/// Reads the subtitles that the server gives as WebVTT.
+pub fn read_cues(text: str) -> Vec<Cue> {
+    let out: Vec<Cue> = []
+    let open = false
+    for line in text.replace("\r", "").split("\n") {
+        if line.contains(" --> ") {
+            let at = line.find(" --> ") ?? 0
+            let rest = line[at + 5..].trim()
+            // Settings for the position can come after the time.
+            let end = rest.find(" ") ?? rest.len()
+            let from = read_time(line[0..at])
+            let to = read_time(rest[0..end])
+            open = false
+            if from is .Some(a) { if to is .Some(b) {
+                out.push(Cue { from: a, to: b, lines: [] })
+                open = true
+            } }
+        } else if line.trim().is_empty() { open = false }
+        else if open { out[out.len() - 1].lines.push(plain(line)) }
+    }
+    out
+}
+
+/// The lines for this moment. Two cues can be on the screen together.
+pub fn lines_at(cues: Vec<Cue>, at: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in cues { if c.from <= at && at < c.to { for l in c.lines { out.push(l.clone()) } } }
+    out
+}

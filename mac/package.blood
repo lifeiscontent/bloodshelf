@@ -20,7 +20,7 @@ Package {
         symbols: [
             "NSString", "NSURL", "NSNumber", "NSDictionary", "NSHTTPCookie", "AVURLAsset", "AVPlayer", "AVPlayerItem", "AVPlayerItemVideoOutput",
             "stringWithUTF8String:", "URLWithString:", "numberWithUnsignedInt:", "dictionaryWithObject:forKey:",
-            "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "addOutput:", "playerWithPlayerItem:",
+            "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "asset", "mediaSelectionGroupForMediaCharacteristic:", "options", "count", "objectAtIndex:", "selectMediaOption:inMediaSelectionGroup:", "addOutput:", "playerWithPlayerItem:",
             "play", "pause", "rate", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
             "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",

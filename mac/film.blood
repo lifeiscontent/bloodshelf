@@ -34,6 +34,12 @@ pub extern service Av {
     @objc("URLAssetWithURL:options:") priv fn asset(c: objc.ObjcClass, url: objc.Id<objc.AnyObj>, options: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
     @objc("playerItemWithAsset:") priv fn item(c: objc.ObjcClass, asset: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
     @objc("addOutput:") priv fn add_output(item: objc.Id<objc.AnyObj>, output: objc.Id<objc.AnyObj>)
+    @objc("asset") priv fn asset_of(item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("mediaSelectionGroupForMediaCharacteristic:") priv fn group(asset: objc.Id<objc.AnyObj>, kind: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("options") priv fn options(group: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("count") priv fn count(array: objc.Id<objc.AnyObj>) -> u64
+    @objc("objectAtIndex:") priv fn at(array: objc.Id<objc.AnyObj>, n: u64) -> objc.Id<objc.AnyObj>
+    @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select(item: objc.Id<objc.AnyObj>, option: objc.Id<objc.AnyObj>, group: objc.Id<objc.AnyObj>)
     @objc("playerWithPlayerItem:") priv fn player(c: objc.ObjcClass, item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
     @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)
@@ -146,6 +152,33 @@ pub fn Film.is_playing(f: Film) -> bool needs { Av } { objc.with_id(f.player) { 
 pub fn Film.set_volume(f: Film, volume: f32) needs { Av } { objc.with_id(f.player) { p => Av.set_volume(p, volume) } }
 /// AVPlayer cannot play this film.
 pub fn Film.failed(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 2 } }
+
+/// The player knows the film, thus it can change the sound.
+pub fn Film.is_ready(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 1 } }
+
+/// Plays the sound number `n` of the list of the server.
+pub fn Film.choose_sound(f: Film, n: u64) needs { Av, objc.AutoreleasePool } {
+    objc.with_id(f.item) { i =>
+        let asset = Av.asset_of(i)
+        let kind = Av.string(Av.string_class(), c"AVMediaCharacteristicAudible")
+        let found = Av.group(asset, kind)
+        match move found {
+            .None => {},
+            .Some(group) => {
+                let options = Av.options(group)
+                if n < Av.count(options) {
+                    let option = Av.at(options, n)
+                    Av.select(i, option, group)
+                    objc.end_autoreleased(move option)
+                }
+                objc.end_autoreleased(move options)
+                objc.end_autoreleased(move group)
+            },
+        }
+        objc.end_autoreleased(move kind)
+        objc.end_autoreleased(move asset)
+    }
+}
 
 /// The position in seconds.
 pub fn Film.position(f: Film) -> f64 needs { Av } { objc.with_id(f.player) { p => Av.seconds_of(Av.current_time(p)) } }

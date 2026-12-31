@@ -126,6 +126,10 @@ priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bo
             let _ = s.pictures.put(move key, Loaded { image })
         },
         .Plot { id, text } => { let _ = s.plots.put(id, move text) },
+        .Tracks { id, sounds, subtitles } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles) } },
+        .Cues { id, track, cues } => {
+            if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
+        },
         .Next { item } => {
             // The person can leave the player while the server looks for the next episode.
             if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
@@ -178,6 +182,8 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
     let film: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
     let to_password = false
+    // The sound that the player must change to, or a negative number.
+    let sound: i64 = -1
     let step: u64 = 0
     let step_at = host_now()
     l.ask(.Home)
@@ -216,6 +222,12 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                         film[0].play()
                     }
                     saved = s.now
+                    sound = -1
+                    l.ask(.Tracks { id })
+                },
+                .Sound { n } => { sound = n.to_i64() },
+                .Cues => {
+                    if s.film.len() > 0 && s.film[0].words >= 0 { l.ask(.Cues { id: s.film[0].item.id, track: s.film[0].subtitles[s.film[0].words.to_u64()].id.clone() }) }
                 },
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
@@ -265,12 +277,16 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                 s.film[0].position = film[0].position()
                 w.invalidate()
             }
+            if sound >= 0 && film[0].is_ready() {
+                film[0].choose_sound(sound.to_u64())
+                sound = -1
+            }
             s.film[0].length = film[0].length()
             if film[0].failed() && s.film[0].trouble.is_empty() {
                 s.film[0].trouble = "The player cannot play this video."
                 w.invalidate()
             }
-            if s.film[0].playing && !s.film[0].quiet && s.now - s.film[0].woke > QUIET_AFTER {
+            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > QUIET_AFTER {
                 s.film[0].quiet = true
                 w.invalidate()
             }
