@@ -40,6 +40,9 @@ printf '1\n00:00:01,000 --> 00:00:02,500\n<i>Look</i>, a zebra.\n' >"${card%.mp4
 printf '<movie><plot>Bars &amp; tones.</plot></movie>' >"${card%.mp4}.nfo"
 head -c 5000 "$card" >"$work/videos/broken.mp4"
 
+if BLOOD_MEDIA_PASSWORD='' "$server" --lan --port 8667 --database "$work/library.db" "$work/videos" 2>/dev/null; then
+    echo "The server opened to the network without a password." >&2; exit 1
+fi
 start
 id_of() { sed -E "s/.*\"id\":([0-9]+),\"title\":\"$1\".*/\1/" "$work/items.json"; }
 id=$(id_of "The Test Card")

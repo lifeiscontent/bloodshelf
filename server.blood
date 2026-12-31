@@ -8,6 +8,8 @@ namespace blood_media
 /// `Content-Length`, which Safari needs.
 priv const WINDOW: u64 = 2_097_152
 
+priv const LOGIN_ROUTE: u32 = 11
+
 @derive(std.Json, Copy)
 priv struct Position { position_ms: i64 }
 
@@ -48,6 +50,20 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
         return res.with_header("Content-Range", "bytes $from-${end - 1}/$size")
     }
     res
+}
+
+/// Checks the password from the form of the login page.
+priv fn log_in(req: http.Request) -> http.Response needs { Login } {
+    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    match Login.enter(http.Form.get_cloned(form, "password") ?? "") {
+        .Welcome { cookie } => http.Response.text(303, "").with_header("Location", "/").with_header("Set-Cookie", cookie),
+        .Wrong => login_page(403, "That password is not correct."),
+        .Paused => login_page(429, "There were too many wrong passwords. Wait one minute, then try again."),
+    }
+}
+
+priv fn login_page(status: u16, message: str) -> http.Response {
+    http.Response.text(status, LOGIN_PAGE.replace("MESSAGE", message)).with_header("Content-Type", "text/html; charset=utf-8")
 }
 
 priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, Segments } fails { sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
@@ -106,7 +122,7 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments } {
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments, Login } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/items", 1)?
@@ -119,10 +135,16 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Get, "/media/{id}/subtitles/{track}", 8)?
         b.add(.Get, "/api/items/{id}/details", 9)?
         b.add(.Get, "/media/{id}/poster", 10)?
+        b.add(.Post, "/login", LOGIN_ROUTE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id() == LOGIN_ROUTE { return log_in(req) }
+        if !Login.is_allowed(req.header("cookie") ?? "") {
+            if req.route_id() == 0 { return login_page(200, "") }
+            return http.Response.error_json(401, "login_required", "Open the first page and log in.")
+        }
         try {
             answer(req)?
         } catch {

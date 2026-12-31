@@ -1,0 +1,44 @@
+namespace blood_media
+
+priv fn attempt(password: str) -> http.TestReq {
+    http.TestReq.new(.Post, "/login").header("Content-Type", "application/x-www-form-urlencoded").body_text("password=$password")
+}
+
+test "each route needs a login, and the cookie of a login opens them" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, SegmentsLive,
+        Login.Password("correct horse", [1, 2, 3]), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        assert std.text.from_utf8_lossy(s.get("/").body).contains("Log in")
+        let paths: Vec<str> = ["/api/items", "/media/1", "/media/1/init", "/media/1/0", "/media/1/poster", "/media/1/subtitles/t1", "/api/items/1/details", "/api/items/1/stream", "/api/items/1/subtitles"]
+        for p in paths { assert s.get(p).status == 401 }
+        assert s.call(http.TestReq.new(.Put, "/api/items/1/position").body_text("{\"position_ms\":1}")).status == 401
+
+        assert s.call(attempt("wrong")).status == 403
+        let res = s.call(attempt("correct+horse"))
+        assert res.status == 303
+        let cookie = res.headers_all("set-cookie")[0].split(";")[0].clone()
+        assert s.call(http.TestReq.new(.Get, "/api/items").header("Cookie", cookie)).status == 200
+        assert s.call(http.TestReq.new(.Get, "/api/items").header("Cookie", "${cookie}0")).status == 401
+    }
+}
+
+test "ten wrong passwords stop all logins" {
+    provide { std.sys.Clock.Live, Login.Password("correct horse", [1, 2, 3]) } {
+        for _ in 0..MAX_WRONG { assert Login.enter("wrong") == .Wrong }
+        assert Login.enter("correct horse") == .Paused
+    }
+}
+
+test "a new password makes the old cookies invalid" {
+    let cookie = provide { std.sys.Clock.Live, Login.Password("first password", [1, 2, 3]) } {
+        match Login.enter("first password") {
+            .Welcome { cookie } => cookie.split(";")[0].clone(),
+            _ => "",
+        }
+    }
+    provide { std.sys.Clock.Live, Login.Password("first password", [1, 2, 3]) } { assert Login.is_allowed(cookie) }
+    provide { std.sys.Clock.Live, Login.Password("second password", [1, 2, 3]) } { assert !Login.is_allowed(cookie) }
+}

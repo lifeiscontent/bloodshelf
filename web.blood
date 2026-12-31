@@ -237,6 +237,7 @@ function save() {
 async function load() {
   try {
     const res = await fetch("/api/items");
+    if (res.status === 401) return location.reload();
     if (!res.ok) throw new Error();
     items = await res.json();
     draw();
@@ -255,6 +256,34 @@ $("close").onclick = () => player.close();
 player.onclose = () => { save(); current = null; if (stream?.url) URL.revokeObjectURL(stream.url); stream = null; video.replaceChildren(); video.removeAttribute("src"); video.load(); load(); };
 load();
 </script>
+</body>
+</html>
+"###
+
+/// The login page. It works without scripts. The server replaces `MESSAGE`.
+priv const LOGIN_PAGE: str = r###"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Media</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='%23eaf1f1'/%3E%3Cpath d='M9 13h14v9a7 7 0 0 1-14 0z' fill='%239c0720'/%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='none' stroke='%232b0a10' stroke-width='2.5'/%3E%3C/svg%3E">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; padding: 2rem clamp(1rem, 5vw, 4rem); background: #c9d6d8; color: #2b0a10; font: 1.15rem/1.4 "Avenir Next", Avenir, "Segoe UI", sans-serif; }
+h1 { margin: 0 0 2.5rem; font-size: clamp(2.5rem, 7vw, 4.5rem); font-weight: 800; line-height: .95; letter-spacing: -.045em; color: #9c0720; }
+form { display: grid; gap: 1rem; width: min(24rem, 100%); }
+label { display: grid; gap: .35rem; font-weight: 600; }
+input { width: 100%; padding: .8rem; border: 2px solid #2b0a10; border-radius: 3px; background: #fffdf5; color: inherit; font: inherit; }
+button { justify-self: start; padding: .85rem 1.75rem; border: 0; border-radius: 3px; background: #9c0720; color: #fffdf5; font: inherit; font-weight: 700; cursor: pointer; }
+:focus-visible { outline: 4px solid #2b0a10; outline-offset: 4px; }
+p { margin: 0; font-weight: 600; }
+p:empty { display: none; }
+</style>
+</head>
+<body>
+<h1>Blood Media</h1>
+<form method="post" action="/login"><label>Password<input name="password" type="password" autocomplete="current-password" required autofocus></label><p role="alert">MESSAGE</p><button>Log in</button></form>
 </body>
 </html>
 "###

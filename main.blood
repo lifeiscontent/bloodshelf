@@ -7,6 +7,8 @@ pub struct Args {
     port: u16,
     @cli.Command(short: "d", help: "The catalogue file", default: "blood-media.db")
     database: str,
+    @cli.Command(help: "Let other devices on the network connect. Set BLOOD_MEDIA_PASSWORD first")
+    lan: bool,
     @cli.Command(positional: true, help: "The directory that contains the videos")
     directory: str,
 }
@@ -21,32 +23,48 @@ priv fn fatal(what: str, detail: str) -> u8 needs { std.sys.Stdio } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = cli.parse<Args>(std.os.args()) catch { u => return cli.report(u) }
+        let password = std.sys.Env.var("BLOOD_MEDIA_PASSWORD") ?? ""
+        if (args.lan || password.len() > 0) && password.len() < MIN_PASSWORD {
+            return fatal("cannot start", "BLOOD_MEDIA_PASSWORD must have $MIN_PASSWORD or more characters")
+        }
         try {
-            provide { sql.sqlite.Open(args.database, .{}) } {
+            provide {
+                sql.sqlite.Open(args.database, .{}),
+                std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()),
+            } {
                 open_library()?
                 let r = scan(args.directory)?
                 say("Found ${r.added} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
-                provide { SegmentsLive, MediaServer } {
-                    let listener = http.listen(args.port)?
-                    defer { std.sys.Net.close(move listener) ?? () }
-                    let signals = std.sys.Signals.open([.Int, .Term])?
-                    defer signals.close() ?? ()
-                    say("Open http://localhost:${args.port}")
-                    let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
-                    provide { std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
-                        scope {
-                            let lookup = fork { if token.len() > 0 { fill_from_tmdb(token)? } }
-                            defer std.tasks.Task.cancel(move lookup)
-                            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
-                        }
-                    }
+                if password.len() == 0 {
+                    provide { Login.Open } { run_server(args)? }
+                } else {
+                    provide { Login.Password(password, login_key()?) } { run_server(args)? }
                 }
             }
             0
         } catch {
             std.sys.IoError { kind, path } => fatal("cannot use the video directory, the catalogue file or port ${args.port}", "${std.text.show(kind)} $path"),
             http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => fatal("the route table is not correct", "this is a bug in blood_media"),
+            std.os.Errno { .. } => fatal("cannot make a login key", "the system gives no random numbers"),
             e => fatal("cannot use the catalogue file ${args.database}", std.text.show(e)),
+        }
+    }
+}
+
+/// Serves the library until the user stops the program.
+priv fn run_server(args: Args) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Login } fails { std.sys.IoError, http.RouteConflict } {
+    provide { SegmentsLive, MediaServer } {
+        let listener = http.listen_on(if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, args.port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        say("Open http://localhost:${args.port}")
+        if args.lan { say("On another device, use the address of this computer in place of localhost.") }
+        let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
+        scope {
+            let lookup = fork { if token.len() > 0 { fill_from_tmdb(token)? } }
+            defer std.tasks.Task.cancel(move lookup)
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }
     }
 }
