@@ -83,10 +83,40 @@ priv fn search(w: Work, token: str) -> Option<TmdbHit> needs { http.Client } fai
     if answer.results.len() > 0 { .Some(answer.results[0].clone()) } else { .None }
 }
 
-/// Asks TMDB about `w`. The first part of the result is the id of the work, or 0.
-priv fn ask_tmdb(w: Work, token: str) -> (i64, TmdbDetails) needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let .Some(hit) = search(w, token)? else { return (0, TmdbDetails { plot: "", poster: [], backdrop: [] }) }
-    (hit.id, TmdbDetails { plot: hit.overview.clone() ?? "", poster: get_picture(TMDB_IMAGES, hit.poster_path)?, backdrop: get_picture(TMDB_BACKDROPS, hit.backdrop_path)? })
+/// A work that TMDB must tell about.
+priv struct Wanted {
+    work: Work,
+    /// The id of the work at TMDB, if the catalogue has it.
+    known: Option<i64>,
+    /// The catalogue needs the plot and the pictures.
+    details: bool,
+    /// The catalogue needs the genres and the actors.
+    facts: bool,
+}
+
+/// `id` is 0 when TMDB does not know the work.
+priv struct Told { id: i64, details: TmdbDetails, facts: TmdbFacts }
+
+priv enum Reply { Told { told: Told }, Failed { text: str, refused: bool } }
+
+/// The number of works that the server asks about at the same time.
+priv const ASK_TOGETHER: u64 = 8
+
+priv fn ask_tmdb(w: Wanted, token: str) -> Told needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let nothing = TmdbDetails { plot: "", poster: [], backdrop: [] }
+    let id = w.known ?? (if search(w.work, token)? is .Some(hit) { hit.id } else { 0i64 })
+    if id == 0 { return Told { id, details: nothing, facts: no_facts() } }
+    let facts = get_facts(w.work, id, token)?
+    if !w.details { return Told { id, details: nothing, facts } }
+    let details = TmdbDetails { plot: facts.overview.clone() ?? "", poster: get_picture(TMDB_IMAGES, facts.poster_path)?, backdrop: get_picture(TMDB_BACKDROPS, facts.backdrop_path)? }
+    Told { id, details, facts }
+}
+
+priv fn reply_of(w: Wanted, token: str) -> Reply needs { http.Client } {
+    try { Reply.Told { told: ask_tmdb(w, token)? } } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => .Failed { text: "TMDB_TOKEN is not a correct token", refused: true },
+        e => .Failed { text: e.describe(), refused: e.status() == .Some(401) },
+    }
 }
 
 /// Gets all episodes of a season. `known` is the id of the show, if the catalogue has it. The first
@@ -120,42 +150,63 @@ pub fn tmdb_details(id: i64) -> Option<TmdbDetails> needs { sql.Db } fails { sql
     stored_details(works[0])?
 }
 
-/// Looks up each work that has no poster, no backdrop or no description, and each episode that has no
-/// name. It stops when TMDB refuses the token.
-pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
-    let works = sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 ORDER BY title".query_as<Work>()?
-    for w in works {
-        if stored_details(w)?.is_some() { continue }
-        let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
-        if own.has_poster && own.has_backdrop && own.plot.len() > 0 { continue }
-        let (id, found) = ask_tmdb(w, token) catch {
-            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => {
-                std.sys.Stdio.eprintln("error: TMDB_TOKEN is not a correct token")
-                return
-            },
-            e => { if must_stop(w.title, e) { return } else { continue } },
-        }
+/// The works that have no poster, no backdrop, no description or no genres in the catalogue.
+priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let out: Vec<Wanted> = []
+    // The place of each work in `out`.
+    let places: std.Map<str, u64> = std.Map.new()
+    for w in sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 ORDER BY title".query_as<Work>()? {
         let key = work_key(w)
-        let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${found.plot}, ${found.poster}, ${found.backdrop})".exec()?
-        // The table also keeps the ids of the films.
-        let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()?
+        let details = stored_details(w)?.is_none()
+        if details {
+            let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
+            details = !(own.has_poster && own.has_backdrop && own.plot.len() > 0)
+        }
+        let facts = sql"SELECT count(*) FROM facts WHERE work = $key".scalar<i64>()? == 0
+        if !(details || facts) { continue }
+        // The episodes of a show are one work. One of them can need the details when another does not.
+        let place: Option<u64> = try places.get(key)
+        if place is .Some(n) {
+            if details { out[n].details = true }
+            continue
+        }
+        let known = sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()?
+        let _ = places.put(move key, out.len())
+        out.push(Wanted { work: w.clone(), known, details, facts })
     }
-    find_facts(works, token)?
-    name_episodes(token)?
+    out
 }
 
-/// Gets the genres, the collection and the actors of each work that has none in the catalogue.
-priv fn find_facts(works: Vec<Work>, token: str) needs { http.Client, sql.Db, std.sys.Stdio } fails { sql.Error } {
-    for w in works {
-        let key = work_key(w)
-        if sql"SELECT count(*) FROM facts WHERE work = $key".scalar<i64>()? > 0 { continue }
-        let known = sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()?
-        let found = ask_facts(w, known, token) catch {
-            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return,
-            e => { if must_stop(w.title, e) { return } else { continue } },
+/// Asks about each work that the catalogue does not know well, and about each episode that has no
+/// name. It stops when TMDB refuses the token.
+pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+    let works = wanted_works()?
+    let from: u64 = 0
+    while from < works.len() {
+        let some = works[from..std.num.min(from + ASK_TOGETHER, works.len())]
+        let replies = std.tasks.par_map(some, { w => reply_of(w, token) })
+        for n in 0..replies.len() {
+            let w = some[n].work
+            match replies[n] {
+                .Told { told } => {
+                    let key = work_key(w)
+                    if some[n].details {
+                        let d = told.details
+                        let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${d.plot}, ${d.poster}, ${d.backdrop})".exec()?
+                    }
+                    // The table also keeps the ids of the films.
+                    let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, ${told.id})".exec()?
+                    if some[n].facts { store_facts(w, told.facts)? }
+                },
+                .Failed { text, refused } => {
+                    std.sys.Stdio.eprintln("error: cannot get the details of ${w.title} from TMDB: $text")
+                    if refused { return }
+                },
+            }
         }
-        store_facts(w, found ?? no_facts())?
+        from += some.len()
     }
+    name_episodes(token)?
 }
 
 priv fn no_facts() -> TmdbFacts {
@@ -176,12 +227,6 @@ priv fn store_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } 
         let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
     }
     let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0})".exec()?
-}
-
-priv fn ask_facts(w: Work, known: Option<i64>, token: str) -> Option<TmdbFacts> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let id = known ?? (if search(w, token)? is .Some(hit) { hit.id } else { 0i64 })
-    if id == 0 { return .None }
-    .Some(get_facts(w, id, token)?)
 }
 
 priv fn get_facts(w: Work, id: i64, token: str) -> TmdbFacts needs { http.Client } fails { http.ClientError, http.InvalidHeader } {

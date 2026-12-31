@@ -2,7 +2,7 @@ namespace blood_media
 
 test "all episodes of a show share one lookup, and the files of the user come first" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory,
         http.Client.Stub(.empty()),
     } {
         open_library()?
@@ -11,18 +11,18 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         std.sys.Fs.write("/v/Pilot.Light.S01E02.mp4", tiny_mp4(10))?
         std.sys.Fs.write("/v/Pilot.Light.S01E02.nfo", [b for b in std.bytes.of_str("<plot>Mine.</plot>")])?
         let _ = scan("/v")?
-        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7,"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg"},{"id":8,"overview":"Other."}]}"#)
+        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7},{"id":8}]}"#)
         http.ClientStubCtrl.on_get("/t/p/w500/p.jpg", 200, "picture")
         http.ClientStubCtrl.on_get("/t/p/w1280/b.jpg", 200, "wide picture")
         http.ClientStubCtrl.on_get("/3/tv/7/season/1", 200, r#"{"episodes":[{"episode_number":1,"name":"First Light","overview":"A lamp."},{"episode_number":2,"name":"Dusk","overview":null}]}"#)
-        http.ClientStubCtrl.on_get("/3/tv/7", 200, r#"{"genres":[{"id":1,"name":"Drama"},{"id":2,"name":"Crime"}],"vote_average":8.5,"created_by":[{"name":"Ada"}],"credits":{"cast":[{"name":"Tom","character":"Keeper"},{"name":"Eve","character":null}],"crew":[{"name":"Bob","job":"Editor"}]}}"#)
+        http.ClientStubCtrl.on_get("/3/tv/7", 200, r#"{"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg","genres":[{"id":1,"name":"Drama"},{"id":2,"name":"Crime"}],"vote_average":8.5,"created_by":[{"name":"Ada"}],"credits":{"cast":[{"name":"Tom","character":"Keeper"},{"name":"Eve","character":null}],"crew":[{"name":"Bob","job":"Editor"}]}}"#)
         fill_from_tmdb("token")?
         // The catalogue keeps the names, thus the second look asks nothing.
         fill_from_tmdb("token")?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 5
-        assert sent[0].headers.contains("Authorization")
-        assert !sent[1].headers.contains("Authorization")
+        // The token does not go to the host of the pictures.
+        for r in sent { assert r.headers.contains("Authorization") == r.url.contains("/3/") }
         let items = list_items(1)?
         assert items[0].episode_name == "First Light" && items[0].episode_plot == "A lamp."
         assert items[1].episode_name == "Dusk" && items[1].episode_plot == ""
@@ -42,7 +42,7 @@ test "the search has the title and the year" {
 }
 
 test "a person can correct a wrong work, and all its episodes follow" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, http.Client.Stub(.empty()), TmdbMatches("token") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory, http.Client.Stub(.empty()), TmdbMatches("token") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         std.sys.Fs.write("/v/Pilot.Light.S01E01.mp4", tiny_mp4(10))?
