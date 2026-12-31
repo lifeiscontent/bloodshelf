@@ -1,0 +1,37 @@
+namespace blood_media
+
+priv fn atom(kind: u32, body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be((body.len() + 8).to_u32())
+    b.push_u32_be(kind)
+    b.push_bytes(body)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn mvhd(scale: u32, ticks: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..3 { b.push_u32_be(0) }
+    b.push_u32_be(scale)
+    b.push_u32_be(ticks)
+    atom(MVHD, std.bytes.Bytes.into_vec(move b))
+}
+
+test "mvhd gives the duration in milliseconds" {
+    assert parse_moov(mvhd(600, 900))?.duration_ms == 1500
+}
+
+test "a zero timescale gives an unknown duration" {
+    assert parse_moov(mvhd(0, 900))?.duration_ms == 0
+}
+
+test "damaged metadata is an error and not a trap" (seed: u64, mut random: std.Tape) {
+    let data = mvhd(600, 900)
+    data[random.pick(data.len())] = random.pick(256).to_u8()
+    let cut = random.pick(data.len() + 1)
+    let got: Result<MediaInfo, BadMedia> = try parse_moov(data[0..cut])
+    let ms = match got {
+        .Ok(info) => info.duration_ms,
+        .Err(_) => 0,
+    }
+    assert ms >= 0
+}

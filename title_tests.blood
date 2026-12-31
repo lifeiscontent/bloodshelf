@@ -1,0 +1,24 @@
+namespace blood_media
+
+test "a movie name gives a title and a year" {
+    let p = parse_name("The.Matrix.1999.1080p.BluRay")
+    assert p.title == "The Matrix"
+    assert p.year == .Some(1999)
+}
+
+test "a year in the title does not end the title" {
+    assert parse_name("2001.A.Space.Odyssey.1968").title == "2001 A Space Odyssey"
+    assert parse_name("1917 (2019)").title == "1917"
+    assert parse_name("Blade.Runner.2049.2017").title == "Blade Runner 2049"
+}
+
+test "an episode name gives a show, a season and an episode" {
+    let p = parse_name("Severance.2022.s02e07.720p")
+    assert p.title == "Severance"
+    assert p.season == .Some(2)
+    assert p.episode == .Some(7)
+}
+
+test "a plain name is the title" {
+    assert parse_name("home video") == ParsedName { title: "home video" }
+}

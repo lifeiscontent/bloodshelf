@@ -1,0 +1,51 @@
+namespace blood_media
+
+/// Makes the smallest file that the scanner accepts, then adds `extra` bytes of media data.
+priv fn tiny_mp4(extra: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(atom(FTYP, "isom"))
+    b.push_bytes(atom(MOOV, mvhd(1000, 60_000)))
+    let media: Vec<u8> = Vec.filled(extra, 7)
+    b.push_bytes(atom(0x6d646174, media))
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a second scan keeps the position, and a file that comes back keeps it too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v/sub")?
+        std.sys.Fs.write("/v/sub/Alien.1979.mp4", tiny_mp4(10))?
+        std.sys.Fs.write("/v/bad.mp4", [1, 2, 3])?
+        std.sys.Fs.write("/v/later.mkv", [1])?
+        assert scan("/v")? == ScanReport { added: 1, damaged: 1, unsupported: 1 }
+        let id = list_items()?[0].id
+        assert save_position(id, 5000)?
+
+        std.sys.Fs.remove("/v/sub/Alien.1979.mp4")?
+        let _ = scan("/v")?
+        assert list_items()?.len() == 0
+
+        std.sys.Fs.write("/v/sub/Alien.1979.mp4", tiny_mp4(10))?
+        let _ = scan("/v")?
+        assert list_items()?[0].id == id
+        assert list_items()?[0].title == "Alien"
+        assert sql"SELECT position_ms FROM items".scalar<i64>()? == 5000
+    }
+}
+
+test "an open range on a large file gives one window" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, MediaServer, http.Exchange.FromApp } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        let file = tiny_mp4(WINDOW)
+        std.sys.Fs.write("/v/Alien.mp4", file)?
+        let _ = scan("/v")?
+        let s = http.TestServer.new()?
+        let res = s.call(http.TestReq.new(.Get, "/media/1").header("Range", "bytes=0-"))
+        assert res.status == 206
+        let want = "bytes 0-${WINDOW - 1}/${file.len()}"
+        assert (res.header("content-range") ?? "") == want
+        assert s.get("/media/1").status == 400
+        assert s.get("/media/2").status == 404
+    }
+}

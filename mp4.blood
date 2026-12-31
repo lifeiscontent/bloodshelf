@@ -1,0 +1,168 @@
+/// Reads duration, picture size and codecs from an MP4 (ISO 14496-12) file.
+///
+/// The parser reads box headers and the `moov` box only. It does not read media data.
+/// Files are untrusted: each load is bounds-checked, because a trap stops the server.
+namespace blood_media
+
+/// The largest `moov` box that the parser loads into memory.
+priv const MAX_MOOV: u64 = 67_108_864
+/// The largest number of top-level boxes that the parser visits.
+priv const MAX_TOP_BOXES: u64 = 4096
+
+@derive(Eq, Show)
+pub struct MediaInfo {
+    pub duration_ms: i64 = 0,
+    pub width: i64 = 0,
+    pub height: i64 = 0,
+    pub video_codec: str = "",
+    pub audio_codec: str = "",
+}
+
+/// The file is not an MP4 file, or its metadata is damaged.
+@derive(Eq, Show)
+pub struct BadMedia { pub reason: str }
+
+/// One box: the payload is `[body, end)`.
+@derive(Copy)
+priv struct Mp4Box { kind: u32, body: u64, end: u64 }
+
+priv const FTYP: u32 = 0x66747970
+priv const MOOV: u32 = 0x6d6f6f76
+priv const MVHD: u32 = 0x6d766864
+priv const TRAK: u32 = 0x7472616b
+priv const TKHD: u32 = 0x746b6864
+priv const MDIA: u32 = 0x6d646961
+priv const HDLR: u32 = 0x68646c72
+priv const MINF: u32 = 0x6d696e66
+priv const STBL: u32 = 0x7374626c
+priv const STSD: u32 = 0x73747364
+priv const VIDE: u32 = 0x76696465
+priv const SOUN: u32 = 0x736f756e
+
+/// Decodes the box header in `head`. `at` is the offset of `head` and `limit` is the parent end.
+priv fn box_header(head: [u8], at: u64, limit: u64) -> Mp4Box fails { BadMedia } {
+    if head.len() < 8 { fail BadMedia { reason: "short box header" } }
+    let size = std.bytes.load_u32_be(head, 0).to_u64()
+    let kind = std.bytes.load_u32_be(head, 4)
+    let header: u64 = 8
+    if size == 1 {
+        if head.len() < 16 { fail BadMedia { reason: "short 64-bit box header" } }
+        size = std.bytes.load_u64_be(head, 8)
+        header = 16
+    } else if size == 0 {
+        size = limit - at
+    }
+    if size < header || size > limit - at { fail BadMedia { reason: "box size is out of range" } }
+    Mp4Box { kind, body: at + header, end: at + size }
+}
+
+/// Finds the first child of type `kind` in `data[from..end]`.
+priv fn find_box(data: [u8], from: u64, end: u64, kind: u32) -> Option<Mp4Box> fails { BadMedia } {
+    let at = from
+    while at + 8 <= end {
+        let b = box_header(data[at..end], at, end)?
+        if b.kind == kind { return .Some(b) }
+        at = b.end
+    }
+    .None
+}
+
+priv fn need(b: Mp4Box, len: u64) fails { BadMedia } {
+    if b.end - b.body < len { fail BadMedia { reason: "box is too short" } }
+}
+
+/// Reads the movie duration from `mvhd`. Version 1 uses 64-bit times.
+priv fn read_duration(data: [u8], b: Mp4Box) -> i64 fails { BadMedia } {
+    need(b, 20)?
+    let scale: u64 = 0
+    let ticks: u64 = 0
+    if data[b.body] == 1 {
+        need(b, 32)?
+        scale = std.bytes.load_u32_be(data, b.body + 20).to_u64()
+        ticks = std.bytes.load_u64_be(data, b.body + 24)
+    } else {
+        scale = std.bytes.load_u32_be(data, b.body + 12).to_u64()
+        ticks = std.bytes.load_u32_be(data, b.body + 16).to_u64()
+        // All ones means that the duration is unknown.
+        if ticks == 0xffff_ffff { return 0 }
+    }
+    // The limit keeps `ticks * 1000` in range.
+    if scale == 0 || ticks > 1_000_000_000_000_000 { return 0 }
+    (ticks * 1000 / scale).to_i64()
+}
+
+/// Makes a printable codec name from a four-character code.
+priv fn codec_name(code: u32) -> str {
+    match code {
+        0x61766331 | 0x61766333 => "h264",
+        0x68766331 | 0x68657631 => "hevc",
+        0x61763031 => "av1",
+        0x76703039 => "vp9",
+        0x6d703461 => "aac",
+        0x61632d33 => "ac3",
+        0x65632d33 => "eac3",
+        0x4f707573 => "opus",
+        0x664c6143 => "flac",
+        _ => "unknown",
+    }
+}
+
+/// Adds the first video track and the first audio track to `info`.
+priv fn read_track(data: [u8], trak: Mp4Box, mut info: MediaInfo) fails { BadMedia } {
+    let .Some(mdia) = find_box(data, trak.body, trak.end, MDIA)? else { return }
+    let .Some(hdlr) = find_box(data, mdia.body, mdia.end, HDLR)? else { return }
+    need(hdlr, 12)?
+    let handler = std.bytes.load_u32_be(data, hdlr.body + 8)
+    let .Some(minf) = find_box(data, mdia.body, mdia.end, MINF)? else { return }
+    let .Some(stbl) = find_box(data, minf.body, minf.end, STBL)? else { return }
+    let .Some(stsd) = find_box(data, stbl.body, stbl.end, STSD)? else { return }
+    need(stsd, 16)?
+    let codec = codec_name(std.bytes.load_u32_be(data, stsd.body + 12))
+    if handler == VIDE && info.video_codec.is_empty() {
+        info.video_codec = codec
+        if find_box(data, trak.body, trak.end, TKHD)? is .Some(tkhd) {
+            // Width and height are the last two 16.16 fixed-point fields.
+            need(tkhd, 8)?
+            info.width = (std.bytes.load_u32_be(data, tkhd.end - 8) / 65536).to_i64()
+            info.height = (std.bytes.load_u32_be(data, tkhd.end - 4) / 65536).to_i64()
+        }
+    } else if handler == SOUN && info.audio_codec.is_empty() {
+        info.audio_codec = codec
+    }
+}
+
+/// Decodes the payload of a `moov` box.
+pub fn parse_moov(data: [u8]) -> MediaInfo fails { BadMedia } {
+    let info = MediaInfo {}
+    let at: u64 = 0
+    while at + 8 <= data.len() {
+        let b = box_header(data[at..data.len()], at, data.len())?
+        if b.kind == MVHD {
+            info.duration_ms = read_duration(data, b)?
+        } else if b.kind == TRAK {
+            read_track(data, b, mut info)?
+        }
+        at = b.end
+    }
+    info
+}
+
+/// Reads media information from the open MP4 file `fd` of `size` bytes.
+pub fn probe_mp4(fd: std.os.Fd, size: u64) -> MediaInfo needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at + 8 <= size && seen < MAX_TOP_BOXES {
+        let head = std.sys.Fs.read_exact_at(fd, at, std.num.min(16, size - at))?
+        let b = box_header(head, at, size)?
+        if seen == 0 && b.kind != FTYP { fail BadMedia { reason: "no ftyp box" } }
+        if b.kind == MOOV {
+            let len = b.end - b.body
+            if len > MAX_MOOV { fail BadMedia { reason: "moov box is too large" } }
+            let data = std.sys.Fs.read_exact_at(fd, b.body, len)?
+            return parse_moov(data)?
+        }
+        at = b.end
+        seen += 1
+    }
+    fail BadMedia { reason: "no moov box" }
+}

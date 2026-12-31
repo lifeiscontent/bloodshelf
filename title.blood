@@ -1,0 +1,66 @@
+/// Gets a title, a year and an episode number from a release file name.
+namespace blood_media
+
+@derive(Eq, Show)
+pub struct ParsedName {
+    pub title: str = "",
+    pub year: Option<i64> = .None,
+    pub season: Option<i64> = .None,
+    pub episode: Option<i64> = .None,
+}
+
+priv fn number(s: str) -> Option<i64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return .None }
+    }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n.map({ move v => v.to_i64() })
+}
+
+priv fn year_of(word: str) -> Option<i64> {
+    if word.len() != 4 { return .None }
+    let .Some(n) = number(word) else { return .None }
+    if n >= 1900 && n <= 2099 { .Some(n) } else { .None }
+}
+
+/// Reads `S01E02` (any case) as `(1, 2)`.
+priv fn episode_of(word: str) -> Option<(i64, i64)> {
+    let w = std.text.ascii_lower_str(word)
+    if !w.starts_with("s") { return .None }
+    let e = w.find("e") catch { NotFound {} => return .None }
+    let .Some(season) = number(w[1..e]) else { return .None }
+    let .Some(episode) = number(w[e + 1..w.len()]) else { return .None }
+    .Some((season, episode))
+}
+
+/// Parses `name`, which is a file name without its extension.
+///
+/// The title ends at the episode mark, or at the last year that is not the first word. Thus
+/// `2001.A.Space.Odyssey.1968` and `1917.2019` both get the correct title.
+pub fn parse_name(name: str) -> ParsedName {
+    let clean = name.replace(".", " ").replace("_", " ").replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")
+    let words: Vec<str> = []
+    for w in clean.split(" ") {
+        if !w.is_empty() && w != "-" { words.push(w.clone()) }
+    }
+    let out = ParsedName {}
+    let cut = words.len()
+    for i in 0..words.len() {
+        if episode_of(words[i]) is .Some((s, e)) {
+            out.season = .Some(s)
+            out.episode = .Some(e)
+            cut = i
+            break
+        }
+        if i > 0 && year_of(words[i]) is .Some(y) {
+            out.year = .Some(y)
+            cut = i
+        }
+    }
+    // `Show.2019.S01E02`: the year comes before the episode mark and is not part of the title.
+    if out.season.is_some() && cut > 1 && year_of(words[cut - 1]).is_some() { cut -= 1 }
+    let title = std.text.join(words.slice(0, cut), " ")
+    out.title = if title.is_empty() { name.clone() } else { title }
+    out
+}

@@ -1,0 +1,16 @@
+/// Browser tests. This is a separate package because Bloodwright needs Blood 0.0.23, and because
+/// the server must not get the capabilities of the test tools.
+Package {
+    name: "blood_media_e2e"
+    toolchain: "0.0.23"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "bloodwright", source: .Git { url: "https://github.com/collective-sw/bloodwright.git", tag: "v0.1.1", path: "bloodwright" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["bloodwright", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["bloodwright", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["bloodwright", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["bloodwright", "tls"], caps: [.Fs] }
+    ]
+}

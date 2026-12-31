@@ -1,0 +1,11 @@
+namespace blood_media
+
+/// Decides where playback starts, in milliseconds.
+///
+/// `position_ms` is the last saved position. `duration_ms` is 0 when it is unknown.
+///
+/// TODO(human): choose the resume policy. This version always continues at the exact position.
+pub fn resume_at(position_ms: i64, duration_ms: i64) -> i64 {
+    let _ = duration_ms
+    position_ms
+}

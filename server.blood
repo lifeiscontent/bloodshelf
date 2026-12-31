@@ -1,0 +1,99 @@
+/// The HTTP API and the media stream.
+namespace blood_media
+
+/// The largest body of one `206` response.
+///
+/// RFC 9110 lets a server send less than the client asked for. The player then asks for the
+/// next part. Thus one large file cannot fill the memory, and each response has a
+/// `Content-Length`, which Safari needs.
+priv const WINDOW: u64 = 2_097_152
+
+@derive(std.Json, Copy)
+priv struct Position { position_ms: i64 }
+
+priv fn item_id(req: http.Request) -> Option<i64> {
+    let .Some(raw) = req.param(0) else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(raw)
+    n
+}
+
+priv fn not_found() -> http.Response { http.Response.error_json(404, "not_found", "This item is not in the library.") }
+
+/// Sends one part of the file at `path`.
+priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.stat_fd(fd)?.len
+    if req.head.method is .Head {
+        return http.Response { status: 200, content_type: "video/mp4", headers: "", body: .SizedEmpty(size) }
+            .with_header("Accept-Ranges", "bytes")
+    }
+    let (status, from, end) = match http.parse_byte_range(req.header("range") ?? "", size) {
+        .Satisfied(r) => (206u16, r.start, std.num.min(r.end, r.start + WINDOW)),
+        .Unsatisfiable => {
+            return http.Response.error_json(416, "bad_range", "The range is after the end of the file.")
+                .with_header("Content-Range", "bytes */$size")
+        },
+        .None | .Ignore => {
+            if size > WINDOW {
+                return http.Response.error_json(400, "range_required", "Send a Range header with one byte range.")
+            }
+            (200u16, 0u64, size)
+        },
+    }
+    let res = http.Response.bytes(status, std.sys.Fs.read_exact_at(fd, from, end - from)?)
+        .with_header("Content-Type", "video/mp4")
+        .with_header("Accept-Ranges", "bytes")
+    if status == 206 {
+        return res.with_header("Content-Range", "bytes $from-${end - 1}/$size")
+    }
+    res
+}
+
+priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db } fails { sql.Error, std.sys.IoError } {
+    match req.route_id() {
+        0 => http.Response.text(200, PAGE.clone()).with_header("Content-Type", "text/html; charset=utf-8"),
+        1 => http.Response.json(200, list_items()?),
+        2 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id)? else { return not_found() }
+            stream(path, req)?
+        },
+        3 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let p = std.json.decode_bytes<Position>(req.body_bytes()) catch {
+                std.json.Bad { .. } => return http.Response.error_json(400, "bad_json", "Send {\"position_ms\": number}."),
+            }
+            if p.position_ms < 0 {
+                return http.Response.error_json(400, "bad_position", "The position must be 0 or more.")
+            }
+            if save_position(id, p.position_ms)? { http.Response.no_content() } else { not_found() }
+        },
+        _ => not_found(),
+    }
+}
+
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/api/items", 1)?
+        b.add(.Get, "/media/{id}", 2)?
+        b.add(.Put, "/api/items/{id}/position", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        try {
+            answer(req)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("error: cannot read $path: ${std.text.show(kind)}")
+                http.Response.error_json(500, "read_failed", "The server could not read the file.")
+            },
+            e => {
+                std.sys.Stdio.eprintln("error: cannot use the catalogue: ${std.text.show(e)}")
+                http.Response.error_json(500, "database_failed", "The server could not use the database.")
+            },
+        }
+    }
+}

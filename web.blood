@@ -1,0 +1,116 @@
+namespace blood_media
+
+/// The web page. It loads no files from other servers.
+///
+/// Each video is a vial. The blood level shows how much of the video you watched.
+priv const PAGE: str = r###"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Media</title>
+<style>
+:root { --bench: #c9d6d8; --rack: #9fb1b5; --glass: #eaf1f1; --label: #fffdf5; --ink: #2b0a10; --blood: #9c0720; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bench); color: var(--ink); font: 1rem/1.4 "Avenir Next", Avenir, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: end; justify-content: space-between; padding: 2rem clamp(1rem, 5vw, 4rem) 2.5rem; }
+h1 { margin: 0; font-size: clamp(2.5rem, 7vw, 4.5rem); font-weight: 800; line-height: .95; letter-spacing: -.045em; color: var(--blood); }
+label { display: grid; gap: .25rem; font-weight: 600; }
+input { width: min(20rem, 80vw); padding: .65rem .8rem; border: 2px solid var(--ink); border-radius: 3px; background: var(--label); color: inherit; font: inherit; }
+#rack { list-style: none; margin: 0; padding: 0 clamp(1rem, 5vw, 4rem) 4rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 2.5rem 1.25rem; }
+#rack li { border-bottom: 14px solid var(--rack); display: grid; justify-items: center; }
+.vial { position: relative; overflow: hidden; width: 8.5rem; height: 19rem; padding: 0; border: 2px solid var(--ink); border-radius: 6px 6px 4.25rem 4.25rem; background: var(--glass); color: inherit; font: inherit; cursor: pointer; }
+.level { position: absolute; inset: auto 0 0; height: var(--fill); background: var(--blood); }
+.tag { position: absolute; inset: 2.25rem 1.5rem auto 0; min-height: 9.5rem; padding: .7rem .6rem; background: var(--label); border: solid var(--ink); border-width: 2px 2px 2px 0; text-align: left; display: flex; flex-direction: column; justify-content: space-between; gap: .6rem; }
+.name { font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.facts { font-size: .8rem; }
+:focus-visible { outline: 4px solid var(--ink); outline-offset: 4px; }
+#note { padding: 0 clamp(1rem, 5vw, 4rem) 2rem; max-width: 60ch; font-size: 1.15rem; }
+dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #fff; }
+dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem 1rem; }
+.bar h2 { margin: 0; font-size: 1.1rem; }
+.bar button { padding: .55rem 1rem; border: 0; border-radius: 3px; background: var(--label); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.bar button:focus-visible { outline-color: #fff; }
+video { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<header><h1>Blood Media</h1><label>Find a video<input id="find" type="search" autocomplete="off"></label></header>
+<main><p id="note" role="status">Loading the library.</p><ul id="rack"></ul></main>
+<dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video"), player = $("player");
+let items = [], current = null, savedAt = 0;
+
+const pad = n => String(n).padStart(2, "0");
+function nameOf(i) { return i.season == null ? i.title : `${i.title} S${pad(i.season)}E${pad(i.episode)}`; }
+function lengthOf(ms) {
+  const m = Math.round(ms / 60000);
+  if (ms <= 0) return "";
+  if (m < 1) return `${Math.max(1, Math.round(ms / 1000))} sec`;
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr ${m % 60} min`;
+}
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+
+function draw() {
+  const q = $("find").value.trim().toLowerCase();
+  const shown = items.filter(i => nameOf(i).toLowerCase().includes(q));
+  $("rack").replaceChildren(...shown.map(i => {
+    const li = el("li"), b = el("button", "vial"), tag = el("span", "tag"), level = el("span", "level");
+    const seen = i.duration_ms > 0 ? Math.min(100, Math.round(i.position_ms / i.duration_ms * 100)) : 0;
+    level.style.setProperty("--fill", seen + "%");
+    const facts = [i.year, lengthOf(i.duration_ms), i.height ? i.height + "p" : ""].filter(Boolean).join(", ");
+    tag.append(el("span", "name", nameOf(i)), el("span", "facts", facts));
+    b.type = "button";
+    b.setAttribute("aria-label", `Play ${nameOf(i)}${seen ? `, ${seen}% watched` : ""}`);
+    b.append(level, tag);
+    b.onclick = () => play(i);
+    li.append(b);
+    return li;
+  }));
+  $("note").hidden = shown.length > 0;
+  $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 files to the directory, then start the server again.";
+}
+
+function play(i) {
+  current = i;
+  $("now").textContent = nameOf(i);
+  video.src = `/media/${i.id}`;
+  video.onloadedmetadata = () => { video.currentTime = i.resume_ms / 1000; };
+  player.showModal();
+  video.play().catch(() => {});
+}
+
+function save() {
+  if (!current || video.readyState < 1) return;
+  current.position_ms = Math.round(video.currentTime * 1000);
+  savedAt = Date.now();
+  fetch(`/api/items/${current.id}/position`, {
+    method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ position_ms: current.position_ms }),
+  }).catch(() => {});
+}
+
+async function load() {
+  try {
+    const res = await fetch("/api/items");
+    if (!res.ok) throw new Error();
+    items = await res.json();
+    draw();
+  } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
+}
+
+video.ontimeupdate = () => { if (!video.paused && Date.now() - savedAt > 5000) save(); };
+video.onpause = save;
+video.onerror = () => { if (current) $("now").textContent = `Your browser cannot play ${nameOf(current)} (${current.video_codec}, ${current.audio_codec || "no audio"}).`; };
+addEventListener("pagehide", save);
+$("find").oninput = draw;
+$("close").onclick = () => player.close();
+player.onclose = () => { save(); current = null; video.removeAttribute("src"); video.load(); load(); };
+load();
+</script>
+</body>
+</html>
+"###

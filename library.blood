@@ -1,0 +1,156 @@
+/// The media catalogue: finds files, stores them in SQLite and keeps the watch positions.
+namespace blood_media
+
+priv const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS items(
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  year INTEGER,
+  season INTEGER,
+  episode INTEGER,
+  duration_ms INTEGER NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  video_codec TEXT NOT NULL,
+  audio_codec TEXT NOT NULL,
+  missing INTEGER NOT NULL DEFAULT 0,
+  position_ms INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+/// One item, as the API sends it. It does not contain the file path.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Item {
+    pub id: i64,
+    pub title: str,
+    pub year: Option<i64>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub duration_ms: i64,
+    pub width: i64,
+    pub height: i64,
+    pub video_codec: str,
+    pub audio_codec: str,
+    /// The last saved position.
+    pub position_ms: i64,
+    /// Where playback starts. See `resume_at`.
+    pub resume_ms: i64,
+}
+
+@derive(Eq, Show, Copy)
+pub struct ScanReport {
+    pub added: u64 = 0,
+    /// Files with an MP4 extension that the parser refused.
+    pub damaged: u64 = 0,
+    /// Video files in a container that the server cannot play yet.
+    pub unsupported: u64 = 0,
+    /// Directories that the server could not read.
+    pub unreadable: u64 = 0,
+}
+
+pub fn open_library() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+}
+
+@derive(Copy)
+priv enum FileClass { Playable, Unsupported, Other }
+
+priv fn classify(name: str) -> FileClass {
+    let n = std.text.ascii_lower_str(name)
+    if n.ends_with(".mp4") || n.ends_with(".m4v") || n.ends_with(".mov") { return .Playable }
+    if n.ends_with(".mkv") || n.ends_with(".webm") || n.ends_with(".avi") || n.ends_with(".ts") { return .Unsupported }
+    .Other
+}
+
+priv fn stem(name: str) -> str {
+    let end = name.len()
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { end = i }
+    }
+    name[0..end].clone()
+}
+
+priv fn probe_path(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    probe_mp4(fd, stat.len)?
+}
+
+priv fn add_file(path: str, name: str) needs { std.sys.Fs, sql.Db } fails { BadMedia, std.sys.IoError, sql.Error } {
+    let m = probe_path(path)?
+    let p = parse_name(stem(name))
+    // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
+    let _ = sql"""
+        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec)
+        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec})
+        ON CONFLICT(path) DO UPDATE SET title = excluded.title, year = excluded.year, season = excluded.season,
+        episode = excluded.episode, duration_ms = excluded.duration_ms, width = excluded.width, height = excluded.height,
+        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, missing = 0
+        """.exec()?
+}
+
+/// Scans `root` and its subdirectories. The scan ignores symbolic links and names that start
+/// with a dot. It marks files that are gone as missing, but it does not delete them: a drive
+/// that is not connected must not erase the watch history.
+pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let report = ScanReport {}
+    // Read the root first. If this fails, the catalogue does not change.
+    let _ = std.sys.Fs.list(root)?
+    let _ = sql"UPDATE items SET missing = 1".exec()?
+    let dirs: Vec<str> = [root.clone()]
+    while dirs.len() > 0 {
+        let dir = dirs.pop() ?? ""
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { .. } => {
+                report.unreadable += 1
+                continue
+            },
+        }
+        for e in entries {
+            if e.name.starts_with(".") { continue }
+            let path = std.path.join(dir, e.name)
+            if e.kind == .Dir {
+                dirs.push(path)
+                continue
+            }
+            if e.kind != .File { continue }
+            match classify(e.name) {
+                .Other => {},
+                .Unsupported => report.unsupported += 1,
+                .Playable => {
+                    try {
+                        add_file(path, e.name)?
+                        report.added += 1
+                    } catch {
+                        BadMedia { .. } => report.damaged += 1,
+                        std.sys.IoError { .. } => report.damaged += 1,
+                        sql_err => fail sql_err,
+                    }
+                },
+            }
+        }
+    }
+    report
+}
+
+pub fn list_items() -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let items = sql"""
+        SELECT id, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, position_ms, position_ms AS resume_ms
+        FROM items WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, season, episode
+        """.query_as<Item>()?
+    for i in 0..items.len() {
+        items[i].resume_ms = resume_at(items[i].position_ms, items[i].duration_ms)
+    }
+    items
+}
+
+pub fn item_path(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT path FROM items WHERE id = $id AND missing = 0".scalar_opt<str>()?
+}
+
+/// Saves a watch position. The result is false when the item does not exist.
+pub fn save_position(id: i64, position_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE items SET position_ms = $position_ms WHERE id = $id".exec()? > 0
+}
