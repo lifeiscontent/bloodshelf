@@ -102,7 +102,7 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 #plot { max-width: 60ch; margin-top: 1.1rem; font-size: 1.1rem; line-height: 1.6; white-space: pre-line; }
 #details .actions { margin-top: 1.7rem; }
 #credit { margin-top: 1.5rem; color: var(--soft); font-size: .82rem; }
-@media (max-width: 40rem) { .episode .facts { grid-column: 3; } .episode .shot { grid-row: span 2; } .episode { row-gap: 0; } .sheet { grid-template-columns: 1fr; gap: 1.5rem; } #art { width: 9rem; } #hero { min-height: 72dvh; } #hero .actions, #details .actions { display: grid; } }
+@media (max-width: 40rem) { .episode .story { display: none; } .episode .facts { grid-column: 3; } .episode .shot { grid-row: span 2; } .episode { row-gap: 0; } .sheet { grid-template-columns: 1fr; gap: 1.5rem; } #art { width: 9rem; } #hero { min-height: 72dvh; } #hero .actions, #details .actions { display: grid; } }
 
 #series .scene { min-height: min(64dvh, 38rem); padding: 6rem var(--side) 2rem; }
 #series-title { max-width: 18ch; font-size: clamp(2.4rem, 6vw, 4.6rem); font-weight: 800; line-height: .98; letter-spacing: -.045em; overflow-wrap: anywhere; }
@@ -121,6 +121,8 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 .shot img { width: 100%; height: 100%; object-fit: cover; transition: opacity .5s, transform .5s var(--ease); }
 .episode:hover .shot img { transform: scale(1.05); }
 .episode .facts { color: var(--soft); font-size: .9rem; }
+.about { display: grid; gap: .3rem; min-width: 0; }
+.story { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 70ch; color: var(--soft); font-size: .95rem; font-weight: 500; line-height: 1.45; }
 .number { font-size: 1.4rem; font-weight: 800; }
 /* Each person is a vial. */
 .crowd { min-height: 100dvh; display: grid; align-content: center; justify-items: center; gap: 2.5rem; padding: 5rem var(--side) 3rem; }
@@ -205,6 +207,7 @@ const video = $("video"), player = $("player"), details = $("details"), series =
 let home = { up_next: [], shows: [], films: [] }, current = null, opened = null, shownSeries = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
+function titleOf(e) { return e.episode_name || `Episode ${e.episode}`; }
 function nameOf(i) { return i.season == null ? i.title : `${i.title} S${pad(i.season)}E${pad(i.episode)}`; }
 function lengthOf(ms) {
   const m = Math.round(ms / 60000);
@@ -375,7 +378,7 @@ async function drawHero(i) {
   hero.replaceChildren(old || picture(`/media/${i.id}/backdrop`, ""), words);
   try {
     const res = await fetch(`/api/items/${i.id}/details`);
-    if (res.ok && heroId === i.id) plot.textContent = (await res.json()).plot;
+    if (res.ok && heroId === i.id) plot.textContent = i.episode_plot || (await res.json()).plot;
   } catch { /* The title and the picture are enough. */ }
 }
 
@@ -383,7 +386,7 @@ function draw() {
   const q = $("find").value.trim().toLowerCase();
   const items = [...home.films, ...home.shows.flatMap(s => s.episodes)];
   const racks = q
-    ? [["Found videos", items.filter(i => nameOf(i).toLowerCase().includes(q)).map(itemCard(false))]]
+    ? [["Found videos", items.filter(i => `${nameOf(i)} ${i.episode_name}`.toLowerCase().includes(q)).map(itemCard(false))]]
     : [["Keep watching", home.up_next.map(itemCard(true))], ["Shows", home.shows.map(showCard)], ["Films", home.films.map(itemCard(false))]];
   const shown = racks.filter(([, cards]) => cards.length);
   if (q) { heroTurn++; drawHero(null); } else pickHero([...home.up_next, ...home.films, ...home.shows.map(s => s.episodes[0])]);
@@ -411,7 +414,10 @@ async function fillSeries(s) {
       const shot = el("span", "shot"), img = picture(`/media/${e.id}/still`, "");
       img.loading = "lazy";
       shot.append(img);
-      b.append(shot, vialAt(seenOf(e)), el("span", "number", String(e.episode)), el("span", "", `Episode ${e.episode}`),
+      const about = el("span", "about");
+      about.append(el("span", "", titleOf(e)));
+      if (e.episode_plot) about.append(el("span", "story", e.episode_plot));
+      b.append(shot, vialAt(seenOf(e)), el("span", "number", String(e.episode)), about,
         el("span", "facts", e.finished ? "Watched" : e.resume_ms ? `Resume at ${clockOf(e.resume_ms)}` : lengthOf(e.duration_ms)));
       b.onclick = () => showDetails(e, shot);
       li.append(b);
@@ -436,9 +442,9 @@ async function fillDetails(i) {
   $("sheet").classList.toggle("bare", bare.has(i.id));
   $("art").replaceChildren(picture(`/media/${i.id}/poster`, `Poster of ${nameOf(i)}`, null, () => { bare.add(i.id); if (opened === i) $("sheet").classList.add("bare"); }), ...(seenOf(i) ? [vialAt(seenOf(i))] : []));
   backdrop($("scene"), i.id);
-  $("title").textContent = nameOf(i);
-  $("facts").textContent = factsOf(i);
-  $("plot").textContent = "";
+  $("title").textContent = i.episode_name || nameOf(i);
+  $("facts").textContent = [i.episode_name ? nameOf(i) : "", factsOf(i)].filter(Boolean).join(", ");
+  $("plot").textContent = i.episode_plot;
   $("credit").hidden = true;
   $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
   $("again").hidden = !i.resume_ms;
@@ -449,8 +455,8 @@ async function fillDetails(i) {
     if (!res.ok || opened !== i) return;
     const found = await res.json();
     if (opened !== i) return;
-    $("plot").textContent = found.plot;
-    $("credit").hidden = !found.from_tmdb;
+    $("plot").textContent = i.episode_plot || found.plot;
+    $("credit").hidden = !found.from_tmdb && !i.episode_name;
   } catch { /* The page still shows what the library knows. */ }
 }
 
@@ -786,7 +792,7 @@ video.onended = async () => {
     const e = await res.json();
     if (current !== done || !video.ended) return;
     let left = 10;
-    const tell = () => { $("next-name").textContent = `${nameOf(e)} starts in ${left} s.`; };
+    const tell = () => { $("next-name").textContent = `${e.episode_name || nameOf(e)} starts in ${left} s.`; };
     const go = () => { hideNext(); save(); play({ ...e, resume_ms: e.finished ? 0 : e.resume_ms }); };
     tell();
     next.hidden = false;

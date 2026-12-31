@@ -148,11 +148,17 @@ priv fn plot_of(s: State, id: i64) -> str {
     found ?? ""
 }
 
+/// The description of an episode comes before the description of its show.
+priv fn story_of(s: State, i: Item) -> str { if i.episode_plot.len() > 0 { i.episode_plot.clone() } else { plot_of(s, i.id) } }
+
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 pub fn name_of(i: Item) -> str {
     let .Some(season) = i.season else { return i.title.clone() }
     "${i.title} S${two(season)}E${two(i.episode ?? 0)}"
 }
+
+/// The name of an episode, or its number when nobody knows the name.
+priv fn title_of(e: Item) -> str { if e.episode_name.len() > 0 { e.episode_name.clone() } else { "Episode ${e.episode ?? 0}" } }
 
 priv fn length_text(ms: i64) -> str {
     let minutes = (ms + 30_000) / 60_000
@@ -457,11 +463,10 @@ priv fn shorten(text: str, most: u64) -> str {
     "${text[0..end]}…"
 }
 
-priv fn words(mut v: ui.View<Msg>, s: State, name: str, facts: str, id: i64, size: f32) {
+priv fn words(mut v: ui.View<Msg>, name: str, facts: str, plot: str, size: f32) {
     v.col("about", ui.Box { w: .Fixed { pt: 560.0 }, gap: 10.0 }) { mut v =>
         write(mut v, "name", name, face(HEAVY, size), LABEL)
         write(mut v, "facts", facts, face(BOLD, 14.0), SOFT)
-        let plot = plot_of(s, id)
         if plot.len() > 0 {
             let st = v.style(ui.Style { font: ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, color: .Some(LABEL) })
             v.text("plot", shorten(plot, 320), st)
@@ -480,7 +485,7 @@ priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.scroll("home", ui.Box.fill()) { mut v =>
         if hero_of(s.home) is .Some(i) {
             scene(mut v, s, i.id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.68, 380.0) }) { mut v =>
-                words(mut v, s, name_of(i), facts_of(i), i.id, 54.0)
+                words(mut v, name_of(i), facts_of(i), story_of(s, i), 54.0)
                 play_buttons(mut v, i, true)
             }
         }
@@ -613,7 +618,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
                 v.image_styled("poster", ui.Size { w: 200.0, h: 300.0 }, picture, st)
             }
             v.col("side", ui.Box { gap: 6.0 }) { mut v =>
-                words(mut v, s, name_of(i), facts_of(i), id, 50.0)
+                words(mut v, if i.episode_name.len() > 0 { i.episode_name.clone() } else { name_of(i) }, if i.episode_name.len() > 0 { "${name_of(i)}, ${facts_of(i)}" } else { facts_of(i) }, story_of(s, i), 50.0)
                 play_buttons(mut v, i, false)
             }
         }
@@ -625,7 +630,7 @@ priv fn draw_show(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
     let next = next_of(s.home, show)
     v.scroll("show", ui.Box.fill()) { mut v =>
         scene(mut v, s, id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.62, 360.0) }) { mut v =>
-            words(mut v, s, show.title, if show.episodes.len() == 1 { "1 episode" } else { "${show.episodes.len()} episodes" }, id, 54.0)
+            words(mut v, show.title, if show.episodes.len() == 1 { "1 episode" } else { "${show.episodes.len()} episodes" }, plot_of(s, id), 54.0)
             v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 pill(mut v, "play", "${if next.resume_ms > 0 { "Resume" } else { "Play" }} season ${next.season ?? 1}, episode ${next.episode ?? 1}", true, .Play { id: next.id, fresh: false })
             }
@@ -657,8 +662,13 @@ priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32) {
             }
         }
         write(mut v, "number", "${e.episode ?? 0}", face(HEAVY, 22.0), LABEL)
-        write(mut v, "name", "Episode ${e.episode ?? 0}", face(BOLD, 15.0), LABEL)
-        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.col("about", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            write(mut v, "name", title_of(e), face(BOLD, 15.0), LABEL)
+            if e.episode_plot.len() > 0 {
+                let st = v.style(ui.Style { font: ui.Font { line_height: 18.0, ..face(MEDIUM, 12.5) }, color: .Some(SOFT) })
+                v.text("plot", shorten(e.episode_plot.replace("\r", "").replace("\n\n", " ").replace("\n", " "), 170), st)
+            }
+        }
         write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "Resume at ${clock_text(e.resume_ms.to_f64() / 1000.0)}" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.0), SOFT)
         vial(mut v, "vial", 10.0, 84.0, if e.finished { 1.0 } else { seen_of(e) })
     }

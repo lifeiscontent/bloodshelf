@@ -11,15 +11,20 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         std.sys.Fs.write("/v/Pilot.Light.S01E02.mp4", tiny_mp4(10))?
         std.sys.Fs.write("/v/Pilot.Light.S01E02.nfo", [b for b in std.bytes.of_str("<plot>Mine.</plot>")])?
         let _ = scan("/v")?
-        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7,"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg"},{"overview":"Other."}]}"#)
+        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7,"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg"},{"id":8,"overview":"Other."}]}"#)
         http.ClientStubCtrl.on_get("/t/p/w500/p.jpg", 200, "picture")
         http.ClientStubCtrl.on_get("/t/p/w1280/b.jpg", 200, "wide picture")
+        http.ClientStubCtrl.on_get("/3/tv/7/season/1", 200, r#"{"episodes":[{"episode_number":1,"name":"First Light","overview":"A lamp."},{"episode_number":2,"name":"Dusk","overview":null}]}"#)
+        fill_from_tmdb("token")?
+        // The catalogue keeps the names, thus the second look asks nothing.
         fill_from_tmdb("token")?
         let sent = http.ClientStubCtrl.requests()
-        assert sent.len() == 3
+        assert sent.len() == 4
         assert sent[0].headers.contains("Authorization")
         assert !sent[1].headers.contains("Authorization")
         let items = list_items(1)?
+        assert items[0].episode_name == "First Light" && items[0].episode_plot == "A lamp."
+        assert items[1].episode_name == "Dusk" && items[1].episode_plot == ""
         assert sql"SELECT count(*) FROM tmdb".scalar<i64>()? == 1
         assert item_details(items[0].id, "/v/Pilot.Light.S01E01.mp4")? == Details { plot: "Theirs.", has_poster: true, has_backdrop: true, from_tmdb: true }
         assert item_details(items[1].id, "/v/Pilot.Light.S01E02.mp4")?.plot == "Mine."

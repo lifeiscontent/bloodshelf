@@ -4,10 +4,13 @@
 /// slow answer never makes the page or the video wait. TMDB receives the title and the year.
 namespace blood_media
 
-priv const TMDB_API: str = "https://api.themoviedb.org/3/search/"
+priv const TMDB_API: str = "https://api.themoviedb.org/3"
 /// This host makes the pictures 500 pixels wide, or 1280 pixels for a backdrop.
 priv const TMDB_IMAGES: str = "https://image.tmdb.org/t/p/w500"
 priv const TMDB_BACKDROPS: str = "https://image.tmdb.org/t/p/w1280"
+
+/// The time before the server asks again for a season that has an episode without a name.
+priv const ASK_AGAIN_SECONDS: i64 = 86_400
 
 /// A film or a show. All episodes of a show are one work.
 @derive(sql.Row, Eq, Show)
@@ -19,10 +22,20 @@ priv struct Work {
 }
 
 @derive(std.Json)
-priv struct TmdbHit { overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str> }
+priv struct TmdbHit { id: i64, overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str> }
 
 @derive(std.Json)
 priv struct TmdbAnswer { results: Vec<TmdbHit> }
+
+@derive(std.Json)
+priv struct TmdbEpisode { episode_number: i64, name: Option<str>, overview: Option<str> }
+
+@derive(std.Json)
+priv struct TmdbSeason { episodes: Vec<TmdbEpisode> }
+
+/// A season with an episode that has no name in the catalogue.
+@derive(sql.Row)
+priv struct UnnamedSeason { title: str, year: Option<i64>, season: i64 }
 
 /// What TMDB knows about a work. The parts are empty when it does not know the work.
 @derive(sql.Row, Eq, Show)
@@ -35,7 +48,7 @@ priv fn work_key(w: Work) -> str {
 }
 
 priv fn search_url(w: Work) -> str {
-    let url = "$TMDB_API${if w.is_show { "tv" } else { "movie" }}?query="
+    let url = "$TMDB_API/search/${if w.is_show { "tv" } else { "movie" }}?query="
     std.url.encode_component(mut url, w.title)
     if w.year is .Some(y) { url.push("&${if w.is_show { "first_air_date_year" } else { "year" }}=$y") }
     url
@@ -45,14 +58,27 @@ priv fn request(url: str) -> http.ClientRequest {
     http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 15_000 })
 }
 
-/// Asks TMDB about `w` and takes the first answer, which is the best match.
-priv fn ask_tmdb(w: Work, token: str) -> TmdbDetails needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+/// Finds the best match for `w`, which is the first answer.
+priv fn search(w: Work, token: str) -> Option<TmdbHit> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let answer = http.Client.execute(request(search_url(w)).with_bearer(token)?)?.filter_status_ok()?.json<TmdbAnswer>()?
-    if answer.results.len() == 0 { return TmdbDetails { plot: "", poster: [], backdrop: [] } }
-    let plot = answer.results[0].overview.clone() ?? ""
-    let poster = get_picture(TMDB_IMAGES, answer.results[0].poster_path)?
-    let backdrop = get_picture(TMDB_BACKDROPS, answer.results[0].backdrop_path)?
-    TmdbDetails { plot, poster, backdrop }
+    if answer.results.len() > 0 { .Some(answer.results[0].clone()) } else { .None }
+}
+
+/// Asks TMDB about `w`. The first part of the result is the id of the work, or 0.
+priv fn ask_tmdb(w: Work, token: str) -> (i64, TmdbDetails) needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let .Some(hit) = search(w, token)? else { return (0, TmdbDetails { plot: "", poster: [], backdrop: [] }) }
+    (hit.id, TmdbDetails { plot: hit.overview.clone() ?? "", poster: get_picture(TMDB_IMAGES, hit.poster_path)?, backdrop: get_picture(TMDB_BACKDROPS, hit.backdrop_path)? })
+}
+
+/// Gets all episodes of a season. `known` is the id of the show, if the catalogue has it. The first
+/// part of the result is the id of the show, or 0.
+priv fn ask_season(w: Work, season: i64, known: Option<i64>, token: str) -> (i64, Vec<TmdbEpisode>) needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let id = known ?? (if search(w, token)? is .Some(hit) { hit.id } else { 0i64 })
+    if id == 0 { return (0, []) }
+    let res = http.Client.execute(request("$TMDB_API/tv/$id/season/$season").with_bearer(token)?)?
+    // TMDB does not know each season that a person can have.
+    if res.status == 404 { return (id, []) }
+    (id, res.filter_status_ok()?.json<TmdbSeason>()?.episodes.clone())
 }
 
 /// Gets a picture, or no bytes when there is none. The pictures are public, thus the request does
@@ -75,25 +101,54 @@ pub fn tmdb_details(id: i64) -> Option<TmdbDetails> needs { sql.Db } fails { sql
     stored_details(works[0])?
 }
 
-/// Looks up each work that has no poster, no backdrop or no description. It stops when TMDB refuses the token.
+/// Looks up each work that has no poster, no backdrop or no description, and each episode that has no
+/// name. It stops when TMDB refuses the token.
 pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
     let works = sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 ORDER BY title".query_as<Work>()?
     for w in works {
         if stored_details(w)?.is_some() { continue }
         let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
         if own.has_poster && own.has_backdrop && own.plot.len() > 0 { continue }
-        let found = ask_tmdb(w, token) catch {
+        let (id, found) = ask_tmdb(w, token) catch {
             http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => {
                 std.sys.Stdio.eprintln("error: TMDB_TOKEN is not a correct token")
                 return
             },
-            e => {
-                std.sys.Stdio.eprintln("error: cannot get the details of ${w.title} from TMDB: ${e.describe()}")
-                if e.status() == .Some(401) { return }
-                continue
-            },
+            e => { if must_stop(w.title, e) { return } else { continue } },
         }
         let key = work_key(w)
         let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${found.plot}, ${found.poster}, ${found.backdrop})".exec()?
+        if w.is_show { let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()? }
+    }
+    name_episodes(token)?
+}
+
+/// Tells the user about a failure. The result is true when TMDB refuses the token.
+priv fn must_stop(title: str, e: http.ClientError) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: cannot get the details of $title from TMDB: ${e.describe()}")
+    e.status() == .Some(401)
+}
+
+/// Gets the names of the episodes that have none.
+priv fn name_episodes(token: str) needs { http.Client, sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let seasons = sql"""
+        SELECT DISTINCT i.title, i.year, i.season FROM items i
+        LEFT JOIN episodes e ON e.work = 'show|' || lower(i.title) || '|' || COALESCE(i.year, 0) AND e.season = i.season AND e.episode = i.episode
+        LEFT JOIN seasons s ON s.work = 'show|' || lower(i.title) || '|' || COALESCE(i.year, 0) AND s.season = i.season AND s.asked_at > unixepoch() - $ASK_AGAIN_SECONDS
+        WHERE i.missing = 0 AND i.season IS NOT NULL AND e.work IS NULL AND s.work IS NULL ORDER BY i.title, i.season
+        """.query_as<UnnamedSeason>()?
+    for s in seasons {
+        let w = Work { path: "", title: s.title.clone(), year: s.year, is_show: true }
+        let key = work_key(w)
+        let known = sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()?
+        let (id, episodes) = ask_season(w, s.season, known, token) catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return,
+            e => { if must_stop(s.title, e) { return } else { continue } },
+        }
+        let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()?
+        for e in episodes {
+            let _ = sql"INSERT OR REPLACE INTO episodes(work, season, episode, name, plot) VALUES($key, ${s.season}, ${e.episode_number}, ${e.name.clone() ?? ""}, ${e.overview.clone() ?? ""})".exec()?
+        }
+        let _ = sql"INSERT OR REPLACE INTO seasons(work, season, asked_at) VALUES($key, ${s.season}, unixepoch())".exec()?
     }
 }

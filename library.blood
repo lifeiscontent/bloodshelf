@@ -46,6 +46,21 @@ INSERT INTO people(id, name) VALUES(1, 'Home');
 INSERT INTO watched(person, item, position_ms, watched_at) SELECT 1, id, position_ms, watched_at FROM items WHERE position_ms > 0
 """
 
+/// What TMDB knows about the episodes. `work` has the form of `work_key`. `shows` has the id 0 for a
+/// show that TMDB does not know.
+priv const EPISODES: str = """
+CREATE TABLE shows(work TEXT PRIMARY KEY, tmdb_id INTEGER NOT NULL);
+CREATE TABLE seasons(work TEXT NOT NULL, season INTEGER NOT NULL, asked_at INTEGER NOT NULL, PRIMARY KEY(work, season));
+CREATE TABLE episodes(
+  work TEXT NOT NULL,
+  season INTEGER NOT NULL,
+  episode INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  plot TEXT NOT NULL,
+  PRIMARY KEY(work, season, episode)
+)
+"""
+
 /// One item, as the API sends it. It does not contain the file path.
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Item {
@@ -68,6 +83,9 @@ pub struct Item {
     pub finished: bool,
     /// When the position was saved, in Unix seconds. It is 0 when nobody watched the item.
     pub watched_at: i64,
+    /// The name and the description of an episode. They are empty when nobody knows them.
+    pub episode_name: str = "",
+    pub episode_plot: str = "",
 }
 
 @derive(Eq, Show, Copy)
@@ -93,6 +111,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         // It is NULL when the server did not ask TMDB for the wide picture yet.
         sql.Migration { version: 5, name: "backdrop", up: "ALTER TABLE tmdb ADD COLUMN backdrop BLOB" },
         sql.Migration { version: 6, name: "stills", up: "CREATE TABLE stills(item INTEGER PRIMARY KEY, stamp TEXT NOT NULL, picture BLOB NOT NULL)" },
+        sql.Migration { version: 7, name: "episodes", up: EPISODES.clone() },
     ]
 }
 
@@ -235,10 +254,13 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
 /// Lists the library with the positions of `person`.
 pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
-        SELECT items.id, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec,
+        SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
-        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at
-        FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, season, episode
+        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
+        COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot
+        FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person
+        LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
+        WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, items.season, items.episode
         """.query_as<Item>()?
     for i in 0..items.len() {
         items[i].finished = is_finished(items[i].position_ms, items[i].duration_ms)
