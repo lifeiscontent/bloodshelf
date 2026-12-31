@@ -80,8 +80,28 @@ function play(i) {
   $("now").textContent = nameOf(i);
   video.onloadedmetadata = () => { video.currentTime = i.resume_ms / 1000; };
   player.showModal();
+  addSubtitles(i);
   if (i.segmented) playSegments(i); else video.src = `/media/${i.id}`;
   video.play().catch(() => {});
+}
+
+function subtitleName(s) {
+  let language = "";
+  try { language = s.language && new Intl.DisplayNames(undefined, { type: "language" }).of(s.language); } catch {}
+  if (s.title.toLowerCase().includes(language.toLowerCase())) return s.title || "Subtitles";
+  return [language, s.title].filter(Boolean).join(", ");
+}
+
+// The browser's own controls show these in the captions menu, and get the text when you pick one.
+async function addSubtitles(i) {
+  try {
+    const res = await fetch(`/api/items/${i.id}/subtitles`);
+    const found = res.ok ? await res.json() : [];
+    if (current !== i) return;
+    video.append(...found.map(s => Object.assign(document.createElement("track"), {
+      kind: "subtitles", label: subtitleName(s), srclang: s.language, src: `/media/${i.id}/subtitles/${s.id}`,
+    })));
+  } catch { /* The video plays without subtitles. */ }
 }
 
 // Plays an MKV or WebM file. The server sends it as MP4 segments, and this keeps the next 30
@@ -177,7 +197,7 @@ video.onerror = () => { if (current) $("now").textContent = `Your browser cannot
 addEventListener("pagehide", save);
 $("find").oninput = draw;
 $("close").onclick = () => player.close();
-player.onclose = () => { save(); current = null; if (stream?.url) URL.revokeObjectURL(stream.url); stream = null; video.removeAttribute("src"); video.load(); load(); };
+player.onclose = () => { save(); current = null; if (stream?.url) URL.revokeObjectURL(stream.url); stream = null; video.replaceChildren(); video.removeAttribute("src"); video.load(); load(); };
 load();
 </script>
 </body>

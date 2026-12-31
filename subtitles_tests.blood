@@ -1,0 +1,32 @@
+namespace blood_media
+
+test "an SRT file becomes WebVTT" {
+    let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,000 X1:10 X2:20\r\n{\\an8}<i>One</i>\r\nTwo --> three\r\n\r\n2\r\n01:02:03,004 --> 01:02:04,000\r\nLast"
+    let want = "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\n<i>One</i>\nTwo -> three\n\n01:02:03.004 --> 01:02:04.000\nLast\n"
+    assert to_vtt(parse_srt(decode_text(std.bytes.of_str(srt)))) == want
+}
+
+test "damaged times are skipped" {
+    let srt = "99999999999999999999:00:00,000 --> 00:00:02,000\nA\n\n00:00:0x,000 --> 00:00:02,000\nB\n\n-->\n\n00:00:03,000 --> 00:00:02,000\nC\n"
+    assert to_vtt(parse_srt(srt)) == "WEBVTT\n"
+}
+
+test "text that is not UTF-8 is Latin-1" {
+    assert decode_text([0x63, 0x61, 0x66, 0xe9]) == "café"
+}
+
+test "an ASS packet gives its text without codes and drawings" {
+    assert ass_text("0,0,Default,,0,0,0,,{\\i1}Yes, sir.\\NNo.") == "Yes, sir.\nNo."
+    assert ass_text("0,0,Default,,0,0,0,,{\\p1}m 0 0 l 10 10") == ""
+    assert ass_text("too,short") == ""
+}
+
+test "the name of an SRT file gives its language and title" {
+    let names: Vec<str> = ["Film.srt", "Film.en.forced.srt", "Film.Director.SRT", "Film.mp4", "Other.en.srt"]
+    let found = srt_names(names, "Film.mp4")
+    assert [describe_srt(n, "Film.mp4", "x") for n in found] == [
+        Subtitle { id: "x", language: "", title: "Director" },
+        Subtitle { id: "x", language: "en", title: "forced" },
+        Subtitle { id: "x", language: "", title: "" },
+    ]
+}

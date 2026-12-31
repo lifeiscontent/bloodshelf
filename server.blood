@@ -83,6 +83,13 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
                 },
             }
         },
+        7 | 8 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id)? else { return not_found() }
+            if req.route_id() == 7 { return http.Response.json(200, list_subtitles(path)?) }
+            let .Some(text) = read_subtitles(path, req.param(1) ?? "")? else { return not_found() }
+            http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
+        },
         _ => not_found(),
     }
 }
@@ -100,6 +107,8 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Get, "/api/items/{id}/stream", 4)?
         b.add(.Get, "/media/{id}/init", 5)?
         b.add(.Get, "/media/{id}/{segment}", 6)?
+        b.add(.Get, "/api/items/{id}/subtitles", 7)?
+        b.add(.Get, "/media/{id}/subtitles/{track}", 8)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
