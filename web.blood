@@ -9,6 +9,7 @@ priv const PAGE: str = r###"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blood Media</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='%23eaf1f1'/%3E%3Cpath d='M9 13h14v9a7 7 0 0 1-14 0z' fill='%239c0720'/%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='none' stroke='%232b0a10' stroke-width='2.5'/%3E%3C/svg%3E">
 <style>
 :root { --bench: #c9d6d8; --rack: #9fb1b5; --glass: #eaf1f1; --label: #fffdf5; --ink: #2b0a10; --blood: #9c0720; }
 * { box-sizing: border-box; }
