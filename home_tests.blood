@@ -1,0 +1,33 @@
+namespace blood_media
+
+priv fn sample(id: i64, title: str, episode: Option<i64>, resume_ms: i64, finished: bool, watched_at: i64) -> Item {
+    Item {
+        id, title: title.clone(), year: .None, season: if episode.is_some() { .Some(1) } else { .None }, episode,
+        duration_ms: 3_600_000, width: 1920, height: 1080, video_codec: "h264", audio_codec: "aac",
+        position_ms: resume_ms, resume_ms, segmented: false, finished, watched_at,
+    }
+}
+
+test "a finished episode puts the next episode in the list, in the order of watching" {
+    let items = [
+        sample(1, "Film", .None, 60_000, false, 10),
+        sample(2, "Show", .Some(1), 0, true, 20),
+        sample(3, "Show", .Some(2), 0, false, 0),
+        sample(4, "Unseen film", .None, 0, false, 0),
+    ]
+    let home = make_home(items)
+    assert [i.id for i in home.up_next] == [3, 1]
+    assert [i.id for i in home.films] == [1, 4]
+    assert home.shows.len() == 1
+}
+
+test "a show whose last episode is finished is not in the list" {
+    let items = [sample(1, "Show", .Some(1), 0, true, 5), sample(2, "Show", .Some(2), 0, true, 9)]
+    assert make_home(items).up_next.is_empty()
+}
+
+test "the next episode belongs to the same show" {
+    let items = [sample(1, "A", .Some(1), 0, false, 0), sample(2, "A", .Some(2), 0, false, 0), sample(3, "B", .Some(1), 0, false, 0)]
+    assert next_episode(items, 1).map({ move i => i.id }) == .Some(2)
+    assert next_episode(items, 2) is .None
+}

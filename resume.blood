@@ -10,7 +10,7 @@ priv const MAX_ENDING_MS: i64 = 180_000
 ///
 /// A video is finished in its last 5%, but not earlier than 3 minutes before the end.
 /// `duration_ms` is 0 when it is unknown, and then the video is never finished.
-priv fn is_finished(position_ms: i64, duration_ms: i64) -> bool {
+pub fn is_finished(position_ms: i64, duration_ms: i64) -> bool {
     let ending = std.num.min(duration_ms / 20, MAX_ENDING_MS)
     duration_ms > 0 && position_ms >= duration_ms - ending
 }

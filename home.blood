@@ -1,0 +1,72 @@
+/// The first screen: what to watch next, the shows and the films. All clients use these rules.
+namespace blood_media
+
+@derive(std.Json, Eq, Show)
+pub struct Series {
+    pub title: str,
+    /// In the order of season and episode.
+    pub episodes: Vec<Item>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Home {
+    /// Films and episodes to continue, the last watched first.
+    pub up_next: Vec<Item>,
+    pub shows: Vec<Series>,
+    pub films: Vec<Item>,
+}
+
+/// Puts the episodes of each show together. `items` has the order of `list_items`.
+priv fn group_shows(items: [Item]) -> Vec<Series> {
+    let shows: Vec<Series> = []
+    for i in items {
+        if i.season is .None { continue }
+        let title = std.text.ascii_lower_str(i.title)
+        if shows.find_index({ s => std.text.ascii_lower_str(s.title) == title }) is .Some(at) {
+            shows[at].episodes.push(i.clone())
+        } else {
+            shows.push(Series { title: i.title.clone(), episodes: [i.clone()] })
+        }
+    }
+    shows
+}
+
+/// Finds the last watched episode of a show, and gives it or the episode after it.
+/// The result is `None` when nobody watched the show, or when the last episode is finished.
+priv fn episode_to_continue(show: Series) -> Option<Item> {
+    let last: Option<u64> = .None
+    let newest: i64 = 0
+    for n in 0..show.episodes.len() {
+        if show.episodes[n].watched_at > newest {
+            newest = show.episodes[n].watched_at
+            last = .Some(n)
+        }
+    }
+    let .Some(at) = last else { return .None }
+    if show.episodes[at].resume_ms > 0 { return .Some(show.episodes[at].clone()) }
+    if !show.episodes[at].finished || at + 1 >= show.episodes.len() { return .None }
+    let next = show.episodes[at + 1].clone()
+    // The place in the list comes from the episode that the person finished.
+    next.watched_at = newest
+    .Some(next)
+}
+
+pub fn make_home(items: [Item]) -> Home {
+    let shows = group_shows(items)
+    let films: Vec<Item> = [i.clone() for i in items if i.season is .None]
+    let up_next: Vec<Item> = [f.clone() for f in films if f.resume_ms > 0]
+    for s in shows {
+        if episode_to_continue(s) is .Some(e) { up_next.push(e.clone()) }
+    }
+    up_next.sort_by({ a, b => b.watched_at.cmp(a.watched_at) })
+    Home { up_next, shows, films }
+}
+
+/// Gives the episode that plays after the item `id`.
+pub fn next_episode(items: [Item], id: i64) -> Option<Item> {
+    for s in group_shows(items) {
+        let .Some(at) = s.episodes.find_index({ e => e.id == id }) else { continue }
+        if at + 1 < s.episodes.len() { return .Some(s.episodes[at + 1].clone()) }
+    }
+    .None
+}
