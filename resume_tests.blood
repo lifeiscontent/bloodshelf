@@ -1,0 +1,22 @@
+namespace blood_media
+
+priv const MINUTE: i64 = 60_000
+
+test "a video that has barely begun starts from the beginning" {
+    assert resume_at(29_999, 120 * MINUTE) == 0
+    assert resume_at(30_000, 120 * MINUTE) == 25_000
+}
+
+test "a film is finished in its last 3 minutes" {
+    assert resume_at(117 * MINUTE - 1, 120 * MINUTE) == 117 * MINUTE - 5_001
+    assert resume_at(117 * MINUTE, 120 * MINUTE) == 0
+}
+
+test "an episode is finished in its last 5 percent" {
+    assert resume_at(19 * MINUTE - 1, 20 * MINUTE) == 19 * MINUTE - 5_001
+    assert resume_at(19 * MINUTE, 20 * MINUTE) == 0
+}
+
+test "a video of unknown length is never finished" {
+    assert resume_at(500 * MINUTE, 0) == 500 * MINUTE - 5_000
+}

@@ -1,11 +1,19 @@
 namespace blood_media
 
+/// A saved position before this point is an accidental click.
+priv const BARELY_BEGUN_MS: i64 = 30_000
+priv const REWIND_MS: i64 = 5_000
+/// The longest ending that counts as finished.
+priv const MAX_ENDING_MS: i64 = 180_000
+
 /// Decides where playback starts, in milliseconds.
 ///
-/// `position_ms` is the last saved position. `duration_ms` is 0 when it is unknown.
-///
-/// TODO(human): choose the resume policy. This version always continues at the exact position.
+/// `position_ms` is the last saved position. `duration_ms` is 0 when it is unknown, and then the
+/// video never counts as finished. A video is finished in its last 5%, but not earlier than
+/// 3 minutes before the end.
 pub fn resume_at(position_ms: i64, duration_ms: i64) -> i64 {
-    let _ = duration_ms
-    position_ms
+    if position_ms < BARELY_BEGUN_MS { return 0 }
+    let ending = std.num.min(duration_ms / 20, MAX_ENDING_MS)
+    if duration_ms > 0 && position_ms >= duration_ms - ending { return 0 }
+    position_ms - REWIND_MS
 }
