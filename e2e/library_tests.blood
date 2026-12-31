@@ -1,6 +1,6 @@
 namespace blood_media_e2e
 
-// `run.sh` starts the server on this address with four sample videos.
+// `run.sh` starts the server on this address with five sample videos.
 const HOME: str = "http://127.0.0.1:8667/"
 const CARD: str = "section:last-child [aria-label^='The Test Card']"
 
@@ -9,7 +9,7 @@ test "the library shows each video and the search finds one" {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
         // The film with a saved position is in two racks.
-        page.locator(".rack li").wait_for_count(5)?
+        page.locator(".rack li").wait_for_count(6)?
         page.locator("[aria-label='Fractal']").wait_for_text("1 episode")?
         page.locator(CARD).wait_for_text("1999, 1 min, 720p")?
         page.by_label("Find a video").fill("test card")?

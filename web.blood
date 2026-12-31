@@ -32,6 +32,10 @@ dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin
 dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem 1rem; }
 .bar h2 { margin: 0; font-size: 1.1rem; }
+.bar h2 { flex: 1; }
+#sound-choice:not([hidden]) { display: flex; align-items: center; gap: .6rem; }
+#sound { max-width: 14rem; padding: .5rem .7rem; border: 0; border-radius: 3px; background: var(--label); color: var(--ink); font: inherit; }
+#sound:focus-visible { outline-color: #fff; }
 .bar button { padding: .55rem 1rem; border: 0; border-radius: 3px; background: var(--label); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
 .bar button:focus-visible { outline-color: #fff; }
 video { width: 100%; height: 100%; }
@@ -72,7 +76,7 @@ video { width: 100%; height: 100%; }
 <dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" type="button">Close</button></div><div class="sheet-series"><h2 id="series-title"></h2><div id="seasons"></div></div></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" type="button">Close</button></div>
 <div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><div class="actions"><button id="start" type="button"></button><button id="again" type="button">Start over</button></div></div></div></dialog>
-<dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video><div id="next" role="status" hidden><p id="next-name"></p><div class="actions"><button id="next-play" type="button">Play now</button><button id="next-stop" type="button">Stop here</button></div></div></dialog>
+<dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><label id="sound-choice" hidden>Sound<select id="sound"></select></label><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video><div id="next" role="status" hidden><p id="next-name"></p><div class="actions"><button id="next-play" type="button">Play now</button><button id="next-stop" type="button">Stop here</button></div></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
 const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next");
@@ -198,10 +202,10 @@ function play(i) {
   if (i.segmented) playSegments(i);
 }
 
-function subtitleName(s) {
+function trackName(s, other) {
   let language = "";
   try { language = s.language && new Intl.DisplayNames(undefined, { type: "language" }).of(s.language); } catch {}
-  if (s.title.toLowerCase().includes(language.toLowerCase())) return s.title || "Subtitles";
+  if (s.title.toLowerCase().includes(language.toLowerCase())) return s.title || other;
   return [language, s.title].filter(Boolean).join(", ");
 }
 
@@ -212,15 +216,21 @@ async function addSubtitles(i) {
     const found = res.ok ? await res.json() : [];
     if (current !== i) return;
     video.append(...found.map(s => Object.assign(document.createElement("track"), {
-      kind: "subtitles", label: subtitleName(s), srclang: s.language, src: `/media/${i.id}/subtitles/${s.id}`,
+      kind: "subtitles", label: trackName(s, "Subtitles"), srclang: s.language, src: `/media/${i.id}/subtitles/${s.id}`,
     })));
   } catch { /* The video plays without subtitles. */ }
 }
 
-// Plays an MKV or WebM file. The server sends it as MP4 segments, and this keeps the next 30
-// seconds in the browser.
+// Takes the sound as the file has it, or as AAC when this browser cannot play the original.
+function soundSource(Source, i, sound) {
+  if (sound.mime && Source.isTypeSupported(sound.mime)) return { mime: sound.mime, path: `/media/${i.id}/sound/${sound.id}/` };
+  return sound.converts ? { mime: 'audio/mp4; codecs="mp4a.40.2"', path: `/media/${i.id}/aac/${sound.id}/` } : null;
+}
+
+// Plays a file in segments. The pictures and the sound have their own buffers, thus another sound
+// does not load the pictures again. The page keeps the next 30 seconds in the browser.
 async function playSegments(i) {
-  const mine = stream = { loaded: new Set(), busy: false };
+  const mine = stream = { busy: false };
   const alive = () => stream === mine;
   const refuse = why => { if (alive()) $("now").textContent = why; };
   try {
@@ -228,7 +238,9 @@ async function playSegments(i) {
     if (!res.ok) throw new Error((await res.json()).message);
     const info = await res.json(), Source = window.ManagedMediaSource || window.MediaSource;
     if (!alive()) return;
+    const sounds = Source ? info.sounds.map(s => ({ ...s, from: soundSource(Source, i, s) })).filter(s => s.from) : [];
     if (!Source || !Source.isTypeSupported(info.mime)) return refuse(`Your browser cannot play ${nameOf(i)} (${i.video_codec}, ${i.audio_codec || "no audio"}).`);
+    if (info.sounds.length && !sounds.length) $("now").textContent = `${nameOf(i)} (no sound: the server cannot convert ${info.sounds[0].codec})`;
     const source = new Source();
     mine.url = URL.createObjectURL(source);
     video.disableRemotePlayback = true;
@@ -239,49 +251,78 @@ async function playSegments(i) {
     video.oncanplay = () => { video.oncanplay = null; video.play().catch(() => {}); };
     video.src = mine.url;
     await opened;
-    const buffer = source.addSourceBuffer(info.mime);
-    source.duration = info.duration;
-    const change = act => new Promise((done, failed) => {
-      buffer.addEventListener("updateend", done, { once: true });
-      buffer.addEventListener("error", () => failed(new Error("The browser refused a part of this video.")), { once: true });
-      act();
-    });
-    const get = async part => {
-      const r = await fetch(`/media/${i.id}/${part}`);
+    const get = async address => {
+      const r = await fetch(address);
       if (!r.ok) throw new Error("The server could not send this video.");
       return r.arrayBuffer();
     };
-    const init = await get("init");
+    const lane = (mime, path) => ({ buffer: source.addSourceBuffer(mime), path, loaded: new Set() });
+    const change = (l, act) => new Promise((done, failed) => {
+      const end = ok => { l.buffer.removeEventListener("updateend", good); l.buffer.removeEventListener("error", bad); ok ? done() : failed(new Error("The browser refused a part of this video.")); };
+      const good = () => end(true), bad = () => end(false);
+      l.buffer.addEventListener("updateend", good);
+      l.buffer.addEventListener("error", bad);
+      act();
+    });
+    const lanes = [lane(info.mime, `/media/${i.id}/picture/`)];
+    if (sounds.length) lanes.push(lane(sounds[0].from.mime, sounds[0].from.path));
+    source.duration = info.duration;
+    const start = async l => {
+      const header = await get(l.path + "init");
+      if (alive()) await change(l, () => l.buffer.appendBuffer(header));
+    };
+    await Promise.all(lanes.map(start));
     if (!alive()) return;
-    await change(() => buffer.appendBuffer(init));
     const end = s => s.start + s.duration;
+    const load = async l => {
+      const now = video.readyState ? video.currentTime : i.resume_ms / 1000;
+      const next = info.segments.findIndex((s, n) => end(s) > now && s.start < now + 30 && !l.loaded.has(n));
+      if (next < 0) return false;
+      const bytes = await get(l.path + next);
+      if (!alive()) return false;
+      if (now > 60) {
+        await change(l, () => l.buffer.remove(0, now - 30));
+        info.segments.forEach((s, n) => { if (s.start < now - 30) l.loaded.delete(n); });
+      }
+      if (bytes.byteLength) await change(l, () => l.buffer.appendBuffer(bytes));
+      l.loaded.add(next);
+      return true;
+    };
     mine.fill = async () => {
       if (mine.busy) return;
       mine.busy = true;
       try {
         while (alive()) {
-          const now = video.readyState ? video.currentTime : i.resume_ms / 1000;
-          const next = info.segments.findIndex((s, n) => end(s) > now && s.start < now + 30 && !mine.loaded.has(n));
-          if (next < 0) break;
-          const bytes = await get(next);
-          if (!alive()) return;
-          if (now > 60) {
-            await change(() => buffer.remove(0, now - 30));
-            info.segments.forEach((s, n) => { if (s.start < now - 30) mine.loaded.delete(n); });
+          if (mine.sound) {
+            const sound = mine.sound, l = lanes[1];
+            mine.sound = null;
+            await change(l, () => l.buffer.remove(0, Infinity));
+            l.buffer.changeType(sound.from.mime);
+            l.path = sound.from.path;
+            l.loaded.clear();
+            await start(l);
           }
-          await change(() => buffer.appendBuffer(bytes));
-          mine.loaded.add(next);
-          if (next === info.segments.length - 1 && source.readyState === "open") source.endOfStream();
+          const more = await Promise.all(lanes.map(load));
+          const last = info.segments.length - 1;
+          if (alive() && !mine.sound && source.readyState === "open" && lanes.every(l => l.loaded.has(last))) source.endOfStream();
+          if (!mine.sound && !more.includes(true)) break;
         }
       } catch (e) { refuse(e.message); } finally { mine.busy = false; }
     };
-    // The browser can drop parts by itself. Get the part at this time again.
+    // The browser can drop parts by itself. Get the parts at this time again.
     mine.stalled = () => {
-      const t = video.currentTime, b = video.buffered;
-      for (let n = 0; n < b.length; n++) if (b.start(n) <= t && t < b.end(n)) return;
-      mine.loaded.delete(info.segments.findIndex(s => s.start <= t && t < end(s)));
+      const t = video.currentTime, at = info.segments.findIndex(s => s.start <= t && t < end(s));
+      for (const l of lanes) {
+        const b = l.buffer.buffered;
+        let has = false;
+        for (let n = 0; n < b.length; n++) has ||= b.start(n) <= t && t < b.end(n);
+        if (!has) l.loaded.delete(at);
+      }
       mine.fill();
     };
+    $("sound").replaceChildren(...sounds.map((s, n) => new Option(trackName(s, `Sound ${n + 1}`) || `Sound ${n + 1}`, n)));
+    $("sound-choice").hidden = sounds.length < 2;
+    $("sound").onchange = () => { mine.sound = sounds[$("sound").value]; mine.fill(); };
     mine.fill();
   } catch (e) { refuse(e.message || "The page cannot reach the server."); }
 }
@@ -289,6 +330,7 @@ async function playSegments(i) {
 function leaveStream() {
   if (stream?.url) URL.revokeObjectURL(stream.url);
   stream = null;
+  $("sound-choice").hidden = true;
   video.replaceChildren();
 }
 

@@ -12,15 +12,40 @@ pub struct UnsupportedMedia { pub codec: str }
 @derive(std.Json, Eq, Show, Copy)
 pub struct SegmentTime { pub start: f64, pub duration: f64 }
 
+/// One sound track. The player gets it apart from the pictures, thus it can change the sound alone.
+@derive(std.Json, Eq, Show)
+pub struct SoundTrack {
+    /// The index of the track in the file.
+    pub id: u64,
+    pub language: str,
+    pub title: str,
+    pub codec: str,
+    pub channels: u64,
+    /// The type of the sound as the file has it. It is empty when MP4 cannot hold it.
+    pub mime: str,
+    /// The server can also give this track as AAC. See `sound.blood`.
+    pub converts: bool,
+}
+
 /// What the page needs before it can play a segmented video.
 @derive(std.Json, Eq, Show)
 pub struct StreamInfo {
+    /// The type of the pictures.
     pub mime: str,
     pub duration: f64,
     pub segments: Vec<SegmentTime>,
+    /// The sound that plays first is the first one.
+    pub sounds: Vec<SoundTrack>,
 }
 
-priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer }
+/// A part of the stream: the header, or the segment with this index.
+@derive(Copy, Eq, Show)
+pub enum StreamPart { Header, Segment { index: u64 } }
+
+@derive(Copy, Eq, Show)
+pub enum StreamKind { Picture, Sound { track: u64 }, Aac { track: u64 } }
+
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, zero: i64 }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -59,12 +84,36 @@ pub fn probe_segmented(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadM
     }
 }
 
+priv fn describe_sounds(media: remux.Media, first: Option<u64>) -> Vec<SoundTrack> {
+    let best: Vec<SoundTrack> = []
+    let others: Vec<SoundTrack> = []
+    for t in media.tracks {
+        if !(t.kind is .Audio) { continue }
+        let sound = SoundTrack {
+            id: t.index, language: if t.language == "und" { "" } else { t.language.clone() }, title: t.title.clone() ?? "",
+            codec: codec_label(t), channels: t.channels.to_u64(), mime: "", converts: can_convert(t),
+        }
+        if first == .Some(t.index) { best.push(sound) } else { others.push(sound) }
+    }
+    best.append_move(move others)
+    best
+}
+
 priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source } fails { BadMedia, UnsupportedMedia } {
     let media = remux.open() catch { e => fail bad(e) }
+    // The picture is first, then the sound that plays first, then the other sounds.
     let tracks = pick_tracks(media)?
-    let options = remux.RemuxOptions { tracks, target_duration: 4.0, max_segment_bytes: 134_217_728 }
+    for t in media.tracks {
+        if t.kind is .Audio && t.can_mux() && !tracks.contains(t.index) { tracks.push(t.index) }
+    }
+    let sounds = describe_sounds(media, if tracks.len() > 1 { .Some(tracks[1]) } else { .None })
+    let zero = time_zero(media, tracks) catch { e => fail bad(e) }
+    let options = remux.RemuxOptions { tracks: tracks.clone(), target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
-    Plan { path: path.clone(), stamp: stamp.clone(), remuxer }
+    for n in 0..sounds.len() {
+        if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
+    }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, zero }
 }
 
 /// Makes the parts of a segmented video.
@@ -73,6 +122,8 @@ pub service Segments {
     fn init(path: str) -> Vec<u8> fails { BadMedia, UnsupportedMedia, std.sys.IoError }
     /// The result is `None` when the video has no segment `index`.
     fn segment(path: str, index: u64) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError }
+    /// Gives the pictures or one sound alone. The result is `None` when the video does not have it.
+    fn stream_part(path: str, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError }
 }
 
 /// Finds the plan of `path` in `plans`, or makes it. A plan is cheap to make again, thus a full
@@ -85,11 +136,41 @@ priv fn plan_index(mut plans: Vec<Plan>, path: str, stamp: str) -> u64 needs { r
     plans.len() - 1
 }
 
-priv fn stream_info(r: remux.Remuxer) -> StreamInfo {
+priv fn stream_info(p: Plan) -> StreamInfo fails { remux.Error } {
     StreamInfo {
-        mime: r.mime(),
-        duration: r.duration(),
-        segments: [SegmentTime { start: s.start, duration: s.duration } for s in r.segments()],
+        mime: p.remuxer.mime_of([p.remuxer.tracks()[0]])?,
+        duration: p.remuxer.duration(),
+        segments: [SegmentTime { start: s.start, duration: s.duration } for s in p.remuxer.segments()],
+        sounds: p.sounds.clone(),
+    }
+}
+
+priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>> needs { remux.Source } fails { BadMedia, remux.Error } {
+    let r = p.remuxer
+    let segments = r.segments()
+    if part is .Segment { index } && index >= segments.len() { return .None }
+    let track = match kind {
+        .Picture => r.tracks()[0],
+        .Sound { track } => {
+            if !p.sounds.any({ s => s.id == track && s.mime.len() > 0 }) { return .None }
+            track
+        },
+        .Aac { track } => {
+            if !p.sounds.any({ s => s.id == track && s.converts }) { return .None }
+            let media = remux.open()?
+            return .Some(match part {
+                .Header => aac_init(media, track)?,
+                .Segment { index } => aac_segment(media, track, p.zero, segments[index], index)?,
+            })
+        },
+    }
+    match part {
+        .Header => .Some(r.init_of([track])?),
+        // A sound can be shorter than the pictures. Then the part is empty.
+        .Segment { index } => try { .Some(r.segment_of(index, [track])?) } catch {
+            remux.Error.EmptyFragment => .Some([]),
+            e => fail e,
+        },
     }
 }
 
@@ -101,7 +182,7 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs } {
         provide { remux.file.OnDisk(path) } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
                 let at = plan_index(mut plans, path, stamp)?
-                stream_info(plans[at].remuxer)
+                stream_info(plans[at]) catch { e => fail bad(e) }
             })
         }
     }
@@ -120,6 +201,19 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs } {
                 let at = plan_index(mut plans, path, stamp)?
                 try { .Some(plans[at].remuxer.segment(index)?) } catch {
                     remux.Error.NoSuchSegment { .. } => .None,
+                    e => fail bad(e),
+                }
+            })
+        }
+    }
+
+    fn stream_part(path: str, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+        let stamp = file_stamp(path)?
+        provide { remux.file.OnDisk(path) } {
+            std.sync.Shared.with_mutex(shared, { mut plans =>
+                let at = plan_index(mut plans, path, stamp)?
+                try { make_part(plans[at], kind, part)? } catch {
+                    BadMedia { reason } => fail BadMedia { reason: reason.clone() },
                     e => fail bad(e),
                 }
             })

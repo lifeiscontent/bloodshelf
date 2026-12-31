@@ -1,6 +1,41 @@
 Lock {
   deps: [
     LockedDep {
+      name: "aacenc"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:21216ce5f889cc8b7af2393367d24309310e440542f1b6266a8bda5366b0e341"
+      path: "aacenc"
+      deps: ["aacfilter", "aacvlc", "mp4read"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "aacfilter"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:72084259bc26e7125939ee06fd82ef1faed604bafc860a3cd2f747bc0b4c302c"
+      path: "aacfilter"
+    }
+    LockedDep {
+      name: "aacvlc"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:cf5e697d34cc1d6b726442cda8db47e93357ece740052cde9698c18785b8af4a"
+      path: "aacvlc"
+    }
+    LockedDep {
+      name: "ac3"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:4e604a2b6256f32e50d467120710e2cb66a00faae07db641ffdc1e1f30821513"
+      path: "ac3"
+      deps: ["aacfilter"]
+    }
+    LockedDep {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -27,6 +62,14 @@ Lock {
       path: "pkg/http"
       deps: ["html", "schedule", "tls", "tls.io"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "mp4read"
+      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      hash: "blake3:a46d24b1d5cc09c1be14f32c0dccfba0a035213db7c4f9a543f584c31ef63be2"
+      path: "mp4read"
     }
     LockedDep {
       name: "remux"

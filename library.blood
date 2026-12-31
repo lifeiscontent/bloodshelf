@@ -211,7 +211,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
 pub fn list_items() -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
         SELECT id, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, position_ms, position_ms AS resume_ms,
-        (path LIKE '%.mkv' OR path LIKE '%.webm') AS segmented, 0 AS finished, watched_at
+        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, watched_at
         FROM items WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, season, episode
         """.query_as<Item>()?
     for i in 0..items.len() {

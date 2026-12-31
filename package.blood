@@ -13,8 +13,13 @@ Package {
         // Pre-alpha and without a release, thus the commit is pinned.
         Dep { name: "remux", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "remux" }, caps: [] }
         Dep { name: "remux.file", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "file" }, caps: [.Fs] }
+        // The sound codecs of bmpeg.
+        Dep { name: "ac3", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "ac3" }, caps: [] }
+        Dep { name: "aacenc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "aacenc" }, caps: [.Fs] }
     ]
     grants: [
+        // The AAC encoder uses only its types, but the package can also read files.
+        Grant { via: ["aacenc", "mp4read"], source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", path: "mp4read" }, caps: [.Fs] }
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }

@@ -35,6 +35,7 @@ making_card=$!
 wait "$making_card"
 # This film starts at 10 s in the file, and its sound starts 23 ms before its picture.
 cp late.mkv "$work/videos/Zulu.mkv"
+cp tongues.mkv "$work/videos/Tongues.mkv"
 printf '1\n00:00:01,000 --> 00:00:02,500\n<i>Look</i>, a zebra.\n' >"${card%.mp4}.fr.srt"
 "$bmpeg" -v error -f lavfi -i testsrc=s=320x480:r=1:d=1 -frames:v 1 "${card%.mp4}-poster.png"
 printf '<movie><plot>Bars &amp; tones.</plot></movie>' >"${card%.mp4}.nfo"
@@ -80,6 +81,23 @@ zulu=$(id_of Zulu)
 [ "$(get "/media/$id/subtitles/f0")" = "$(vtt 000 500 '<i>Look</i>')" ]
 get "/api/items/$id/subtitles" | grep -q '"language":"fr"'
 echo "ok: the subtitles of a track and of a file are correct"
+
+# This film has AC-3 sound in English and AAC sound in French. The server must convert the AC-3
+# sound, and the joined parts must have the length of the film: 12 s at 48000 Hz.
+tongues=$(id_of Tongues)
+get "/api/items/$tongues/stream" >"$work/stream.json"
+grep -q '"language":"eng".*"converts":true.*"language":"fre\?[a-z]*"' "$work/stream.json"
+count=$(grep -o '"start"' "$work/stream.json" | wc -l | tr -d ' ')
+get "/media/$tongues/aac/1/init" >"$work/sound.mp4"
+n=0
+while [ "$n" -lt "$count" ]; do
+    get "/media/$tongues/aac/1/$n" >>"$work/sound.mp4"
+    n=$((n + 1))
+done
+"$bmpeg" -v error -i "$work/sound.mp4" -c:a pcm_s16le "$work/sound.wav"
+bytes=$(wc -c <"$work/sound.wav" | tr -d ' ')
+[ "$bytes" -gt 2300000 ] && [ "$bytes" -lt 2320000 ] || { echo "The converted sound has $bytes bytes." >&2; exit 1; }
+echo "ok: the server converts AC-3 sound"
 
 # The running server must find a new file and lose a removed file.
 wait_for() {
