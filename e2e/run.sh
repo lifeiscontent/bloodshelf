@@ -81,6 +81,24 @@ zulu=$(id_of Zulu)
 get "/api/items/$id/subtitles" | grep -q '"language":"fr"'
 echo "ok: the subtitles of a track and of a file are correct"
 
+# The running server must find a new file and lose a removed file.
+wait_for() {
+    n=0
+    until get /api/items | grep -q "$1"; do
+        n=$((n + 1)); [ "$n" -lt 45 ] || { echo "The library does not show $1." >&2; exit 1; }
+        sleep 1
+    done
+}
+cp late.mkv "$work/videos/Newcomer.mkv"
+wait_for '"title":"Newcomer"'
+rm "$work/videos/Newcomer.mkv"
+n=0
+while get /api/items | grep -q '"title":"Newcomer"'; do
+    n=$((n + 1)); [ "$n" -lt 45 ] || { echo "The library still shows a removed file." >&2; exit 1; }
+    sleep 1
+done
+echo "ok: the running server follows the changes in the directory"
+
 "$work/client" put "$url/api/items/$id/position" '{"position_ms":30000}'
 stop
 start

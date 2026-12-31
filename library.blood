@@ -55,7 +55,10 @@ pub struct Item {
 
 @derive(Eq, Show, Copy)
 pub struct ScanReport {
-    pub added: u64 = 0,
+    /// Videos that the library can play.
+    pub found: u64 = 0,
+    /// Videos that are new or different, or that are gone.
+    pub changed: u64 = 0,
     /// Files that the parser refused.
     pub damaged: u64 = 0,
     /// Video files with a container or a codec that the server cannot play yet.
@@ -68,6 +71,7 @@ pub fn open_library() needs { sql.Db } fails { sql.Error } {
     let versions: Vec<sql.Migration> = [
         sql.Migration { version: 1, name: "first_catalogue", up: SCHEMA.clone() },
         sql.Migration { version: 2, name: "watched_at", up: "ALTER TABLE items ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0" },
+        sql.Migration { version: 3, name: "file_stamp", up: "ALTER TABLE items ADD COLUMN stamp TEXT NOT NULL DEFAULT ''" },
     ]
     let _ = sql.migrate(versions)?
 }
@@ -98,32 +102,56 @@ priv fn probe_path(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadMedia
     probe_mp4(fd, stat.len)?
 }
 
-priv fn add_file(path: str, name: str, m: MediaInfo) needs { sql.Db } fails { sql.Error } {
+priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str) needs { sql.Db } fails { sql.Error } {
     let p = parse_name(stem(name))
     // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
     let _ = sql"""
-        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec)
-        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec})
+        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp)
+        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp)
         ON CONFLICT(path) DO UPDATE SET title = excluded.title, year = excluded.year, season = excluded.season,
         episode = excluded.episode, duration_ms = excluded.duration_ms, width = excluded.width, height = excluded.height,
-        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, missing = 0
+        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, missing = 0
         """.exec()?
 }
 
+/// Changes when the content of a file changes.
+pub fn file_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.stat(path)?
+    "${stat.len} ${stat.modified.ns}"
+}
+
+@derive(sql.Row)
+priv struct KnownFile { id: i64, path: str, stamp: str, missing: bool }
+
+/// Finds `path` in `known`, which has the order of the path.
+priv fn find_known(known: [KnownFile], path: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = known.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if known[mid].path < path { low = mid + 1 } else { high = mid }
+    }
+    if low < known.len() && known[low].path == path { .Some(low) } else { .None }
+}
+
 /// Scans `root` and its subdirectories. The scan ignores symbolic links and names that start
-/// with a dot. It marks files that are gone as missing, but it does not delete them: a drive
-/// that is not connected must not erase the watch history.
+/// with a dot. It reads only the files that are new or different. It marks files that are gone as
+/// missing, but it does not delete them: a drive that is not connected must not erase the watch
+/// history. Files in a directory that the server cannot read stay in the library.
 pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     let report = ScanReport {}
     // Read the root first. If this fails, the catalogue does not change.
     let _ = std.sys.Fs.list(root)?
-    let _ = sql"UPDATE items SET missing = 1".exec()?
+    let known = sql"SELECT id, path, stamp, missing FROM items ORDER BY path".query_as<KnownFile>()?
+    let present: Vec<bool> = Vec.filled(known.len(), false)
+    let closed: Vec<str> = []
     let dirs: Vec<str> = [root.clone()]
     while dirs.len() > 0 {
         let dir = dirs.pop() ?? ""
         let entries = std.sys.Fs.list(dir) catch {
             std.sys.IoError { .. } => {
                 report.unreadable += 1
+                closed.push("$dir/")
                 continue
             },
         }
@@ -141,6 +169,17 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
                 report.unsupported += 1
                 continue
             }
+            let at = find_known(known, path)
+            let stamp = file_stamp(path) ?? ""
+            if at is .Some(n) && stamp.len() > 0 && known[n].stamp == stamp {
+                present[n] = true
+                report.found += 1
+                if known[n].missing {
+                    let _ = sql"UPDATE items SET missing = 0 WHERE id = ${known[n].id}".exec()?
+                    report.changed += 1
+                }
+                continue
+            }
             let info = try { if class is .Segmented { probe_segmented(path)? } else { probe_path(path)? } } catch {
                 UnsupportedMedia { .. } => {
                     report.unsupported += 1
@@ -155,9 +194,16 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
                     continue
                 },
             }
-            add_file(path, e.name, info)?
-            report.added += 1
+            add_file(path, e.name, info, stamp)?
+            if at is .Some(n) { present[n] = true }
+            report.found += 1
+            report.changed += 1
         }
+    }
+    for n in 0..known.len() {
+        if present[n] || known[n].missing || closed.any({ d => known[n].path.starts_with(d) }) { continue }
+        let _ = sql"UPDATE items SET missing = 1 WHERE id = ${known[n].id}".exec()?
+        report.changed += 1
     }
     report
 }

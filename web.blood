@@ -129,7 +129,7 @@ function draw() {
   const shown = racks.filter(([, vials]) => vials.length);
   $("racks").replaceChildren(...shown.map(([title, vials]) => rackOf(title, vials)));
   $("note").hidden = shown.length > 0;
-  $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then start the server again.";
+  $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then wait half a minute.";
 }
 
 function showSeries(s) {
@@ -302,12 +302,18 @@ function save() {
   }).catch(() => {});
 }
 
+// The library can change while the page is open. A dialog or a search keeps its content.
+let shownHome = "";
+setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) load(); }, 20000);
 async function load() {
   try {
     const res = await fetch("/api/home");
     if (res.status === 401) return location.reload();
     if (!res.ok) throw new Error();
-    home = await res.json();
+    const text = await res.text();
+    if (text === shownHome) return;
+    shownHome = text;
+    home = JSON.parse(text);
     draw();
   } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
 }

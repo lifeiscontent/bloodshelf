@@ -1,5 +1,8 @@
 namespace blood_media
 
+/// The time between two looks at the video directory.
+priv const SCAN_PAUSE: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+
 /// Serves the videos in a directory.
 @derive(cli.Command)
 pub struct Args {
@@ -34,7 +37,7 @@ pub fn main() -> u8 {
             } {
                 open_library()?
                 let r = scan(args.directory)?
-                say("Found ${r.added} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
+                say("Found ${r.found} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
                 if password.len() == 0 {
                     provide { Login.Open } { run_server(args)? }
                 } else {
@@ -51,6 +54,19 @@ pub fn main() -> u8 {
     }
 }
 
+/// Finds new, different and removed files while the server runs. It looks at the directory again
+/// and again, because network drives do not report their changes.
+priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db } fails { sql.Error } {
+    let changed = true
+    loop {
+        if changed && token.len() > 0 { fill_from_tmdb(token)? }
+        std.tasks.sleep(SCAN_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        // The drive can be absent for a time. Then the library stays as it is.
+        let report: Option<ScanReport> = try scan(directory)
+        changed = (report ?? ScanReport {}).changed > 0
+    }
+}
+
 /// Serves the library until the user stops the program.
 priv fn run_server(args: Args) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Login } fails { std.sys.IoError, http.RouteConflict } {
     provide { SegmentsLive, MediaServer } {
@@ -62,8 +78,8 @@ priv fn run_server(args: Args) needs { std.sys.Host, std.tasks.Tasks, http.Clien
         if args.lan { say("On another device, use the address of this computer in place of localhost.") }
         let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
         scope {
-            let lookup = fork { if token.len() > 0 { fill_from_tmdb(token)? } }
-            defer std.tasks.Task.cancel(move lookup)
+            let keeper = fork { keep_library(args.directory, token)? }
+            defer std.tasks.Task.cancel(move keeper)
             http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }
     }

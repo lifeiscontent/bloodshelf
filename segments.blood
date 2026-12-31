@@ -20,7 +20,7 @@ pub struct StreamInfo {
     pub segments: Vec<SegmentTime>,
 }
 
-priv struct Plan { path: str, remuxer: remux.Remuxer }
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -59,12 +59,12 @@ pub fn probe_segmented(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadM
     }
 }
 
-priv fn make_plan(path: str) -> Plan needs { remux.Source } fails { BadMedia, UnsupportedMedia } {
+priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source } fails { BadMedia, UnsupportedMedia } {
     let media = remux.open() catch { e => fail bad(e) }
     let tracks = pick_tracks(media)?
     let options = remux.RemuxOptions { tracks, target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
-    Plan { path: path.clone(), remuxer }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer }
 }
 
 /// Makes the parts of a segmented video.
@@ -77,9 +77,9 @@ pub service Segments {
 
 /// Finds the plan of `path` in `plans`, or makes it. A plan is cheap to make again, thus a full
 /// list is cleared.
-priv fn plan_index(mut plans: Vec<Plan>, path: str) -> u64 needs { remux.Source } fails { BadMedia, UnsupportedMedia } {
-    if plans.find_index({ p => p.path == path }) is .Some(i) { return i }
-    let plan = make_plan(path)?
+priv fn plan_index(mut plans: Vec<Plan>, path: str, stamp: str) -> u64 needs { remux.Source } fails { BadMedia, UnsupportedMedia } {
+    if plans.find_index({ p => p.path == path && p.stamp == stamp }) is .Some(i) { return i }
+    let plan = make_plan(path, stamp)?
     if plans.len() >= MAX_PLANS { plans.clear() }
     plans.push(move plan)
     plans.len() - 1
@@ -97,24 +97,27 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs } {
     let shared: std.sync.Shared<std.sync.Mutex<Vec<Plan>>> = std.sync.Shared.new_mutex<Vec<Plan>>([])
 
     fn info(path: str) -> StreamInfo fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+        let stamp = file_stamp(path)?
         provide { remux.file.OnDisk(path) } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
-                let at = plan_index(mut plans, path)?
+                let at = plan_index(mut plans, path, stamp)?
                 stream_info(plans[at].remuxer)
             })
         }
     }
 
     fn init(path: str) -> Vec<u8> fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+        let stamp = file_stamp(path)?
         provide { remux.file.OnDisk(path) } {
-            std.sync.Shared.with_mutex(shared, { mut plans => plans[plan_index(mut plans, path)?].remuxer.init() })
+            std.sync.Shared.with_mutex(shared, { mut plans => plans[plan_index(mut plans, path, stamp)?].remuxer.init() })
         }
     }
 
     fn segment(path: str, index: u64) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+        let stamp = file_stamp(path)?
         provide { remux.file.OnDisk(path) } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
-                let at = plan_index(mut plans, path)?
+                let at = plan_index(mut plans, path, stamp)?
                 try { .Some(plans[at].remuxer.segment(index)?) } catch {
                     remux.Error.NoSuchSegment { .. } => .None,
                     e => fail bad(e),
