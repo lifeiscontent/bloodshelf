@@ -1,7 +1,8 @@
 /// Takes pictures of the pages for the tests. Usage: `shots ADDRESS DIRECTORY SHOW FILM`, with the ids
 /// of the first episode of a show and of a film. It makes no window, unless there is a fifth word. The
 /// variable `SHOTS_SETTINGS` is the file that keeps the settings. With the variable `SHOTS_PASSWORD`,
-/// the script only logs in: first with a wrong password, then with that one.
+/// the script only logs in: first with a wrong password, then with that one. With the variable
+/// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
 namespace media_mac.shots
 
 pub fn main() -> u8 {
@@ -21,6 +22,21 @@ pub fn main() -> u8 {
             script.push(media_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
             script.push(media_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
             script.push(media_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+        } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
+            // Goes down the first page, to a wall, to a film, to the wall of an actor, and back.
+            for step in [
+                media_mac.Step { seconds: 4.0, shot: "$dir/racks.png", wheel: 1300.0 },
+                media_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: media_mac.Wall { group: .Films } }) },
+                media_mac.Step { seconds: 3.0, shot: "$dir/wall.png", wheel: 4000.0 },
+                media_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
+                media_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
+                media_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
+                media_mac.Step { seconds: 2.0, shot: "$dir/more.png", msg: .Some(.OpenWall { wall: media_mac.Wall { group: .Actor { name: actor.clone() } } }) },
+                media_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
+                media_mac.Step { seconds: 0.1, msg: .Some(.Back) },
+                media_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
+                media_mac.Step { seconds: 1.5, shot: "$dir/home-again.png" },
+            ][0..] { script.push(step.clone()) }
         } else { for step in [
             media_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
             media_mac.Step { seconds: 1.5, shot: "$dir/show.png", msg: .Some(.Back) },

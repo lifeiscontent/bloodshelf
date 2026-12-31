@@ -1,0 +1,209 @@
+/// The library by genre, collection and actor. This file decides what each rack and each wall of
+/// posters shows. `app.blood` draws them.
+namespace media_mac
+
+/// The works that a wall starts with.
+@derive(Eq, Show)
+pub enum Group { All, Shows, Films, Collection { name: str }, Actor { name: str } }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Name, Added, Year, Rating }
+
+/// A page that shows many works.
+@derive(Eq, Show)
+pub struct Wall { pub group: Group, pub genre: str = "" }
+
+/// A film or a complete show.
+@derive(Eq, Show)
+pub struct Work {
+    /// The film, or the first episode of the show.
+    pub id: i64,
+    pub name: str,
+    pub show: bool,
+    pub ids: Vec<i64>,
+    /// The largest id, because the server gives a larger one to each new file.
+    pub added: i64,
+    pub genres: Vec<str>,
+    pub collection: str,
+    pub year: i64,
+    pub rating: f64,
+    /// How much of it the person watched, from 0 to 1.
+    pub level: f32,
+}
+
+/// The name of the genre, and its works.
+priv struct Shelf { genre: str, works: Vec<Work> }
+
+/// A small library is easy to see at once. These racks are for a larger one.
+priv const NEW_FROM: u64 = 12
+priv const GENRE_FROM: u64 = 6
+priv const GENRES: u64 = 6
+priv const RACK_MOST: u64 = 20
+
+pub fn works_of(h: Home) -> Vec<Work> {
+    let out: Vec<Work> = []
+    for i in h.films { out.push(work_from(i, i.title, false, [i.id], seen_of(i))) }
+    for s in h.shows {
+        let done: u64 = 0
+        for e in s.episodes { if e.finished { done += 1 } }
+        out.push(work_from(s.episodes[0], s.title, true, [e.id for e in s.episodes], done.to_f32() / s.episodes.len().to_f32()))
+    }
+    out
+}
+
+priv fn work_from(i: Item, name: str, show: bool, move ids: Vec<i64>, level: f32) -> Work {
+    let added: i64 = 0
+    for id in ids { added = std.num.max(added, id) }
+    Work { id: i.id, name: name.clone(), show, ids: move ids, added, genres: genres_of(i), collection: i.collection.clone(), year: i.year ?? 0, rating: i.rating, level }
+}
+
+pub fn genres_of(i: Item) -> Vec<str> { if i.genres.is_empty() { [] } else { [g.clone() for g in i.genres.split(", ")] } }
+
+pub fn sort_works(mut works: Vec<Work>, by: Sort) {
+    works.sort_by({ a, b => a.name.lower().cmp(b.name.lower()) })
+    // The sort keeps the order of equal works, thus they stay in the order of their names.
+    match by {
+        .Name => {},
+        .Added => works.sort_by({ a, b => b.added.cmp(a.added) }),
+        .Year => works.sort_by({ a, b => b.year.cmp(a.year) }),
+        .Rating => works.sort_by({ a, b => (b.rating * 1000.0).to_i64().cmp((a.rating * 1000.0).to_i64()) }),
+    }
+}
+
+priv fn has(names: Vec<str>, name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// The works of a wall before the choice of a genre. `cast` has the ids of the videos of the actor.
+pub fn group_of(h: Home, group: Group, cast: Vec<i64>) -> Vec<Work> {
+    let out: Vec<Work> = []
+    for w in move works_of(h) {
+        let fits = match group {
+            .All => true,
+            .Shows => w.show,
+            .Films => !w.show,
+            .Collection { name } => w.collection == name,
+            .Actor { .. } => {
+                let found = false
+                for a in cast { for b in w.ids { if a == b { found = true } } }
+                found
+            },
+        }
+        if fits { out.push(move w) }
+    }
+    out
+}
+
+pub fn genres_in(works: Vec<Work>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in works { for g in w.genres { if !has(out, g) { out.push(g.clone()) } } }
+    out.sort()
+    out
+}
+
+pub fn title_of_wall(w: Wall) -> str {
+    match w.group {
+        .All => "All videos",
+        .Shows => "Shows",
+        .Films => "Films",
+        .Collection { name } | .Actor { name } => name.clone(),
+    }
+}
+
+/// The genres that have a rack on the first page, the largest ones first.
+priv fn shelves_of(works: Vec<Work>) -> Vec<Shelf> {
+    let all: Vec<Shelf> = []
+    for genre in genres_in(works) {
+        let found: Vec<Work> = [w.clone() for w in works if has(w.genres, genre)]
+        if found.len() >= GENRE_FROM { all.push(Shelf { genre: genre.clone(), works: move found }) }
+    }
+    all.sort_by({ a, b => b.works.len().cmp(a.works.len()) })
+    let out: Vec<Shelf> = []
+    for s in move all {
+        if out.len() == GENRES { break }
+        sort_works(mut s.works, .Rating)
+        out.push(move s)
+    }
+    out
+}
+
+/// A row of cards on the first page.
+pub struct Rack { pub title: str, pub cards: Vec<Card>, pub wide: bool = false, pub all: Option<Wall> = .None }
+
+priv fn card_of(w: Work) -> Card {
+    Card { key: poster_key(w.id), name: w.name.clone(), under: "", level: w.level, msg: if w.show { .OpenShow { id: w.id } } else { .Open { id: w.id } } }
+}
+
+/// The first cards of `works`. The page of the genre shows all of them.
+priv fn some_cards(works: Vec<Work>) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for w in works { if out.len() < RACK_MOST { out.push(card_of(w)) } }
+    out
+}
+
+pub fn racks_of(h: Home) -> Vec<Rack> {
+    let out: Vec<Rack> = []
+    let next: Vec<Card> = [Card {
+        key: wide_key(i.id), name: name_of(i), under: if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { facts_of(i) }, level: seen_of(i), msg: .Open { id: i.id },
+    } for i in h.up_next]
+    if next.len() > 0 { out.push(Rack { title: "Keep watching", cards: move next, wide: true }) }
+    let works = works_of(h)
+    if works.len() >= NEW_FROM {
+        let new = works.clone()
+        sort_works(mut new, .Added)
+        out.push(Rack { title: "Added last", cards: some_cards(new) })
+    }
+    let shows: Vec<Card> = [card_of(w) for w in works if w.show]
+    if shows.len() > 0 { out.push(Rack { title: "Shows", cards: move shows, all: .Some(Wall { group: .Shows }) }) }
+    let films: Vec<Card> = [card_of(w) for w in works if !w.show]
+    if films.len() > 0 { out.push(Rack { title: "Films", cards: move films, all: .Some(Wall { group: .Films }) }) }
+    for s in shelves_of(works) { out.push(Rack { title: s.genre.clone(), cards: some_cards(s.works), all: .Some(Wall { group: .All, genre: s.genre.clone() }) }) }
+    out
+}
+
+/// The part of a wall that is close to the screen, thus a large library does not make the app slow.
+@derive(Copy, Eq, Show)
+pub struct Grid { pub columns: u64, pub card: f32, pub rows: u64, pub first: u64, pub end: u64 }
+
+/// `at` is how far the page moved up. The rows start at about `HEAD` below the top of the page.
+pub fn grid_of(count: u64, wide: f32, high: f32, at: f32) -> Grid {
+    let room = std.f32.max(wide - SIDE * 2.0, POSTER)
+    let columns = std.num.max(((room + GAP) / (POSTER + GAP)).to_u64(), 1)
+    let card = (room - GAP * (columns - 1).to_f32()) / columns.to_f32()
+    let row = card * 1.5 + GAP
+    let rows = (count + columns - 1) / columns
+    let first = std.num.min((std.f32.max(at - HEAD - high, 0.0) / row).to_u64(), rows)
+    let end = std.num.min((std.f32.max(at + high * 2.0, 0.0) / row).to_u64() + 1, rows)
+    Grid { columns, card, rows, first, end }
+}
+
+test "a wall of posters shows only the rows close to the screen" {
+    let top = grid_of(2000, 1180.0, 760.0, 0.0)
+    assert top.columns == 6 && top.rows == 334 && top.first == 0 && top.end < 8
+    let far = grid_of(2000, 1180.0, 760.0, 40_000.0)
+    assert far.first > 100 && far.end - far.first < 12
+    assert grid_of(2000, 1180.0, 760.0, 999_999.0).end == 334
+    assert grid_of(0, 1180.0, 760.0, 0.0).rows == 0
+}
+
+priv fn film_for_test(id: i64, title: str, genres: str, year: i64) -> Item {
+    Item {
+        id, title: title.clone(), year: .Some(year), season: .None, episode: .None, duration_ms: 0, height: 0, position_ms: 0, resume_ms: 0, finished: false, episode_name: "", episode_plot: "",
+        genres: genres.clone(), collection: if id < 3 { "Alien Collection" } else { "" }, rating: 0.0,
+    }
+}
+
+priv fn sorted_names(move works: Vec<Work>, by: Sort) -> Vec<str> {
+    sort_works(mut works, by)
+    [w.name.clone() for w in works]
+}
+
+test "a wall has the works of its group, in the order that the person wants" {
+    let h = Home { films: [film_for_test(1, "Aliens", "Action, Horror", 1986), film_for_test(2, "alien", "Horror", 1979), film_for_test(3, "Heat", "Action", 1995)] }
+    assert sorted_names(group_of(h, .All, []), .Name) == ["alien", "Aliens", "Heat"]
+    assert sorted_names(group_of(h, .All, []), .Year) == ["Heat", "Aliens", "alien"]
+    assert sorted_names(group_of(h, .Collection { name: "Alien Collection" }, []), .Added) == ["alien", "Aliens"]
+    assert sorted_names(group_of(h, .Actor { name: "Al Pacino" }, [3]), .Name) == ["Heat"]
+    assert genres_in(works_of(h)) == ["Action", "Horror"]
+}

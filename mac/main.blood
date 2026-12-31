@@ -12,6 +12,8 @@ pub struct Step {
     pub text: str = "",
     /// Pushes the Return key.
     pub enter: bool = false,
+    /// Turns the wheel, in points.
+    pub wheel: f32 = 0.0,
 }
 
 /// How the app starts.
@@ -80,10 +82,11 @@ priv fn restart(mut s: State, mut sh: ui.Window, mut l: Line) needs { ui.WindowH
         if old is .Some(p) { sh.release_image(p.image) }
     }
     s.pictures = std.Map.new()
-    s.plots = std.Map.new()
-    s.home = Home {}
+    s.abouts = std.Map.new()
+    s.casts = std.Map.new()
+    take_home(mut s, Home {})
     s.loaded = false
-    s.starts = [0; 3]
+    s.starts.clear()
     l.asked = std.Set.new()
     l.to.turn += 1
     l.to.person = s.me
@@ -104,7 +107,7 @@ priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
 priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost } {
     match move a {
         .Home { home } => {
-            s.home = move home
+            take_home(mut s, move home)
             let new = !s.loaded
             s.loaded = true
             s.sign = Sign { address: l.to.address.clone() }
@@ -125,7 +128,11 @@ priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bo
             let image = if pixels.is_empty() { ui.ImageId.none() } else { sh.upload_image(pixels, width, height) }
             let _ = s.pictures.put(move key, Loaded { image })
         },
-        .Plot { id, text } => { let _ = s.plots.put(id, move text) },
+        .About { id, about } => { let _ = s.abouts.put(id, move about) },
+        .Cast { name, ids } => {
+            let _ = s.casts.put(move name, move ids)
+            fill_wall(mut s)
+        },
         .Tracks { id, sounds, subtitles, qualities } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
         .Cues { id, track, cues } => {
             if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
@@ -142,19 +149,53 @@ priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bo
     false
 }
 
+/// The app keeps about this number of pictures. A poster uses almost 1 MB.
+priv const MOST_PICTURES: u64 = 240
+
 /// Asks the server for what the pages need and do not have.
-priv fn ask_missing(s: State, mut l: Line) {
-    for w in wanted(s) {
+priv fn ask_missing(mut s: State, mut sh: ui.Window, mut l: Line) needs { ui.WindowHost } {
+    let now = wanted(s)
+    for w in now {
         if l.asked.contains(w.0) { continue }
         let _ = l.asked.insert(w.0.clone())
         l.ask(.Picture { key: w.0.clone(), shape: w.1 })
     }
-    for id in wanted_plots(s) {
-        let name = "plot $id"
+    if s.pictures.len() > MOST_PICTURES {
+        let needed: std.Set<str> = std.Set.new()
+        for w in now { let _ = needed.insert(w.0.clone()) }
+        for key in s.pictures.keys() {
+            if needed.contains(key) { continue }
+            let old: Option<Loaded> = s.pictures.remove(key)
+            if old is .Some(p) { if !p.image.is_none() { sh.release_image(p.image) } }
+            let _ = l.asked.remove(key)
+        }
+    }
+    for id in wanted_abouts(s) {
+        let name = "about $id"
         if l.asked.contains(name) { continue }
         let _ = l.asked.insert(name)
-        l.ask(.Plot { id })
+        l.ask(.About { id })
     }
+    for actor in wanted_casts(s) {
+        let name = "cast $actor"
+        if l.asked.contains(name) { continue }
+        let _ = l.asked.insert(name)
+        l.ask(.Cast { name: actor.clone() })
+    }
+}
+
+/// Tells the pages how large the window is, and how far they moved. The pages draw again only after a
+/// long movement, because they also have the rows close to the screen.
+priv fn look(mut s: State, mut w: ui.Scene<Msg>) {
+    let size = w.vp()
+    let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
+    let home_at = if top is .None { w.scroll_of(home_place()) } else { s.home_at }
+    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else { s.wall_at }
+    if size == s.size && std.f32.abs(home_at - s.home_at) < 160.0 && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
+    s.size = size
+    s.home_at = home_at
+    s.wall_at = wall_at
+    w.invalidate()
 }
 
 priv fn save(s: State, mut l: Line) {
@@ -209,7 +250,8 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
             if s.sign.closed && !was_closed { to_password = true }
             w.invalidate()
         }
-        ask_missing(s, mut l)
+        look(mut s, mut w)
+        ask_missing(mut s, mut sh, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
@@ -261,6 +303,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                     l.to.cookie = ""
                     s.people.clear()
                     s.pages.clear()
+                    s.walls.clear()
                     s.sign = Sign { open: true, address: l.to.address.clone() }
                     write_settings(start.settings, Settings { address: l.to.address.clone() })
                 },
@@ -318,6 +361,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
             if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, draw, on) }
             if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, draw, on) }
+            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, draw, on) }
             if script[step].msg is .Some(m) {
                 let _ = on(mut s, m.clone(), ui.Cmds.new<Msg>())
                 w.invalidate()

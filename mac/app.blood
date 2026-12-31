@@ -3,7 +3,7 @@
 namespace media_mac
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 } }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -35,6 +35,10 @@ pub enum Msg {
     Change
     People
     Person { id: i64 }
+    OpenWall { wall: Wall }
+    /// Shows only one genre on the wall. An empty name is all genres.
+    Genre { name: str }
+    Arrange { by: Sort }
 }
 
 /// What the player must do.
@@ -88,10 +92,26 @@ pub struct State {
     pub home: Home = Home {},
     pub loaded: bool = false,
     pub pictures: std.Map<str, Loaded> = std.Map.new(),
-    pub plots: std.Map<i64, str> = std.Map.new(),
+    pub abouts: std.Map<i64, About> = std.Map.new(),
+    /// The ids of the videos of each actor that the person chose.
+    pub casts: std.Map<str, Vec<i64>> = std.Map.new(),
     pub pages: Vec<Page> = [],
+    /// The rows of the first page.
+    pub racks: Vec<Rack> = [],
     /// The first card that each rack shows.
-    pub starts: [u64; 3] = [0; 3],
+    pub starts: Vec<u64> = [],
+    /// The open walls, the top one last.
+    pub walls: Vec<Wall> = [],
+    /// The number of walls that the person opened. Each wall gets a different key.
+    pub opened: u64 = 0,
+    /// What the top wall shows, and the genres that it can show.
+    pub works: Vec<Work> = [],
+    pub genres: Vec<str> = [],
+    pub sort: Sort = .Name,
+    /// How far the first page and the top wall moved up.
+    pub home_at: f32 = 0.0,
+    pub wall_at: f32 = 0.0,
+    pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
     /// The open film, or nothing.
     pub film: Vec<Playing> = [],
     /// The languages that the person chose. The next film starts with them.
@@ -109,6 +129,8 @@ priv const SHELF: ui.Color = ui.Color.from_rgb(0x2A4C53, 1.0)
 priv const GLASS: ui.Color = ui.Color.from_rgb(0xD5E4E4, 1.0)
 priv const LABEL: ui.Color = ui.Color.from_rgb(0xFFFDF5, 1.0)
 priv const SOFT: ui.Color = ui.Color.from_rgb(0xB4C8CA, 1.0)
+/// Buttons above a picture. They must also be clear next to the picture.
+priv const OVER: ui.Color = ui.Color.srgb(42, 76, 83, 0.94)
 priv const BLOOD: ui.Color = ui.Color.from_rgb(0xC8102E, 1.0)
 /// The faces that `main.blood` loads.
 pub const HEAVY: u8 = 16
@@ -116,6 +138,10 @@ pub const BOLD: u8 = 17
 pub const MEDIUM: u8 = 18
 priv const SIDE: f32 = 44.0
 priv const GAP: f32 = 14.0
+/// The smallest width of a poster.
+priv const POSTER: f32 = 168.0
+/// About the height of what is above the posters of a wall.
+priv const HEAD: f32 = 200.0
 /// The seconds before the controls go away.
 pub const QUIET_AFTER: f64 = 2.8
 
@@ -148,10 +174,11 @@ priv fn picture_of(s: State, key: str) -> ui.ImageId {
     if found is .Some(p) { p.image } else { ui.ImageId.none() }
 }
 
-priv fn plot_of(s: State, id: i64) -> str {
-    let found: Option<str> = try s.plots.get(id)
-    found ?? ""
+priv fn about_of(s: State, id: i64) -> About {
+    let found: Option<About> = try s.abouts.get(id)
+    if found is .Some(a) { a.clone() } else { About {} }
 }
+priv fn plot_of(s: State, id: i64) -> str { about_of(s, id).plot }
 
 /// The description of an episode comes before the description of its show.
 priv fn story_of(s: State, i: Item) -> str { if i.episode_plot.len() > 0 { i.episode_plot.clone() } else { plot_of(s, i.id) } }
@@ -197,7 +224,8 @@ pub fn hero_of(h: Home) -> Option<Item> {
     if h.shows.len() > 0 { .Some(h.shows[0].episodes[0].clone()) } else { .None }
 }
 
-/// The pictures that the pages need now, the most important ones first.
+/// The pictures that the pages need now, the most important ones first. Pictures that are far from the
+/// screen are not in the list.
 pub fn wanted(s: State) -> Vec<(str, Shape)> {
     let out: Vec<(str, Shape)> = []
     for p in s.pages {
@@ -207,22 +235,89 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                 out.push((scene_key(id), .Scene))
                 if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } }
             },
+            .Wall { n } => {
+                if top_wall(s) == .Some(n) {
+                    let g = grid_of(s.works.len(), s.size.w, s.size.h, s.wall_at)
+                    for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
+                }
+            },
             .Player | .People => {},
         }
     }
     if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
-    for i in s.home.up_next { out.push((wide_key(i.id), .Wide)) }
-    for show in s.home.shows { out.push((poster_key(show.episodes[0].id), .Poster)) }
-    for i in s.home.films { out.push((poster_key(i.id), .Poster)) }
+    let top = hero_height(s.size)
+    for n in 0..s.racks.len() {
+        if top < s.home_at + s.size.h * 2.0 && top + s.size.h * 2.0 > s.home_at {
+            let r = s.racks[n]
+            let first = start_of(s, n, s.size.w)
+            for i in first..std.num.min(first + fits_in(r, s.size.w) + 3, r.cards.len()) { out.push((r.cards[i].key.clone(), if r.wide { .Wide } else { .Poster })) }
+        }
+        top += if s.racks[n].wide { 280.0 } else { 325.0 }
+    }
     out
 }
 
-/// The items whose description the pages need now.
-pub fn wanted_plots(s: State) -> Vec<i64> {
+/// The number of the wall that is above the other walls.
+priv fn top_wall(s: State) -> Option<u64> {
+    let top: Option<u64> = .None
+    for p in s.pages { if p is .Wall { n } { top = .Some(n) } }
+    top
+}
+
+/// Shows the top wall from its start, because its works are different now.
+priv fn renew_wall(mut s: State) {
+    if s.pages.is_empty() || !(s.pages[s.pages.len() - 1] is .Wall { .. }) { return }
+    s.opened += 1
+    s.wall_at = 0.0
+    let last = s.pages.len() - 1
+    s.pages[last] = .Wall { n: s.opened }
+    fill_wall(mut s)
+}
+
+priv fn hero_height(size: ui.Size) -> f32 { std.f32.max(size.h * 0.68, 380.0) }
+priv fn fits_in(r: Rack, full: f32) -> u64 { std.num.max(((full - SIDE * 2.0 + GAP) / ((if r.wide { 288.0 } else { POSTER }) + GAP)).to_u64(), 1) }
+priv fn start_of(s: State, n: u64, full: f32) -> u64 {
+    if n >= s.starts.len() { return 0 }
+    std.num.min(s.starts[n], s.racks[n].cards.len().saturating_sub(fits_in(s.racks[n], full)))
+}
+
+/// Puts a new library on the pages.
+pub fn take_home(mut s: State, move home: Home) {
+    s.home = move home
+    s.racks = racks_of(s.home)
+    while s.starts.len() < s.racks.len() { s.starts.push(0) }
+    fill_wall(mut s)
+}
+
+/// Finds the works of the top wall again.
+pub fn fill_wall(mut s: State) {
+    if s.walls.is_empty() { return }
+    let wall = s.walls[s.walls.len() - 1].clone()
+    let cast: Vec<i64> = []
+    if wall.group is .Actor { name } {
+        let found: Option<Vec<i64>> = try s.casts.get(name)
+        if found is .Some(ids) { cast = ids.clone() }
+    }
+    let works = group_of(s.home, wall.group, cast)
+    s.genres = genres_in(works)
+    if has(s.genres, wall.genre) { works = [w.clone() for w in works if has(w.genres, wall.genre)] }
+    sort_works(mut works, s.sort)
+    s.works = move works
+}
+
+/// The actors whose videos the app must know.
+pub fn wanted_casts(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in s.walls { if w.group is .Actor { name } { out.push(name.clone()) } }
+    out
+}
+
+/// The items whose details the pages need now.
+pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if hero_of(s.home) is .Some(i) { out.push(i.id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Wall { .. } => {} }
     }
     out
 }
@@ -235,6 +330,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Back => {
             let last: Option<Page> = try s.pages.pop()
             if last is .Some(.Player) { s.orders.push(.Close) }
+            if last is .Some(.Wall { .. }) {
+                let _: Option<Wall> = try s.walls.pop()
+                s.wall_at = 0.0
+                fill_wall(mut s)
+            }
         },
         .Slide { rack, right } => {
             if right { s.starts[rack] += 3 } else { s.starts[rack] = s.starts[rack].saturating_sub(3) }
@@ -306,7 +406,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .People => s.pages.push(.People),
         .Person { id } => {
             s.pages.clear()
+            s.walls.clear()
             if id != s.me { s.orders.push(.Person { id }) }
+        },
+        .OpenWall { wall } => {
+            s.opened += 1
+            s.wall_at = 0.0
+            s.pages.push(.Wall { n: s.opened })
+            s.walls.push(wall.clone())
+            fill_wall(mut s)
+        },
+        .Genre { name } => {
+            if s.walls.len() > 0 { s.walls[s.walls.len() - 1].genre = name.clone() }
+            renew_wall(mut s)
+        },
+        .Arrange { by } => {
+            s.sort = by
+            renew_wall(mut s)
         },
     }
     cmds
@@ -426,24 +542,28 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, key: str, name: str, level: 
     }
 }
 
-struct Card { key: str, name: str, under: str, level: f32, msg: Msg }
+pub struct Card { key: str, name: str, under: str, level: f32, msg: Msg }
 
-priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, title: str, cards: [Card], w: f32, h: f32, full: f32) {
-    if cards.is_empty() { return }
-    let fits = std.num.max(((full - SIDE * 2.0 + GAP) / (w + GAP)).to_u64(), 1)
-    let first = std.num.min(s.starts[n], cards.len().saturating_sub(fits))
+priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, full: f32) {
+    let r = s.racks[n]
+    let fits = fits_in(r, full)
+    // The cards use the full width.
+    let w = (full - SIDE * 2.0 + GAP) / fits.to_f32() - GAP
+    let h = if r.wide { w * 9.0 / 16.0 } else { w * 1.5 }
+    let first = start_of(s, n, full)
     v.col_at("rack", n, ui.Box { gap: 12.0, pad: ui.Insets { left: SIDE, top: 14.0, right: SIDE, bottom: 14.0, specified: true } }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            write(mut v, "title", title, face(BOLD, 19.0), LABEL)
-            if cards.len() > fits {
-                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            write(mut v, "title", r.title, face(BOLD, 19.0), LABEL)
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            if r.all is .Some(wall) { chip(mut v, "all", "See all", false, .OpenWall { wall: wall.clone() }) }
+            if r.cards.len() > fits {
                 arrow(mut v, "back", "chevron.left", first > 0, .Slide { rack: n, right: false })
-                arrow(mut v, "more", "chevron.right", first + fits < cards.len(), .Slide { rack: n, right: true })
+                arrow(mut v, "more", "chevron.right", first + fits < r.cards.len(), .Slide { rack: n, right: true })
             }
         }
         v.row("cards", ui.Box { gap: GAP }) { mut v =>
-            for i in first..std.num.min(first + fits, cards.len()) {
-                let c = cards[i]
+            for i in first..std.num.min(first + fits, r.cards.len()) {
+                let c = r.cards[i]
                 v.col_ix(i, ui.Box { w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
                     card(mut v, s, 0, c.key, c.name, c.level, w, h, c.msg.clone())
                     if c.under.len() > 0 {
@@ -454,6 +574,36 @@ priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, title: str, cards: [Card], w
                     }
                 }
             }
+        }
+    }
+}
+
+/// A small button for one of many choices.
+priv fn chip(mut v: ui.View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
+    let fill = if on { LABEL } else { BENCH }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(13.0, 6.0), corners: .Capsule, bg: .Some(fill), hover_bg: .Some(if on { LABEL } else { SHELF }), pressed_bg: .Some(if on { GLASS } else { NIGHT_C }),
+        color: .Some(if on { NIGHT_C } else { LABEL }), font: face(BOLD, 13.0), overlay: false,
+    })
+    v.button_box(key, text, .Hug, .Hug, st, move msg)
+}
+
+/// About the width of a chip, to know how many of them fit in a line.
+priv fn chip_width(text: str) -> f32 { text.len().to_f32() * 7.6 + 34.0 }
+
+/// Puts chips in as many lines as they need. The first one is on when `on` is empty.
+priv fn chips(mut v: ui.View<Msg>, key: str, names: Vec<str>, wide: f32, on: str, msg_of: |str| -> Msg) {
+    v.col(key, ui.Box { w: .Fixed { pt: wide }, gap: 8.0 }) { mut v =>
+        let n: u64 = 0
+        while n < names.len() {
+            let end = n
+            let used: f32 = 0.0
+            while end < names.len() && (end == n || used + chip_width(names[end]) <= wide) {
+                used += chip_width(names[end])
+                end += 1
+            }
+            v.row_ix(n, ui.Box { gap: 8.0 }) { mut v => for i in n..end { chip(mut v, "chip-$i", names[i], names[i] == on, msg_of(names[i])) } }
+            n = end
         }
     }
 }
@@ -511,32 +661,106 @@ priv fn play_buttons(mut v: ui.View<Msg>, i: Item, more: bool) {
 priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.scroll("home", ui.Box.fill()) { mut v =>
         if hero_of(s.home) is .Some(i) {
-            scene(mut v, s, i.id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.68, 380.0) }) { mut v =>
+            scene(mut v, s, i.id, ui.Size { w: size.w, h: hero_height(size) }) { mut v =>
                 words(mut v, name_of(i), facts_of(i), story_of(s, i), 54.0)
                 play_buttons(mut v, i, true)
             }
         }
-        let next: Vec<Card> = [Card {
-            key: wide_key(i.id), name: name_of(i), under: if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { facts_of(i) }, level: seen_of(i), msg: .Open { id: i.id },
-        } for i in s.home.up_next]
-        rack(mut v, s, 0, "Keep watching", next, 288.0, 162.0, size.w)
-        let shows: Vec<Card> = []
-        for show in s.home.shows {
-            let done: u64 = 0
-            for e in show.episodes { if e.finished { done += 1 } }
-            shows.push(Card { key: poster_key(show.episodes[0].id), name: show.title.clone(), under: "", level: done.to_f32() / show.episodes.len().to_f32(), msg: .OpenShow { id: show.episodes[0].id } })
-        }
-        rack(mut v, s, 1, "Shows", shows, 168.0, 252.0, size.w)
-        let films: Vec<Card> = [Card { key: poster_key(i.id), name: i.title.clone(), under: "", level: seen_of(i), msg: .Open { id: i.id } } for i in s.home.films]
-        rack(mut v, s, 2, "Films", films, 168.0, 252.0, size.w)
+        for n in 0..s.racks.len() { rack(mut v, s, n, size.w) }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
     }
     if find_me(s) is .Some(me) {
         v.row("corner", ui.Box { w: .Fill, justify: .End, pad: ui.Insets { left: SIDE, top: 22.0, right: SIDE, bottom: 0.0, specified: true } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, corners: .Capsule, bg: .Some(ui.Color.srgb(15, 36, 41, 0.8)), hover_bg: .Some(SHELF), pad: ui.Insets.xy(18.0, 9.0), color: .Some(LABEL), font: face(BOLD, 14.0) })
+            let st = v.style(ui.Style { overlay: true, corners: .Capsule, bg: .Some(OVER), hover_bg: .Some(SHELF), pad: ui.Insets.xy(18.0, 9.0), color: .Some(LABEL), font: face(BOLD, 14.0) })
             v.button_box("who", me.name, .Hug, .Hug, st, .People)
         }
     }
+}
+
+priv const ALL_GENRES: str = "All genres"
+
+/// The place of the page that moves up and down, for `main.blood`.
+pub fn home_place() -> ui.Id { ui.key("root").child("home") }
+pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }
+
+/// A page with the posters of many works.
+priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
+    if s.walls.is_empty() { return }
+    let wall = s.walls[s.walls.len() - 1]
+    let g = grid_of(s.works.len(), size.w, size.h, s.wall_at)
+    v.scroll("wall-$n", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 16.0, pad: ui.Insets { left: SIDE, top: 74.0, right: SIDE, bottom: 22.0, specified: true } }) { mut v =>
+            v.row("head", ui.Box { align: .End, gap: 8.0 }) { mut v =>
+                write(mut v, "title", title_of_wall(wall), face(HEAVY, 44.0), LABEL)
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                if s.works.len() > 1 { for o in [(Sort.Name, "Name"), (Sort.Added, "Added last"), (Sort.Year, "Year"), (Sort.Rating, "Rating")] { chip(mut v, o.1, o.1, s.sort == o.0, .Arrange { by: o.0 }) } }
+            }
+            if s.genres.len() > 1 {
+                let names: Vec<str> = [ALL_GENRES]
+                for name in s.genres { names.push(name.clone()) }
+                chips(mut v, "genres", names, size.w - SIDE * 2.0, if wall.genre.is_empty() { ALL_GENRES } else { wall.genre }, { name => .Genre { name: if name == ALL_GENRES { "" } else { name.clone() } } })
+            }
+        }
+        // Empty space has the place of the rows that are far from the screen.
+        let row = g.card * 1.5 + GAP
+        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
+        for y in g.first..g.end {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap: GAP, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: GAP, specified: true } }) { mut v =>
+                for x in 0..g.columns {
+                    let at = y * g.columns + x
+                    if at < s.works.len() {
+                        let c = card_of(s.works[at])
+                        card(mut v, s, x, c.key, c.name, c.level, g.card, g.card * 1.5, c.msg.clone())
+                    }
+                }
+            }
+        }
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 })
+    }
+}
+
+/// The genres, the collection and the actors. Each one leads to the works that share it.
+priv fn draw_more(mut v: ui.View<Msg>, s: State, i: Item) {
+    let about = about_of(s, i.id)
+    v.col("more", ui.Box { w: .Fixed { pt: 640.0 }, gap: 8.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        if i.genres.len() > 0 { more_line(mut v, "Genre", genres_of(i), { name => .OpenWall { wall: Wall { group: .All, genre: name.clone() } } }) }
+        if i.collection.len() > 0 && group_of(s.home, .Collection { name: i.collection.clone() }, []).len() > 1 {
+            more_line(mut v, "Part of", [i.collection.clone()], { name => .OpenWall { wall: Wall { group: .Collection { name: name.clone() } } } })
+        }
+        if about.makers.len() > 0 {
+            v.row("makers", ui.Box { gap: 12.0 }) { mut v =>
+                more_label(mut v, if i.season.is_some() { "Made by" } else { "Director" })
+                write(mut v, "names", about.makers, face(BOLD, 13.0), LABEL)
+            }
+        }
+        if about.actors.len() > 0 {
+            // One line of names. The most important actors come first.
+            let some: Vec<str> = []
+            let used: f32 = 0.0
+            for a in about.actors {
+                used += chip_width(a)
+                if used > 540.0 { break }
+                some.push(a.clone())
+            }
+            more_line(mut v, "With", some, { name => .OpenWall { wall: Wall { group: .Actor { name: name.clone() } } } })
+        }
+    }
+}
+
+priv fn more_label(mut v: ui.View<Msg>, text: str) {
+    v.row("label-box", ui.Box { w: .Fixed { pt: 62.0 } }) { mut v => write(mut v, "label", text, face(MEDIUM, 13.0), SOFT) }
+}
+
+priv fn more_line(mut v: ui.View<Msg>, label: str, names: Vec<str>, msg_of: |str| -> Msg) {
+    v.row(label, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        more_label(mut v, label)
+        chips(mut v, "names", names, 560.0, "", msg_of)
+    }
+}
+
+/// TMDB asks for this sentence where its data is on the screen.
+priv fn draw_credit(mut v: ui.View<Msg>, s: State, id: i64) {
+    if about_of(s, id).from_tmdb { write(mut v, "credit", "This product uses the TMDB API but is not endorsed or certified by TMDB.", face(MEDIUM, 11.0), SOFT) }
 }
 
 /// The person who watches. The server also takes the first person when it does not know the choice.
@@ -646,7 +870,9 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             }
             v.col("side", ui.Box { gap: 6.0 }) { mut v =>
                 words(mut v, if i.episode_name.len() > 0 { i.episode_name.clone() } else { name_of(i) }, if i.episode_name.len() > 0 { "${name_of(i)}, ${facts_of(i)}" } else { facts_of(i) }, story_of(s, i), 50.0)
+                draw_more(mut v, s, i)
                 play_buttons(mut v, i, false)
+                draw_credit(mut v, s, id)
             }
         }
     }
@@ -661,6 +887,8 @@ priv fn draw_show(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 pill(mut v, "play", "${if next.resume_ms > 0 { "Resume" } else { "Play" }} season ${next.season ?? 1}, episode ${next.episode ?? 1}", true, .Play { id: next.id, fresh: false })
             }
+            draw_more(mut v, s, show.episodes[0])
+            draw_credit(mut v, s, id)
         }
         let season: i64 = -1
         for n in 0..show.episodes.len() {
@@ -860,10 +1088,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
                 .People => draw_people(mut v, s),
+                .Wall { n } => draw_wall(mut v, s, n, size),
                 .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size, s.lines) } },
             }
             if page != .Player {
-                let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(ui.Color.srgb(15, 36, 41, 0.8)), hover_bg: .Some(SHELF) })
+                let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(OVER), hover_bg: .Some(SHELF) })
                 v.row("back-place", ui.Box { pad: ui.Insets { left: SIDE - 6.0, top: 20.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                     v.row("back", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
                         v.on_click(.Back)
