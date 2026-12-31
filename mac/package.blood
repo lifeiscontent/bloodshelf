@@ -18,12 +18,12 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "NSString", "NSURL", "NSNumber", "NSDictionary", "AVPlayer", "AVPlayerItem", "AVPlayerItemVideoOutput",
+            "NSString", "NSURL", "NSNumber", "NSDictionary", "NSHTTPCookie", "AVURLAsset", "AVPlayer", "AVPlayerItem", "AVPlayerItemVideoOutput",
             "stringWithUTF8String:", "URLWithString:", "numberWithUnsignedInt:", "dictionaryWithObject:forKey:",
-            "alloc", "initWithPixelBufferAttributes:", "playerItemWithURL:", "addOutput:", "playerWithPlayerItem:",
+            "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "addOutput:", "playerWithPlayerItem:",
             "play", "pause", "rate", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
-            "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
+            "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
         ]
         macos: Link { frameworks: ["AVFoundation", "CoreMedia", "CoreVideo", "QuartzCore", "CoreFoundation"] }
     }

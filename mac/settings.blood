@@ -1,0 +1,28 @@
+/// Remembers the media server and the person between two starts of the app.
+namespace media_mac
+
+@derive(std.Json, Eq, Show)
+pub struct Settings { pub address: str = "", pub cookie: str = "", pub person: i64 = 0 }
+
+/// Reads the settings from `path`. They are empty when there is no such file.
+pub fn read_settings(path: str) -> Settings needs { std.sys.Fs } {
+    if path.is_empty() { return Settings {} }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let found: Option<Settings> = try std.json.decode<Settings>(text ?? "")
+    found ?? Settings {}
+}
+
+/// Writes the settings to `path`. No other person who uses this Mac can read the directory, because
+/// the cookie opens the server.
+pub fn write_settings(path: str, s: Settings) needs { std.sys.Fs, Av } {
+    if path.is_empty() { return }
+    // The app works without the file. It only asks for the password again.
+    let _: Option<()> = try write_private(path, std.json.encode(s))
+}
+
+priv fn write_private(path: str, text: str) needs { std.sys.Fs, Av } fails { std.sys.IoError, NotFound } {
+    let directory = std.path.parent(path)?
+    std.sys.Fs.make_dir_all(directory)?
+    if !close_directory(directory) { return }
+    std.sys.write_text(path, text)?
+}

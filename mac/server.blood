@@ -27,12 +27,32 @@ priv struct Details { plot: str }
 @derive(std.Json)
 priv struct Position { position_ms: i64 }
 
+@derive(std.Json, Eq, Show)
+pub struct Person { pub id: i64, pub name: str }
+
+/// The media server that the app uses, and what the app sends with each question.
+pub struct Server {
+    /// For example `http://localhost:8666`.
+    pub address: str = "",
+    /// The proof that this device knows the password. It is empty when the server has no password.
+    pub cookie: str = "",
+    pub person: i64 = 0,
+    /// The number of this choice. Answers for an earlier choice are too late.
+    pub turn: u64 = 0,
+}
+
+pub struct Asked { pub to: Server, pub ask: Ask }
+pub struct Answered { pub turn: u64, pub answer: Answer }
+
 /// The shape that a picture gets.
 @derive(Copy, Eq, Show)
 pub enum Shape { Poster, Wide, Scene }
 
 pub enum Ask {
     Home
+    People
+    /// Asks for the cookie of this device.
+    Enter { password: str }
     /// `key` is the address of the picture on the server.
     Picture { key: str, shape: Shape }
     Plot { id: i64 }
@@ -42,6 +62,10 @@ pub enum Ask {
 
 pub enum Answer {
     Home { home: Home }
+    People { people: Vec<Person> }
+    Welcome { cookie: str }
+    /// The server wants a password. `note` tells what was wrong with the last one.
+    Closed { note: str }
     /// The pixels are RGBA. There are none when the server has no such picture.
     Picture { key: str, width: u64, height: u64, pixels: Vec<u8> }
     Plot { id: i64, text: str }
@@ -53,8 +77,36 @@ priv const MAX_PIXELS: u64 = 40_000_000
 /// The colour of the page, into which the large picture fades.
 pub const NIGHT: u32 = 0x0F2429
 
-priv fn fetch(url: str) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
-    http.Client.execute(http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 20_000 }))?.filter_status_ok()?.body
+/// Makes a full address from what a person types.
+pub fn full_address(typed: str) -> str {
+    let clean = typed.trim()
+    while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    if clean.is_empty() { return "" }
+    let host = if clean.starts_with("http://") { clean[7..].clone() } else { clean }
+    if host.contains(":") { "http://$host" } else { "http://$host:8666" }
+}
+
+priv fn send(to: Server, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let cookies = "blood_media_person=${to.person}"
+    if to.cookie.len() > 0 { cookies = "${to.cookie}; $cookies" }
+    http.Client.execute(req.with_header("Cookie", cookies)?.with_timeout(http.ClientTimeout { total_ms: 20_000 }))?
+}
+
+priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()?
+}
+
+/// Sends the password, as the page of the server does.
+priv fn enter(to: Server, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let form = "password="
+    std.url.encode_component(mut form, password)
+    let req = http.ClientRequest.post("${to.address}/login").with_text_body(form).with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let res = send(to, move req)?
+    if res.status == 429 { return .Closed { note: "There were too many wrong passwords. Wait one minute, then try again." } }
+    let given = res.header("Set-Cookie") ?? ""
+    let end = given.find(";") ?? given.len()
+    if res.status != 303 || end == 0 { return .Closed { note: "That password is not correct." } }
+    .Welcome { cookie: given[0..end].clone() }
 }
 
 /// Decodes a JPEG or PNG picture to a width, a height and RGB samples.
@@ -109,41 +161,54 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-priv fn do_ask(server: str, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
+    if res.status == 401 { return .Closed { note: "" } }
+    .Home { home: res.filter_status_ok()?.json<Home>()? }
+}
+
+priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     match a {
-        .Home => .Some(.Home { home: http.Client.execute(http.ClientRequest.get("$server/api/home"))?.filter_status_ok()?.json<Home>()? }),
+        .Home => .Some(home(to)?),
+        .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()? }),
+        .Enter { password } => .Some(enter(to, password)?),
         .Picture { key, shape } => {
-            let data = fetch("$server$key")?
+            let data = get(to, key)?.body
             let .Some((w, h, rgb)) = decode_picture(data) else { return .Some(.Picture { key: key.clone(), width: 0, height: 0, pixels: [] }) }
             let (width, height, pixels) = make_pixels(rgb, w, h, shape)
             .Some(.Picture { key: key.clone(), width, height, pixels })
         },
-        .Plot { id } => .Some(.Plot { id, text: http.Client.execute(http.ClientRequest.get("$server/api/items/$id/details"))?.filter_status_ok()?.json<Details>()?.plot.clone() }),
+        .Plot { id } => .Some(.Plot { id, text: get(to, "/api/items/$id/details")?.json<Details>()?.plot.clone() }),
         .Next { id } => {
-            let res = http.Client.execute(http.ClientRequest.get("$server/api/items/$id/next"))?.filter_status_ok()?
+            let res = get(to, "/api/items/$id/next")?
             if res.body.is_empty() { return .None }
             .Some(.Next { item: res.json<Item>()? })
         },
         .Save { id, position_ms } => {
-            let _ = http.Client.execute(http.ClientRequest.put("$server/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
+            let _ = send(to, http.ClientRequest.put("${to.address}/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
             // The first page shows the new position.
-            .Some(.Home { home: http.Client.execute(http.ClientRequest.get("$server/api/home"))?.filter_status_ok()?.json<Home>()? })
+            .Some(home(to)?)
         },
     }
 }
 
 /// Answers the questions of the window until `asks` closes.
-pub fn work(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>) needs { http.Client } {
+pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client } {
     loop {
-        let next: Option<Ask> = try asks.recv()
+        let next: Option<Asked> = try asks.recv()
         let .Some(a) = move next else { return }
-        let about = if a is .Picture { key, .. } { key.clone() } else { "" }
-        let made: Option<Option<Answer>> = try do_ask(server, move a)
-        match move made {
-            .Some(.Some(answer)) => { let _ = answers.try_send(move answer) },
-            .Some(.None) => {},
+        let Asked { to, ask } = move a
+        let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
+        // The first page does not need a description, thus its absence is not a trouble.
+        let small = ask is .Plot { .. } || ask is .People
+        let made: Option<Option<Answer>> = try do_ask(to, move ask)
+        let answer: Option<Answer> = match move made {
+            .Some(got) => move got,
             // One picture that is absent is not a trouble.
-            .None => { let _ = answers.try_send(if about.len() > 0 { .Picture { key: about, width: 0, height: 0, pixels: [] } } else { .Trouble { text: "The app cannot reach the server at $server." } }) },
+            .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
+                else if small { .None }
+                else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
         }
+        if move answer is .Some(found) { let _ = answers.try_send(Answered { turn: to.turn, answer: move found }) }
     }
 }

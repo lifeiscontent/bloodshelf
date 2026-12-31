@@ -1,0 +1,55 @@
+/// Draws the icon of the app: a vial of blood. Usage: `icon FILE.png`.
+namespace media_mac.icon
+
+priv const SIZE: u64 = 1024
+/// The samples along each side of a pixel, for smooth edges.
+priv const FINE: u64 = 3
+
+/// The distance from a point to a box with round corners. It is negative inside the box.
+priv fn round_box(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
+    let dx = std.f32.abs(x) - half_w + r
+    let dy = std.f32.abs(y) - half_h + r
+    let ox = std.f32.max(dx, 0.0)
+    let oy = std.f32.max(dy, 0.0)
+    std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(dx, dy), 0.0) - r
+}
+
+/// The colour of a point, as red, green, blue and opacity.
+priv fn point(x: f32, y: f32) -> (u32, bool) {
+    if round_box(x - 512.0, y - 512.0, 412.0, 412.0, 186.0) > 0.0 { return (0, false) }
+    // The vial has a flat top and a round bottom.
+    let tube = if y < 230.0 { 1000.0f32 } else { round_box(x - 512.0, y - 420.0, 140.0, 390.0, 140.0) }
+    if tube > 0.0 { return (if x + y < 900.0 { 0x2A4C53u32 } else { 0x1A363Cu32 }, true) }
+    if tube > -30.0 { return (0xD5E4E4u32, true) }
+    if y > 470.0 { return (if x < 440.0 { 0xE0314Cu32 } else { 0xC8102Eu32 }, true) }
+    (0x0F2429u32, true)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let pixels: Vec<u8> = Vec.with_capacity(SIZE * SIZE * 4)
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let sum: [u64; 3] = [0; 3]
+                let seen: u64 = 0
+                for n in 0..FINE * FINE {
+                    let step = 1.0 / FINE.to_f32()
+                    let (colour, inside) = point(x.to_f32() + (n % FINE).to_f32() * step, y.to_f32() + (n / FINE).to_f32() * step)
+                    if !inside { continue }
+                    seen += 1
+                    sum[0] += ((colour >> 16) & 255).to_u64()
+                    sum[1] += ((colour >> 8) & 255).to_u64()
+                    sum[2] += (colour & 255).to_u64()
+                }
+                for c in 0..3u64 { pixels.push((sum[c] / std.num.max(seen, 1)).to_u8()) }
+                pixels.push((seen * 255 / (FINE * FINE)).to_u8())
+            }
+        }
+        let made: Option<Vec<u8>> = try png.encode_samples(SIZE, SIZE, 4, false, pixels, 6)
+        let .Some(file) = made else { return 1 }
+        let done: Option<()> = try std.sys.Fs.write(args[0], file)
+        if done.is_some() { 0 } else { 1 }
+    }
+}

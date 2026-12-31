@@ -143,11 +143,21 @@ while get /api/items | grep -q '"title":"Newcomer"'; do
 done
 echo "ok: the running server follows the changes in the directory"
 
-# The Mac app must show the film with its true colours, and must save the position on the server. The
-# script plays the film for some seconds, goes 30 s forward, and leaves the player.
+# The Mac app logs in to a server with a password. Then it starts again, and must not need the password
+# again. It plays the film for some seconds, goes 30 s forward, and leaves the player. The film must have
+# its true colours, and the server must know the position.
 if [ -n "$mac" ]; then
     wait "$mac"
-    "$work/mac" "$url" shots "$(id_of Fractal)" "$id"
+    fractal=$(id_of Fractal)
+    stop
+    BLOOD_MEDIA_PASSWORD=correct-horse "$server" --port 8667 --database "$work/library.db" "$work/videos" &
+    pid=$!
+    sleep 1
+    export SHOTS_SETTINGS="$work/kept/settings.json"
+    SHOTS_PASSWORD=correct-horse "$work/mac" localhost:8667 shots "$fractal" "$id"
+    [ "$(ls -ld "$work/kept" | cut -c 1-10)" = "drwx------" ]
+    rm -f shots/player.png
+    "$work/mac" "" shots "$fractal" "$id"
     "$bmpeg" -v error -i shots/player.png "$work/player.ppm"
     set -- $(sed -n 2p "$work/player.ppm" | tr -d '\000')
     head=$(head -n 3 "$work/player.ppm" | wc -c)
@@ -155,9 +165,11 @@ if [ -n "$mac" ]; then
     at=$((head + ($2 * 2 / 5 * $1 + $1 / 4) * 3 + 1))
     green=$(od -An -tu1 -j "$at" -N 1 "$work/player.ppm" | tr -d ' ')
     [ "$green" -gt 205 ] && [ "$green" -lt 230 ] || { echo "The green in the Mac app is $green." >&2; exit 1; }
-    saved=$(get /api/items | sed -E "s/.*\"id\":$id,[^}]*\"position_ms\":([0-9]+).*/\1/")
+    stop
+    start
+    saved=$(sed -E "s/.*\"id\":$id,[^}]*\"position_ms\":([0-9]+).*/\1/" "$work/items.json")
     [ "$saved" -gt 30000 ] && [ "$saved" -lt 40000 ] || { echo "The Mac app saved the position $saved." >&2; exit 1; }
-    echo "ok: the Mac app plays a film and saves its position"
+    echo "ok: the Mac app logs in, plays a film and saves its position"
 fi
 
 "$work/client" put "$url/api/items/$id/position" '{"position_ms":30000}'

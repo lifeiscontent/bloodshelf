@@ -11,3 +11,4 @@
 /*.db-*
 /e2e/shots/
 .env
+/mac/*.app/

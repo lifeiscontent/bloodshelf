@@ -3,9 +3,9 @@
 namespace media_mac
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Msg {
     Open { id: i64 }
     /// `id` is the first episode of the show.
@@ -19,11 +19,18 @@ pub enum Msg {
     Mute
     Full
     Wake
+    Address { text: str }
+    Password { text: str }
+    Connect
+    /// Goes to the page that asks for a server.
+    Change
+    People
+    Person { id: i64 }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -44,10 +51,25 @@ pub struct Playing {
     pub height: u64 = 9,
 }
 
+/// The page that asks for the server and its password.
+pub struct Sign {
+    pub open: bool = false,
+    pub address: str = "",
+    pub password: str = "",
+    /// The app waits for the server.
+    pub busy: bool = false,
+    /// The server wants a password.
+    pub closed: bool = false,
+    pub note: str = "",
+}
+
 pub struct State {
+    pub sign: Sign = Sign {},
+    pub people: Vec<Person> = [],
+    /// The person who watches.
+    pub me: i64 = 0,
     pub home: Home = Home {},
     pub loaded: bool = false,
-    pub trouble: str = "",
     pub pictures: std.Map<str, Loaded> = std.Map.new(),
     pub plots: std.Map<i64, str> = std.Map.new(),
     pub pages: Vec<Page> = [],
@@ -157,7 +179,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                 out.push((scene_key(id), .Scene))
                 if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } }
             },
-            .Player => {},
+            .Player | .People => {},
         }
     }
     if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
@@ -172,7 +194,7 @@ pub fn wanted_plots(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if hero_of(s.home) is .Some(i) { out.push(i.id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People => {} }
     }
     out
 }
@@ -219,6 +241,21 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .Full => cmds.fullscreen(),
         .Wake => wake(mut s),
+        .Address { text } => { s.sign.address = text.clone() },
+        .Password { text } => { s.sign.password = text.clone() },
+        .Connect => {
+            if !s.sign.busy && s.sign.address.trim().len() > 0 {
+                s.sign.busy = true
+                s.sign.note = ""
+                s.orders.push(.Connect)
+            }
+        },
+        .Change => s.orders.push(.Leave),
+        .People => s.pages.push(.People),
+        .Person { id } => {
+            s.pages.clear()
+            if id != s.me { s.orders.push(.Person { id }) }
+        },
     }
     cmds
 }
@@ -311,7 +348,7 @@ priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, title: str, cards: [Card], w
             for i in first..std.num.min(first + fits, cards.len()) {
                 let c = cards[i]
                 v.col_ix(i, ui.Box { w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
-                    card(mut v, s, 0, c.key, c.name, c.level, w, h, c.msg)
+                    card(mut v, s, 0, c.key, c.name, c.level, w, h, c.msg.clone())
                     if c.under.len() > 0 {
                         v.col("under", ui.Box { gap: 2.0 }) { mut v =>
                             write(mut v, "name", c.name, face(BOLD, 14.0), LABEL)
@@ -397,6 +434,108 @@ priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         let films: Vec<Card> = [Card { key: poster_key(i.id), name: i.title.clone(), under: "", level: seen_of(i), msg: .Open { id: i.id } } for i in s.home.films]
         rack(mut v, s, 2, "Films", films, 168.0, 252.0, size.w)
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
+    }
+    if find_me(s) is .Some(me) {
+        v.row("corner", ui.Box { w: .Fill, justify: .End, pad: ui.Insets { left: SIDE, top: 22.0, right: SIDE, bottom: 0.0, specified: true } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, corners: .Capsule, bg: .Some(ui.Color.srgb(15, 36, 41, 0.8)), hover_bg: .Some(SHELF), pad: ui.Insets.xy(18.0, 9.0), color: .Some(LABEL), font: face(BOLD, 14.0) })
+            v.button_box("who", me.name, .Hug, .Hug, st, .People)
+        }
+    }
+}
+
+/// The person who watches. The server also takes the first person when it does not know the choice.
+priv fn find_me(s: State) -> Option<Person> {
+    for p in s.people { if p.id == s.me { return .Some(Person { id: p.id, name: p.name.clone() }) } }
+    if s.people.is_empty() { .None } else { .Some(Person { id: s.people[0].id, name: s.people[0].name.clone() }) }
+}
+
+/// The colour of the vial of a person, who keeps it for all time.
+priv fn tint_of(id: i64) -> ui.Color {
+    let tints: [u32; 6] = [0x8A5A1E, 0x2F7A5B, 0x5B4A8F, 0x2E6E8E, 0x8A3F66, 0x6F7A2C]
+    ui.Color.from_rgb(tints[(id % 6).to_u64()], 1.0)
+}
+
+/// Each person is a vial. The vial of the person who watches now is full of blood.
+priv fn draw_people(mut v: ui.View<Msg>, s: State) {
+    let me = if find_me(s) is .Some(p) { p.id } else { 0i64 }
+    v.col("people", ui.Box { align: .Center, justify: .Center, gap: 44.0, ..ui.Box.fill() }) { mut v =>
+        write(mut v, "title", "Who is watching?", face(HEAVY, 44.0), LABEL)
+        v.row("vials", ui.Box { w: .Fill, justify: .Center, gap: 34.0, align: .Start }) { mut v =>
+            for n in 0..s.people.len() {
+                let p = s.people[n]
+                let hover = v.is_hovered(v.id_at("person", n))
+                let st = v.style(ui.Style { scale: if hover { 1.06 } else { 1.0 }, animate: true })
+                v.col_at("person", n, ui.Box { w: .Fixed { pt: 110.0 }, align: .Center, gap: 14.0, style: st }) { mut v =>
+                    v.on_click(.Person { id: p.id })
+                    tube(mut v, "vial", 78.0, 150.0, if p.id == me { BLOOD } else { tint_of(p.id) }, if p.id == me { 0.86 } else { 0.55 })
+                    write(mut v, "name", p.name, face(BOLD, 16.0), LABEL)
+                }
+            }
+        }
+        pill(mut v, "change", "Use a different server", false, .Change)
+    }
+}
+
+/// Draws a large vial with a flat surface.
+priv fn tube(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color, level: f32) {
+    v.canvas(key, ui.Size { w, h }, { mut c, _t =>
+        let line = std.f32.max(w * 0.04, 2.0)
+        let r = w / 2.0 - line
+        let mid = w / 2.0
+        let low = h - w / 2.0
+        // The blood is a set of thin lines, because the bottom of the vial is round.
+        let top = h - line - (h - line * 2.0) * level
+        let y = top
+        while y < h - line {
+            let half = if y <= low { r } else { std.f32.sqrt(std.f32.max(r * r - (y - low) * (y - low), 0.0)) }
+            c.line(.{ x: mid - half, y }, .{ x: mid + half, y }, ui.canvas.StrokeStyle { ink, width: 1.6 })
+            y += 1.0
+        }
+        let glass = ui.canvas.StrokeStyle { ink: GLASS, width: line }
+        c.line(.{ x: line / 2.0, y: 0.0 }, .{ x: line / 2.0, y: low }, glass)
+        c.line(.{ x: w - line / 2.0, y: 0.0 }, .{ x: w - line / 2.0, y: low }, glass)
+        c.arc(.{ x: mid, y: low }, mid - line / 2.0, 0.0, 3.1416, glass)
+    })
+}
+
+/// The place of the field for the address or for the password, for the keyboard.
+pub fn field_place(password: bool) -> ui.Id {
+    let form = ui.key("root").child("sign").child("form")
+    if password { form.child("secret").child("password") } else { form.child("address") }
+}
+
+priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
+        if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
+        v.col("form", ui.Box { w: .Fixed { pt: 400.0 }, gap: 9.0 }) { mut v =>
+            write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
+            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
+            write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
+            let field = ui.Style { bg: .Some(BENCH), radius: 8.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 12.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(MEDIUM, 16.0) }
+            let st = v.style(field)
+            v.field("address", "Media server", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => .Address { text } })
+            v.on_key(.Enter, ui.Mods {}, .Connect)
+            if s.sign.closed {
+                v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+                write(mut v, "password-label", "Password", face(BOLD, 14.0), LABEL)
+                // The field draws its text and its caret with no colour, and the dots are above it.
+                let clear = ui.Color.srgb(255, 255, 255, 0.0)
+                let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field })
+                v.stack("secret", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
+                    v.field("password", "Password", s.sign.password, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: hidden }, { move text => .Password { text } })
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                    let dots: Vec<str> = []
+                    for _ in 0..std.num.min(s.sign.password.len(), 34) { dots.push("•") }
+                    v.row("dots", ui.Box { h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                        write(mut v, "text", std.text.join(dots, ""), face(BOLD, 18.0), LABEL)
+                    }
+                }
+            }
+            if s.sign.note.len() > 0 { write(mut v, "note", s.sign.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
+            v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                pill(mut v, "connect", if s.sign.busy { "Connecting" } else { "Connect" }, true, .Connect)
+            }
+        }
     }
 }
 
@@ -542,12 +681,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let size = v.vp()
     let night = v.style(ui.Style { bg: .Some(NIGHT_C) })
     v.stack("root", ui.Box { style: night, ..ui.Box.fill() }) { mut v =>
-        if s.pages.is_empty() {
+        if s.sign.open {
+            draw_sign(mut v, s, size)
+        } else if s.pages.is_empty() {
             if s.home.films.is_empty() && s.home.shows.is_empty() {
                 v.col("empty", ui.Box { pad: ui.Insets.all(SIDE * 2.0), gap: 12.0 }) { mut v =>
                     write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
-                    if s.trouble.len() > 0 { write(mut v, "trouble", s.trouble, face(MEDIUM, 17.0), SOFT) }
-                    else if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
+                    if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
                 }
             } else { draw_home(mut v, s, size) }
         } else {
@@ -555,6 +695,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             match page {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
+                .People => draw_people(mut v, s),
                 .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size) } },
             }
             if page != .Player {

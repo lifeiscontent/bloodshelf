@@ -4,31 +4,55 @@ namespace media_mac
 priv const SAVE_EVERY: f64 = 5.0
 
 /// One step of a script. The tests use a script in place of a person.
-pub struct Step { pub seconds: f64, pub msg: Option<Msg> = .None, pub shot: str = "" }
+pub struct Step {
+    pub seconds: f64,
+    pub msg: Option<Msg> = .None,
+    pub shot: str = "",
+    /// Text that goes to the field with the keyboard focus.
+    pub text: str = "",
+    /// Pushes the Return key.
+    pub enter: bool = false,
+}
 
-/// Usage: `blood-media [ADDRESS]`. The address is that of the media server.
+/// How the app starts.
+pub struct Start {
+    /// The address of the media server, or nothing.
+    pub address: str = "",
+    /// The file that keeps the server and the person. Without a file, the app does not keep them.
+    pub settings: str = "",
+    pub script: Vec<Step> = [],
+    /// Runs without a window.
+    pub hidden: bool = false,
+}
+
+/// Usage: `blood-media [ADDRESS]`. The address is that of the media server. Without it, the app uses
+/// the server of the last time, or the one on this computer.
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
     } {
         let args = std.os.args()
-        run(if args.len() > 0 { args[0].clone() } else { "http://localhost:8666" }, [], false)
+        let home = std.sys.Env.var("HOME") ?? ""
+        run(Start {
+            address: if args.len() > 0 { args[0].clone() } else { "" },
+            settings: if home.len() > 0 { "$home/Library/Application Support/Blood Media/settings.json" } else { "" },
+        })
     }
 }
 
-/// Runs the app. With a script, it stops after the last step. When `hidden` is true, it has no window.
-pub fn run(server: str, script: [Step], hidden: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, http.Client } {
-    let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
-    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
+/// Runs the app until the window closes, or until the script ends.
+pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, http.Client } {
+    let asks: std.sync.Channel<Asked> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
     scope {
         // These threads load the pictures and the texts.
-        let first = fork { work(server, asks, answers) }
-        let second = fork { work(server, asks, answers) }
-        let third = fork { work(server, asks, answers) }
-        let fourth = fork { work(server, asks, answers) }
-        code = window(server, asks, answers, script, hidden)
+        let first = fork { work(asks, answers) }
+        let second = fork { work(asks, answers) }
+        let third = fork { work(asks, answers) }
+        let fourth = fork { work(asks, answers) }
+        code = window(start, asks, answers)
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move second)
@@ -38,6 +62,31 @@ pub fn run(server: str, script: [Step], hidden: bool) -> u8 needs { ui.WindowHos
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move answers)
     code
+}
+
+/// The server, and the questions for it. `Line.send` gives the questions to the threads that load.
+priv struct Line { to: Server, waiting: Vec<Asked> = [], asked: std.Set<str> }
+
+priv fn Line.ask(mut l: Line, move ask: Ask) { l.waiting.push(Asked { to: l.to.clone(), ask: move ask }) }
+
+priv fn Line.send(mut l: Line, asks: std.sync.Channel<Asked>) {
+    for a in move std.mem.replace(mut l.waiting, []) { let _ = asks.try_send(move a) }
+}
+
+/// Forgets all that came from the server before, and asks again.
+priv fn restart(mut s: State, mut sh: ui.Window, mut l: Line) needs { ui.WindowHost } {
+    for key in s.pictures.keys() {
+        let old: Option<Loaded> = try s.pictures.get(key)
+        if old is .Some(p) { sh.release_image(p.image) }
+    }
+    s.pictures = std.Map.new()
+    s.plots = std.Map.new()
+    s.home = Home {}
+    s.loaded = false
+    s.starts = [0; 3]
+    l.asked = std.Set.new()
+    l.to.turn += 1
+    l.to.person = s.me
 }
 
 priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
@@ -51,13 +100,26 @@ priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
     sh
 }
 
-/// Puts an answer of the server into the state.
-priv fn take(mut s: State, mut sh: ui.Window, move a: Answer) needs { ui.WindowHost } {
+/// Puts an answer of the server into the state. The result is true when the settings are different.
+priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost } {
     match move a {
         .Home { home } => {
             s.home = move home
+            let new = !s.loaded
             s.loaded = true
-            s.trouble = ""
+            s.sign = Sign { address: l.to.address.clone() }
+            if new { l.ask(.People) }
+            return new
+        },
+        .People { people } => { s.people = move people },
+        .Welcome { cookie } => {
+            l.to.cookie = move cookie
+            l.ask(.Home)
+        },
+        .Closed { note } => {
+            // The proof can become invalid at any time, for example when the password changes.
+            l.to.cookie = ""
+            s.sign = Sign { open: true, closed: true, address: l.to.address.clone(), note: move note }
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { sh.upload_image(pixels, width, height) }
@@ -68,43 +130,57 @@ priv fn take(mut s: State, mut sh: ui.Window, move a: Answer) needs { ui.WindowH
             // The person can leave the player while the server looks for the next episode.
             if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
         },
-        .Trouble { text } => { s.trouble = move text },
+        .Trouble { text } => {
+            // A library that is on the screen stays there while the server is away.
+            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, address: l.to.address.clone(), password: s.sign.password.clone(), note: move text } }
+        },
     }
+    false
 }
 
 /// Asks the server for what the pages need and do not have.
-priv fn ask_missing(s: State, asks: std.sync.Channel<Ask>, mut asked: std.Set<str>) {
+priv fn ask_missing(s: State, mut l: Line) {
     for w in wanted(s) {
-        if asked.contains(w.0) { continue }
-        let _ = asked.insert(w.0.clone())
-        let _ = asks.try_send(.Picture { key: w.0.clone(), shape: w.1 })
+        if l.asked.contains(w.0) { continue }
+        let _ = l.asked.insert(w.0.clone())
+        l.ask(.Picture { key: w.0.clone(), shape: w.1 })
     }
     for id in wanted_plots(s) {
         let name = "plot $id"
-        if asked.contains(name) { continue }
-        let _ = asked.insert(name)
-        let _ = asks.try_send(.Plot { id })
+        if l.asked.contains(name) { continue }
+        let _ = l.asked.insert(name)
+        l.ask(.Plot { id })
     }
 }
 
-priv fn save(s: State, asks: std.sync.Channel<Ask>) {
+priv fn save(s: State, mut l: Line) {
     if s.film.is_empty() || !s.film[0].ready { return }
-    let _ = asks.try_send(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
+    l.ask(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
 }
 
-priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>, script: [Step], hidden: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool } {
+priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
+    let hidden = start.hidden
+    let script = start.script
     let sh = open_window(hidden)
     if !sh.is_open() { return 2 }
     let s = State {}
+    let kept = read_settings(start.settings)
+    let given = full_address(start.address)
+    // The proof of one server must not go to a different one.
+    if given.len() > 0 && given != kept.address { kept = Settings { address: given } }
+    if kept.address.is_empty() { kept.address = "http://localhost:8666" }
+    s.me = kept.person
+    s.sign.address = kept.address.clone()
+    let l = Line { to: Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person }, asked: std.Set.new() }
     let w = ui.Scene.open<Msg>(256, 1180.0, 760.0)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
-    let asked: std.Set<str> = std.Set.new()
     let film: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
+    let to_password = false
     let step: u64 = 0
     let step_at = host_now()
-    let _ = asks.try_send(.Home)
+    l.ask(.Home)
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
@@ -118,18 +194,22 @@ priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Chann
             w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, draw, on)
         }
         loop {
-            let got: Option<Answer> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+            let got: Option<Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
             let .Some(a) = move got else { break }
-            take(mut s, mut sh, move a)
+            if a.turn != l.to.turn { continue }
+            let was_closed = s.sign.closed
+            if take(mut s, mut sh, mut l, a.answer) { write_settings(start.settings, Settings { address: l.to.address.clone(), cookie: l.to.cookie.clone(), person: s.me }) }
+            // The keyboard goes to the field that the person must fill in.
+            if s.sign.closed && !was_closed { to_password = true }
             w.invalidate()
         }
-        ask_missing(s, asks, mut asked)
+        ask_missing(s, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
                 .Open { id, from_ms } => {
                     close_all(mut film)
-                    if Film.open("$server/media/$id/film.m3u8") is .Some(f) { film.push_linear(move f) }
+                    if Film.open("${l.to.address}/media/$id/film.m3u8", l.to.cookie) is .Some(f) { film.push_linear(move f) }
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
                         if script.len() > 0 { film[0].set_volume(0.0f32) }
@@ -140,15 +220,36 @@ priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Chann
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
                     if film.len() > 0 { film[0].pause() }
-                    save(s, asks)
+                    save(s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
-                    save(s, asks)
+                    save(s, mut l)
                     close_all(mut film)
                     sh.clear_external(FILM)
                     s.film.clear()
+                },
+                .Connect => {
+                    let address = full_address(s.sign.address)
+                    if address != l.to.address { l.to.cookie = "" }
+                    l.to.address = address
+                    let password = s.sign.password.clone()
+                    restart(mut s, mut sh, mut l)
+                    if password.len() > 0 { l.ask(.Enter { password }) } else { l.ask(.Home) }
+                },
+                .Person { id } => {
+                    s.me = id
+                    restart(mut s, mut sh, mut l)
+                    l.ask(.Home)
+                },
+                .Leave => {
+                    restart(mut s, mut sh, mut l)
+                    l.to.cookie = ""
+                    s.people.clear()
+                    s.pages.clear()
+                    s.sign = Sign { open: true, address: l.to.address.clone() }
+                    write_settings(start.settings, Settings { address: l.to.address.clone() })
                 },
             }
         }
@@ -174,25 +275,34 @@ priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Chann
                 w.invalidate()
             }
             if s.film[0].playing && s.now - saved > SAVE_EVERY {
-                save(s, asks)
+                save(s, mut l)
                 saved = s.now
             }
             if s.film[0].ready && s.film[0].playing && s.film[0].length > 0.0 && film[0].position() >= s.film[0].length - 0.05 {
                 s.film[0].playing = false
                 s.film[0].position = s.film[0].length
-                save(s, asks)
-                if s.film[0].item.season.is_some() { let _ = asks.try_send(.Next { id: s.film[0].item.id }) }
+                save(s, mut l)
+                if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
                 w.invalidate()
             }
         }
+        l.send(asks)
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
         }
+        // The keyboard can go only to a field that is on the screen.
+        if to_password && !(kind is ui.engine.FrameKind.Idle) {
+            to_password = false
+            w.input_with(mut s, .Focus { id: field_place(true) }, draw, on)
+            w.invalidate()
+        }
         if step < script.len() && s.now - step_at > script[step].seconds {
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
+            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, draw, on) }
+            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, draw, on) }
             if script[step].msg is .Some(m) {
-                let _ = on(mut s, m, ui.Cmds.new<Msg>())
+                let _ = on(mut s, m.clone(), ui.Cmds.new<Msg>())
                 w.invalidate()
             }
             step += 1
@@ -200,7 +310,8 @@ priv fn window(server: str, asks: std.sync.Channel<Ask>, answers: std.sync.Chann
             if step == script.len() { break }
         }
     }
-    save(s, asks)
+    save(s, mut l)
+    l.send(asks)
     Vec.drain_with(move film) { move f => f.close() }
     sh.close()
     0
