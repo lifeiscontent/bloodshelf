@@ -50,6 +50,23 @@ test "a show opens its seasons, and an episode opens its details" {
     }
 }
 
+test "a new person starts with an empty history" {
+    provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
+        let page = bloodwright.new_context()?.new_page()?
+        page.goto(HOME)?
+        page.locator("section:first-child h2").wait_for_text("Keep watching")?
+        page.locator("#who").click()?
+        page.locator("#person-name").fill("Ada")?
+        page.locator("#add-person button").click()?
+        page.locator("#who").wait_for_text("Ada")?
+        page.locator("section:first-child h2").wait_for_text("Shows")?
+        page.locator("#who").click()?
+        page.locator("#people-list li:first-child .person").click()?
+        page.locator("section:first-child h2").wait_for_text("Keep watching")?
+        assert page.page_errors()?.is_empty()
+    }
+}
+
 // Blood Browser has no Media Source Extensions, thus the page must say that it cannot play.
 test "the player says when the browser cannot play an MKV file" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {

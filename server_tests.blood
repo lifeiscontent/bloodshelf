@@ -19,18 +19,18 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
         std.sys.Fs.write("/v/later.avi", [1])?
         assert scan("/v")? == ScanReport { found: 1, changed: 1, damaged: 1, unsupported: 1 }
         assert scan("/v")?.changed == 0
-        let id = list_items()?[0].id
-        assert save_position(id, 5000)?
+        let id = list_items(1)?[0].id
+        assert save_position(id, 1, 5000)?
 
         std.sys.Fs.remove("/v/sub/Alien.1979.mp4")?
         let _ = scan("/v")?
-        assert list_items()?.len() == 0
+        assert list_items(1)?.len() == 0
 
         std.sys.Fs.write("/v/sub/Alien.1979.mp4", tiny_mp4(10))?
         let _ = scan("/v")?
-        assert list_items()?[0].id == id
-        assert list_items()?[0].title == "Alien"
-        assert sql"SELECT position_ms FROM items".scalar<i64>()? == 5000
+        assert list_items(1)?[0].id == id
+        assert list_items(1)?[0].title == "Alien"
+        assert sql"SELECT position_ms FROM watched".scalar<i64>()? == 5000
     }
 }
 

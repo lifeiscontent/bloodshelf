@@ -29,6 +29,23 @@ CREATE TABLE IF NOT EXISTS tmdb(
 )
 """
 
+/// Before this version there was one position for each item. It goes to the first person.
+priv const PEOPLE: str = """
+CREATE TABLE people(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE watched(
+  person INTEGER NOT NULL,
+  item INTEGER NOT NULL,
+  position_ms INTEGER NOT NULL,
+  watched_at INTEGER NOT NULL,
+  PRIMARY KEY(person, item)
+);
+INSERT INTO people(id, name) VALUES(1, 'Home');
+INSERT INTO watched(person, item, position_ms, watched_at) SELECT 1, id, position_ms, watched_at FROM items WHERE position_ms > 0
+"""
+
 /// One item, as the API sends it. It does not contain the file path.
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Item {
@@ -67,13 +84,17 @@ pub struct ScanReport {
     pub unreadable: u64 = 0,
 }
 
-pub fn open_library() needs { sql.Db } fails { sql.Error } {
-    let versions: Vec<sql.Migration> = [
+priv fn catalogue_versions() -> Vec<sql.Migration> {
+    [
         sql.Migration { version: 1, name: "first_catalogue", up: SCHEMA.clone() },
         sql.Migration { version: 2, name: "watched_at", up: "ALTER TABLE items ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0" },
         sql.Migration { version: 3, name: "file_stamp", up: "ALTER TABLE items ADD COLUMN stamp TEXT NOT NULL DEFAULT ''" },
+        sql.Migration { version: 4, name: "people", up: PEOPLE.clone() },
     ]
-    let _ = sql.migrate(versions)?
+}
+
+pub fn open_library() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(catalogue_versions())?
 }
 
 @derive(Copy)
@@ -208,11 +229,13 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
     report
 }
 
-pub fn list_items() -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+/// Lists the library with the positions of `person`.
+pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
-        SELECT id, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, position_ms, position_ms AS resume_ms,
-        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, watched_at
-        FROM items WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, season, episode
+        SELECT items.id, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec,
+        COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
+        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at
+        FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, season, episode
         """.query_as<Item>()?
     for i in 0..items.len() {
         items[i].finished = is_finished(items[i].position_ms, items[i].duration_ms)
@@ -232,9 +255,9 @@ priv struct Watched {
 }
 
 /// Saves a watch position. See `position_to_save`. The result is false when the item does not exist.
-pub fn save_position(id: i64, position_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT position_ms, duration_ms FROM items WHERE id = $id".query_as<Watched>()?
+pub fn save_position(id: i64, person: i64, position_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT COALESCE(w.position_ms, 0) AS position_ms, duration_ms FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person WHERE items.id = $id".query_as<Watched>()?
     if rows.len() == 0 { return false }
     let position = position_to_save(rows[0].position_ms, position_ms, rows[0].duration_ms)
-    sql"UPDATE items SET position_ms = $position, watched_at = unixepoch() WHERE id = $id".exec()? > 0
+    sql"INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at) VALUES($person, $id, $position, unixepoch())".exec()? > 0
 }

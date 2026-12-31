@@ -1,0 +1,44 @@
+/// The people who watch. Each person has their own watch positions.
+namespace blood_media
+
+priv const MAX_PEOPLE: i64 = 20
+priv const MAX_NAME: u64 = 40
+/// The cookie that holds the id of the person. It is a choice and not a login.
+priv const PERSON_COOKIE: str = "blood_media_person"
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Person { pub id: i64, pub name: str }
+
+@derive(std.Json)
+pub struct NewPerson { pub name: str }
+
+pub fn list_people() -> Vec<Person> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name FROM people ORDER BY id".query_as<Person>()?
+}
+
+/// Reads the person from the `Cookie` header. An unknown person becomes the first one.
+pub fn person_of(cookies: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let wanted: Option<i64> = try std.num.parse_i64(http.Cookie.get(cookies, PERSON_COOKIE) ?? "")
+    let known = sql"SELECT id FROM people WHERE id = ${wanted ?? 0}".scalar_opt<i64>()?
+    if known is .Some(id) { return id }
+    sql"SELECT MIN(id) FROM people".scalar_opt<i64>()? ?? 1
+}
+
+/// Adds a person. The result is `None` when the name is empty, too long or in use, or when there
+/// are too many people.
+pub fn add_person(name: str) -> Option<Person> needs { sql.Db } fails { sql.Error } {
+    let clean = name.trim()
+    if clean.len() == 0 || clean.len() > MAX_NAME { return .None }
+    let people = list_people()?
+    if people.len().to_i64() >= MAX_PEOPLE || people.any({ p => p.name == clean }) { return .None }
+    let _ = sql"INSERT INTO people(name) VALUES($clean)".exec()?
+    let id = sql"SELECT id FROM people WHERE name = $clean".scalar_opt<i64>()? ?? 0
+    .Some(Person { id, name: clean.clone() })
+}
+
+/// Removes a person and their watch positions. The last person stays.
+pub fn remove_person(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if list_people()?.len() < 2 { return false }
+    let _ = sql"DELETE FROM watched WHERE person = $id".exec()?
+    sql"DELETE FROM people WHERE id = $id".exec()? > 0
+}

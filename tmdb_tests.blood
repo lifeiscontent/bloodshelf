@@ -18,7 +18,7 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         assert sent.len() == 2
         assert sent[0].headers.contains("Authorization")
         assert !sent[1].headers.contains("Authorization")
-        let items = list_items()?
+        let items = list_items(1)?
         assert sql"SELECT count(*) FROM tmdb".scalar<i64>()? == 1
         assert item_details(items[0].id, "/v/Pilot.Light.S01E01.mp4")? == Details { plot: "Theirs.", has_poster: true, from_tmdb: true }
         assert item_details(items[1].id, "/v/Pilot.Light.S01E02.mp4")?.plot == "Mine."

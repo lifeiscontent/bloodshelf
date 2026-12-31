@@ -43,10 +43,18 @@ video { width: 100%; height: 100%; }
 #next p { margin: 0; font-size: 1.15rem; font-weight: 700; }
 #next .actions { margin-top: 1rem; }
 #next-stop { background: transparent !important; color: var(--blood) !important; }
-#series[open] { display: block; overflow-y: auto; background: var(--bench); color: var(--ink); }
-#series .bar { justify-content: flex-end; }
-#series .bar button { background: var(--ink); color: var(--label); }
-#series .bar button:focus-visible { outline-color: var(--ink); }
+#who { padding: .65rem 1.25rem; border: 2px solid var(--ink); border-radius: 3px; background: var(--ink); color: var(--label); font: inherit; font-weight: 700; cursor: pointer; }
+#people-list { list-style: none; margin: 0 0 2.5rem; padding: 0; max-width: 32rem; display: grid; gap: .6rem; }
+#people-list li { display: flex; gap: .6rem; }
+.person { flex: 1; padding: 1rem 1.25rem; border: 2px solid var(--ink); border-radius: 6px 3rem 3rem 6px; background: var(--glass); color: inherit; font: inherit; font-size: 1.15rem; font-weight: 700; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.person[aria-current] { background: var(--blood); color: var(--label); }
+.drop, #add-person button { padding: .65rem 1.1rem; border: 2px solid var(--ink); border-radius: 3px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+#add-person { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+#add-person p { flex-basis: 100%; margin: 0; font-weight: 600; }
+#series[open], #people[open] { display: block; overflow-y: auto; background: var(--bench); color: var(--ink); }
+#series .bar, #people .bar { justify-content: flex-end; }
+#series .bar button, #people .bar button { background: var(--ink); color: var(--label); }
+#series .bar button:focus-visible, #people .bar button:focus-visible { outline-color: var(--ink); }
 .sheet-series { padding: 1rem clamp(1rem, 5vw, 4rem) 4rem; }
 .sheet-series h2 { margin: 0 0 2rem; font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 800; line-height: 1; letter-spacing: -.035em; }
 .sheet-series ol { list-style: none; margin: 0 0 2.5rem; padding: 0; max-width: 46rem; display: grid; gap: .6rem; }
@@ -71,15 +79,18 @@ video { width: 100%; height: 100%; }
 </style>
 </head>
 <body>
-<header><h1>Blood Media</h1><label>Find a video<input id="find" type="search" autocomplete="off"></label></header>
+<header><h1>Blood Media</h1><label>Find a video<input id="find" type="search" autocomplete="off"></label><button id="who" type="button"></button></header>
 <main><p id="note" role="status">Loading the library.</p><div id="racks"></div></main>
 <dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" type="button">Close</button></div><div class="sheet-series"><h2 id="series-title"></h2><div id="seasons"></div></div></dialog>
+<dialog id="people" aria-labelledby="people-title"><div class="bar"><button id="people-close" type="button">Close</button></div>
+<div class="sheet-series"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
+<form id="add-person"><label>Add a person<input id="person-name" maxlength="40" autocomplete="off" required></label><button>Add</button><p id="person-note" role="alert"></p></form></div></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" type="button">Close</button></div>
 <div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><div class="actions"><button id="start" type="button"></button><button id="again" type="button">Start over</button></div></div></div></dialog>
 <dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><label id="sound-choice" hidden>Sound<select id="sound"></select></label><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video><div id="next" role="status" hidden><p id="next-name"></p><div class="actions"><button id="next-play" type="button">Play now</button><button id="next-stop" type="button">Stop here</button></div></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next");
+const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next"), people = $("people");
 let home = { up_next: [], shows: [], films: [] }, current = null, opened = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
@@ -359,6 +370,52 @@ async function load() {
     draw();
   } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
 }
+
+// The cookie holds the choice, thus each device remembers its person.
+async function loadPeople() {
+  const res = await fetch("/api/people");
+  if (!res.ok) return;
+  const all = await res.json();
+  const chosen = Number(document.cookie.match(/(?:^|; )blood_media_person=(\d+)/)?.[1]);
+  const me = all.find(p => p.id === chosen) || all[0];
+  $("who").textContent = me.name;
+  $("who").setAttribute("aria-label", `${me.name} is watching. Change the person`);
+  $("people-list").replaceChildren(...all.map(p => {
+    const li = el("li"), pick = el("button", "person", p.name);
+    pick.type = "button";
+    if (p === me) pick.setAttribute("aria-current", "true");
+    pick.onclick = () => choosePerson(p.id);
+    li.append(pick);
+    if (all.length > 1) {
+      const drop = el("button", "drop", "Remove");
+      drop.type = "button";
+      drop.setAttribute("aria-label", `Remove ${p.name}`);
+      drop.onclick = async () => {
+        if (!confirm(`Remove ${p.name} and their watch history?`)) return;
+        await fetch(`/api/people/${p.id}`, { method: "DELETE" });
+        await Promise.all([loadPeople(), load()]);
+      };
+      li.append(drop);
+    }
+    return li;
+  }));
+}
+async function choosePerson(id) {
+  document.cookie = `blood_media_person=${id}; path=/; max-age=31536000; samesite=lax`;
+  people.close();
+  await Promise.all([loadPeople(), load()]);
+}
+$("who").onclick = () => { $("person-note").textContent = ""; people.showModal(); };
+$("people-close").onclick = () => people.close();
+$("add-person").onsubmit = async event => {
+  event.preventDefault();
+  const res = await fetch("/api/people", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("person-name").value }) });
+  const answer = await res.json();
+  if (!res.ok) { $("person-note").textContent = answer.message || "Use a new name."; return; }
+  $("person-name").value = "";
+  choosePerson(answer.id);
+};
+loadPeople().catch(() => {});
 
 video.onseeking = () => stream?.fill?.();
 video.onwaiting = () => stream?.stalled?.();
