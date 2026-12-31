@@ -103,7 +103,7 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id)? else { return not_found() }
             if req.route_id() == 7 { return http.Response.json(200, list_subtitles(path)?) }
-            let .Some(text) = read_subtitles(path, req.param(1) ?? "")? else { return not_found() }
+            let .Some(text) = read_subtitles(path, (req.param(1) ?? "").replace(".vtt", ""))? else { return not_found() }
             http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
         },
         9 | 10 | 22 => {
@@ -165,10 +165,10 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
 
 priv fn playlist(move text: str) -> http.Response { http.Response.text(200, move text).with_header("Content-Type", PLAYLIST_TYPE) }
 
-/// Reads the last part of a stream address: `init` or a segment number.
+/// Reads the last part of a stream address: `init` or a segment number, with or without an ending.
 priv fn part_of(name: str) -> Option<StreamPart> {
-    if name == "init" { return .Some(.Header) }
-    let index: Option<u64> = try std.num.parse_u64(name)
+    if name == "init" || name == "init.mp4" { return .Some(.Header) }
+    let index: Option<u64> = try std.num.parse_u64(name.replace(".m4s", ""))
     index.map({ move n => StreamPart.Segment { index: n } })
 }
 

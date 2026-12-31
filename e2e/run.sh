@@ -99,6 +99,19 @@ bytes=$(wc -c <"$work/sound.wav" | tr -d ' ')
 [ "$bytes" -gt 2300000 ] && [ "$bytes" -lt 2320000 ] || { echo "The converted sound has $bytes bytes." >&2; exit 1; }
 echo "ok: the server converts AC-3 sound"
 
+# Players that are not a web page read this list. Each address in it must work.
+get "/media/$tongues/film.m3u8" >"$work/film.m3u8"
+grep -q 'LANGUAGE="eng",DEFAULT=YES' "$work/film.m3u8"
+for list in picture/list.m3u8 sound/1/list.m3u8 sound/2/list.m3u8; do
+    grep -q "$list" "$work/film.m3u8"
+    get "/media/$tongues/$list" >"$work/list.m3u8"
+    for part in $(grep -v '^#' "$work/list.m3u8") init.mp4; do
+        get "/media/$tongues/${list%list.m3u8}$part" >"$work/part"
+        [ -s "$work/part" ]
+    done
+done
+echo "ok: the HLS lists and all their parts are there"
+
 # The running server must find a new file and lose a removed file.
 wait_for() {
     n=0
