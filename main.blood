@@ -75,14 +75,14 @@ priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Std
 
 /// Serves the library until the user stops the program.
 priv fn run_server(args: Args) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Login } fails { std.sys.IoError, http.RouteConflict } {
-    provide { SegmentsLive, MediaServer } {
+    let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
+    provide { SegmentsLive, TmdbMatches(token), MediaServer } {
         let listener = http.listen_on(if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, args.port)?
         defer { std.sys.Net.close(move listener) ?? () }
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close() ?? ()
         say("Open http://localhost:${args.port}")
         if args.lan { say("On another device, use the address of this computer in place of localhost.") }
-        let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
         scope {
             let keeper = fork { keep_library(args.directory, token) }
             defer std.tasks.Task.cancel(move keeper)

@@ -92,6 +92,17 @@ h1 { margin-right: auto; font-size: 1.6rem; font-weight: 800; letter-spacing: -.
 #racks h2 button:hover span { color: var(--label); }
 .link { padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-decoration-color: #ffffff59; text-underline-offset: .25em; }
 .link:hover { text-decoration-color: currentColor; }
+.fix { max-width: 60rem; padding: 5.5rem var(--side) 4rem; }
+.fix h2 { font-size: clamp(2rem, 5vw, 3.6rem); font-weight: 800; line-height: 1; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.fix > p { margin-top: .9rem; color: var(--soft); font-weight: 600; }
+#match-form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-top: 1.6rem; }
+#match-form label { flex: 1 1 14rem; max-width: 28rem; display: grid; gap: .4rem; font-weight: 600; }
+#match-name { width: 100%; padding: .75rem 1rem; border: 1px solid var(--soft); border-radius: 8px; background: var(--bench); }
+#match-list { list-style: none; margin: 1.6rem 0; padding: 0; display: grid; gap: .5rem; }
+#match-list button { width: 100%; display: grid; gap: .3rem; padding: 1rem 1.2rem; border: 0; border-radius: 8px; background: var(--bench); text-align: left; transition: background .2s; }
+#match-list button:hover { background: var(--shelf); }
+#match-list b { font-size: 1.1rem; }
+#match button:disabled { opacity: .5; cursor: default; }
 #more { display: grid; grid-template-columns: auto 1fr; gap: .55rem 1.2rem; max-width: 60ch; margin: 1.3rem 0 0; }
 #more:empty { display: none; }
 #more dt { color: var(--soft); }
@@ -218,7 +229,9 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 <div class="crowd"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
 <form id="add-person"><label>Add a person<input id="person-name" maxlength="40" autocomplete="off" required></label><button class="plain">Add</button><p id="person-note" role="alert"></p></form></div></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" class="round" type="button">Close</button></div>
-<div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><dl id="more"></dl><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
+<div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><dl id="more"></dl><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button><button id="wrong" class="plain" type="button">Fix details</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
+<dialog id="match" aria-labelledby="match-title"><div class="bar"><button id="match-close" class="round" type="button">Close</button></div>
+<div class="fix"><h2 id="match-title"></h2><p>Find the correct title. The file and its watch history do not change.</p><form id="match-form"><label>Title<input id="match-name" autocomplete="off" required autofocus></label><button class="solid">Search</button></form><p id="match-note" role="status"></p><ul id="match-list"></ul><button id="match-none" class="plain" type="button">None of these: show no details</button></div></dialog>
 <dialog id="player" aria-labelledby="now"><div id="stage"><video id="video" playsinline></video><div id="wait" role="status" aria-label="Loading"></div>
 <div id="top"><h2 id="now"></h2><button id="close" class="round" type="button">Close</button></div>
 <div id="controls"><div id="line"><div id="peek" hidden><img id="peek-picture" alt="" hidden><span id="peek-time"></span></div><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Position"><span id="clock"></span></div>
@@ -504,6 +517,57 @@ function fillMore(i, found) {
   if (found?.actors.length) row("With", found.actors.slice(0, 8).map(a => link(a.name, () => browseActor(a.name))));
 }
 
+// Lets you choose the correct work when TMDB found a wrong one.
+let fixing = null;
+function openMatch(i) {
+  fixing = i;
+  $("match-title").textContent = `Fix the details of ${i.title}`;
+  $("match-name").value = i.title;
+  $("match-note").textContent = "";
+  $("match-list").replaceChildren();
+  $("match-none").disabled = false;
+  openLayer($("match"));
+  findMatches();
+}
+async function findMatches() {
+  const i = fixing, name = $("match-name").value.trim();
+  if (!name) return;
+  $("match-note").textContent = "Searching...";
+  try {
+    const res = await fetch(`/api/items/${i.id}/matches/${encodeURIComponent(name)}`), found = await res.json();
+    if (fixing !== i || $("match-name").value.trim() !== name) return;
+    if (!res.ok) throw new Error(found.message);
+    $("match-note").textContent = found.length ? "" : "TMDB has no such title. Try a shorter one.";
+    $("match-list").replaceChildren(...found.map(m => {
+      const li = el("li"), b = el("button");
+      b.type = "button";
+      b.append(el("b", "", [m.name, m.year].filter(Boolean).join(", ")), el("span", "story", m.plot));
+      b.onclick = () => chooseMatch(m.id);
+      li.append(b);
+      return li;
+    }));
+  } catch (e) { $("match-note").textContent = e.message || "The page cannot reach the server."; }
+}
+async function chooseMatch(id) {
+  const i = fixing, buttons = $("match").querySelectorAll("#match-list button, #match-none");
+  buttons.forEach(b => { b.disabled = true; });
+  $("match-note").textContent = "Getting the details...";
+  try {
+    const res = await fetch(`/api/items/${i.id}/match`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+    if (!res.ok) throw new Error((await res.json()).message);
+    // The browser still has the pictures of the wrong work.
+    const ids = worksOf().find(w => w.ids.includes(i.id))?.ids || [i.id];
+    await Promise.all(ids.flatMap(n => ["poster", "backdrop"].map(p => fetch(`/media/${n}/${p}`, { cache: "reload" }).catch(() => {}))));
+    location.reload();
+  } catch (e) {
+    $("match-note").textContent = e.message || "The page cannot reach the server.";
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+$("match-form").onsubmit = event => { event.preventDefault(); findMatches(); };
+$("match-none").onclick = () => chooseMatch(0);
+$("match-close").onclick = () => history.back();
+
 function showSeries(s, card) { growLayer(series, card, () => fillSeries(s)); series.scrollTop = 0; }
 async function fillSeries(s) {
   shownSeries = s;
@@ -559,6 +623,7 @@ async function fillDetails(i) {
   $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
   $("again").hidden = !i.resume_ms;
   $("start").onclick = () => play(i);
+  $("wrong").onclick = () => openMatch(i);
   $("again").onclick = () => play({ ...i, resume_ms: 0 });
   try {
     const res = await fetch(`/api/items/${i.id}/details`);

@@ -11,6 +11,9 @@ priv const WINDOW: u64 = 2_097_152
 priv const LOGIN_ROUTE: u32 = 11
 
 @derive(std.Json, Copy)
+priv struct Chosen { id: i64 }
+
+@derive(std.Json, Copy)
 priv struct Position { position_ms: i64 }
 
 priv fn item_id(req: http.Request) -> Option<i64> {
@@ -66,7 +69,7 @@ priv fn login_page(status: u16, message: str) -> http.Response {
     http.Response.text(status, LOGIN_PAGE.replace("MESSAGE", message)).with_header("Content-Type", "text/html; charset=utf-8")
 }
 
-priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, Segments } fails { sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
+priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, Segments, Matches } fails { NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
         0 => http.Response.text(200, PAGE.clone()).with_header("Content-Type", "text/html; charset=utf-8"),
         1 => http.Response.json(200, list_items(person_of(req.header("cookie") ?? "")?)?),
@@ -166,6 +169,20 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             let .Some(id) = item_id(req) else { return not_found() }
             if remove_person(id)? { http.Response.no_content() } else { http.Response.error_json(409, "last_person", "The last person must stay.") }
         },
+        27 | 28 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(w) = work_of(id)? else { return not_found() }
+            if req.route_id() == 27 {
+                let name = ""
+                std.url.decode_segment(req.param(1) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
+                return http.Response.json(200, Matches.find(w, name)?)
+            }
+            let chosen = std.json.decode_bytes<Chosen>(req.body_bytes()) catch {
+                std.json.Bad { .. } => return http.Response.error_json(400, "bad_json", "Send {\"id\": number}."),
+            }
+            Matches.choose(w, chosen.id)?
+            http.Response.no_content()
+        },
         26 => {
             let name = ""
             std.url.decode_segment(req.param(0) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
@@ -194,7 +211,7 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments, Login } {
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments, Login, Matches } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/items", 1)?
@@ -210,6 +227,8 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Post, "/login", LOGIN_ROUTE)?
         b.add(.Get, "/api/home", 12)?
         b.add(.Get, "/api/people", 17)?
+        b.add(.Get, "/api/items/{id}/matches/{name}", 27)?
+        b.add(.Put, "/api/items/{id}/match", 28)?
         b.add(.Get, "/api/actors/{name}", 26)?
         b.add(.Get, "/media/{id}/film.m3u8", 20)?
         b.add(.Get, "/media/{id}/backdrop", 22)?
@@ -242,6 +261,10 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
             BadMedia { reason } => {
                 std.sys.Stdio.eprintln("error: cannot make segments: $reason")
                 http.Response.error_json(500, "bad_media", "The video file is damaged.")
+            },
+            NoAnswer { reason } => {
+                std.sys.Stdio.eprintln("error: cannot find a work in TMDB: $reason")
+                http.Response.error_json(502, "no_answer", "TMDB did not answer: $reason.")
             },
             UnsupportedMedia { codec } => http.Response.error_json(415, "unsupported", "The server cannot play $codec video."),
             e => {

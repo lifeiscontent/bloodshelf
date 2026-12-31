@@ -1,0 +1,63 @@
+/// Lets a person correct the work that TMDB found for a video.
+namespace blood_media
+
+/// A work that a person can choose.
+@derive(std.Json, Eq, Show)
+pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
+
+@derive(std.Json)
+priv struct MatchHit { id: i64, title: Option<str>, name: Option<str>, release_date: Option<str>, first_air_date: Option<str>, overview: Option<str> }
+
+@derive(std.Json)
+priv struct MatchAnswer { results: Vec<MatchHit> }
+
+/// TMDB did not answer, or the server has no token.
+@derive(Eq, Show)
+pub struct NoAnswer { pub reason: str }
+
+pub service Matches {
+    /// Finds works with the name `name`, of the same kind as `w`.
+    fn find(w: Work, name: str) -> Vec<Match> fails { NoAnswer }
+    /// Gives `w` the details of the TMDB work `id`. With the id 0, `w` has no details.
+    fn choose(w: Work, id: i64) fails { NoAnswer, sql.Error }
+}
+
+priv fn first_year(date: str) -> str { if date.len() >= 4 { date[0..4].clone() } else { "" } }
+
+priv fn no_answer(e: http.ClientError) -> NoAnswer { NoAnswer { reason: e.describe() } }
+
+pub layer TmdbMatches(token: str): Matches needs { http.Client, sql.Db, std.sys.Stdio } {
+    fn find(w: Work, name: str) -> Vec<Match> fails { NoAnswer } {
+        if token.is_empty() { fail NoAnswer { reason: "the server has no TMDB_TOKEN" } }
+        // The year in the name of the file can be the reason for the wrong work.
+        let wanted = Work { path: "", title: name.clone(), year: .None, is_show: w.is_show }
+        let answer = try { http.Client.execute(request(search_url(wanted)).with_bearer(token)?)?.filter_status_ok()?.json<MatchAnswer>()? } catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "TMDB_TOKEN is not a correct token" },
+            e => fail no_answer(e),
+        }
+        [Match {
+            id: h.id, name: h.title.clone() ?? (h.name.clone() ?? ""), year: first_year(h.release_date.clone() ?? (h.first_air_date.clone() ?? "")), plot: h.overview.clone() ?? "",
+        } for h in answer.results]
+    }
+
+    fn choose(w: Work, id: i64) fails { NoAnswer, sql.Error } {
+        if token.is_empty() { fail NoAnswer { reason: "the server has no TMDB_TOKEN" } }
+        // Get all parts first. If TMDB does not answer, the catalogue does not change.
+        let (facts, poster, backdrop) = try {
+            let f = if id == 0 { no_facts() } else { get_facts(w, id, token)? }
+            (f.clone(), get_picture(TMDB_IMAGES, f.poster_path)?, get_picture(TMDB_BACKDROPS, f.backdrop_path)?)
+        } catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "TMDB_TOKEN is not a correct token" },
+            e => fail no_answer(e),
+        }
+        let key = work_key(w)
+        let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${facts.overview.clone() ?? ""}, $poster, $backdrop)".exec()?
+        let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()?
+        store_facts(w, facts)?
+        if w.is_show {
+            let _ = sql"DELETE FROM episodes WHERE work = $key".exec()?
+            let _ = sql"DELETE FROM seasons WHERE work = $key".exec()?
+            name_episodes(token)?
+        }
+    }
+}

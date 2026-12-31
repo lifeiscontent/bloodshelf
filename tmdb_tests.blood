@@ -40,3 +40,26 @@ test "the search has the title and the year" {
     let w = Work { path: "", title: "Tom & Ada", year: .Some(1979), is_show: false }
     assert search_url(w) == "https://api.themoviedb.org/3/search/movie?query=Tom%20%26%20Ada&year=1979"
 }
+
+test "a person can correct a wrong work, and all its episodes follow" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, http.Client.Stub(.empty()), TmdbMatches("token") } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Pilot.Light.S01E01.mp4", tiny_mp4(10))?
+        let _ = scan("/v")?
+        let id = list_items(1)?[0].id
+        let _ = sql"INSERT INTO episodes(work, season, episode, name, plot) VALUES('show|pilot light|0', 1, 1, 'Wrong', '')".exec()?
+        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"results":[{"id":9,"name":"Pilot Light","first_air_date":"2001-02-03","overview":"Right."}]}"#)
+        http.ClientStubCtrl.on_get("/3/tv/9", 200, r#"{"overview":"Right.","genres":[{"name":"Drama"}]}"#)
+        http.ClientStubCtrl.on_get("/3/tv/9/season/1", 200, r#"{"episodes":[{"episode_number":1,"name":"Correct"}]}"#)
+        let w = work_of(id)? ?? Work { path: "", title: "", year: .None, is_show: false }
+        assert Matches.find(w, "pilot")? == [Match { id: 9, name: "Pilot Light", year: "2001", plot: "Right." }]
+        Matches.choose(w, 9)?
+        let item = list_items(1)?[0].clone()
+        assert item.episode_name == "Correct" && item.genres == "Drama"
+        assert item_details(id, "/v/Pilot.Light.S01E01.mp4")?.plot == "Right."
+        // The next look does not bring the wrong work back.
+        fill_from_tmdb("token")?
+        assert list_items(1)?[0].genres == "Drama"
+    }
+}

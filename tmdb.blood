@@ -14,7 +14,7 @@ priv const ASK_AGAIN_SECONDS: i64 = 86_400
 
 /// A film or a show. All episodes of a show are one work.
 @derive(sql.Row, Eq, Show)
-priv struct Work {
+pub struct Work {
     path: str,
     title: str,
     year: Option<i64>,
@@ -47,7 +47,7 @@ priv struct TmdbCredits { cast: Vec<TmdbActor>, crew: Vec<TmdbHelper> }
 
 /// The complete answer about one work. A film has a collection, and a show has makers.
 @derive(std.Json)
-priv struct TmdbFacts { genres: Vec<TmdbName>, vote_average: Option<f64>, belongs_to_collection: Option<TmdbName>, created_by: Option<Vec<TmdbName>>, credits: Option<TmdbCredits> }
+priv struct TmdbFacts { overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str>, genres: Vec<TmdbName>, vote_average: Option<f64>, belongs_to_collection: Option<TmdbName>, created_by: Option<Vec<TmdbName>>, credits: Option<TmdbCredits> }
 
 /// The most actors of one work that the catalogue keeps.
 priv const MAX_ACTORS: u64 = 12
@@ -154,35 +154,50 @@ priv fn find_facts(works: Vec<Work>, token: str) needs { http.Client, sql.Db, st
             http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return,
             e => { if must_stop(w.title, e) { return } else { continue } },
         }
-        let f = found ?? TmdbFacts { genres: [], vote_average: .None, belongs_to_collection: .None, created_by: .None, credits: .None }
-        let credits = f.credits.clone() ?? TmdbCredits { cast: [], crew: [] }
-        let makers: Vec<str> = [m.name.clone() for m in f.created_by.clone() ?? []]
-        for c in credits.crew { if !w.is_show && c.job == .Some("Director") { makers.push(c.name.clone()) } }
-        let genres: Vec<str> = [g.name.clone() for g in f.genres]
-        let collection = if f.belongs_to_collection is .Some(c) { c.name.clone() } else { "" }
-        let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
-        for n in 0..std.num.min(credits.cast.len(), MAX_ACTORS) {
-            let a = credits.cast[n]
-            let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
-        }
-        let _ = sql"INSERT INTO facts(work, genres, collection, makers, rating) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0})".exec()?
+        store_facts(w, found ?? no_facts())?
     }
+}
+
+priv fn no_facts() -> TmdbFacts {
+    TmdbFacts { overview: .None, poster_path: .None, backdrop_path: .None, genres: [], vote_average: .None, belongs_to_collection: .None, created_by: .None, credits: .None }
+}
+
+/// Keeps the genres, the collection and the actors of `w`.
+priv fn store_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } {
+    let key = work_key(w)
+    let credits = f.credits.clone() ?? TmdbCredits { cast: [], crew: [] }
+    let makers: Vec<str> = [m.name.clone() for m in f.created_by.clone() ?? []]
+    for c in credits.crew { if !w.is_show && c.job == .Some("Director") { makers.push(c.name.clone()) } }
+    let genres: Vec<str> = [g.name.clone() for g in f.genres]
+    let collection = if f.belongs_to_collection is .Some(c) { c.name.clone() } else { "" }
+    let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
+    for n in 0..std.num.min(credits.cast.len(), MAX_ACTORS) {
+        let a = credits.cast[n]
+        let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
+    }
+    let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0})".exec()?
 }
 
 priv fn ask_facts(w: Work, known: Option<i64>, token: str) -> Option<TmdbFacts> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let id = known ?? (if search(w, token)? is .Some(hit) { hit.id } else { 0i64 })
     if id == 0 { return .None }
+    .Some(get_facts(w, id, token)?)
+}
+
+priv fn get_facts(w: Work, id: i64, token: str) -> TmdbFacts needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let kind = if w.is_show { "tv" } else { "movie" }
-    .Some(http.Client.execute(request("$TMDB_API/$kind/$id?append_to_response=credits").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFacts>()?)
+    http.Client.execute(request("$TMDB_API/$kind/$id?append_to_response=credits").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFacts>()?
 }
 
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Actor { pub name: str, pub role: str }
 
-priv fn key_of(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+pub fn work_of(id: i64) -> Option<Work> needs { sql.Db } fails { sql.Error } {
     let works = sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE id = $id".query_as<Work>()?
-    if works.len() == 0 { .None } else { .Some(work_key(works[0])) }
+    if works.len() == 0 { .None } else { .Some(works[0].clone()) }
 }
+
+priv fn key_of(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } { work_of(id)?.map({ move w => work_key(w) }) }
 
 /// The actors of the item `id`, the most important first.
 pub fn actors_of(id: i64) -> Vec<Actor> needs { sql.Db } fails { sql.Error } {
