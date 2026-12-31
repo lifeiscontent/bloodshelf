@@ -2,7 +2,7 @@ namespace blood_media_e2e
 
 // `run.sh` starts the server on this address with five sample videos.
 const HOME: str = "http://127.0.0.1:8667/"
-const CARD: str = "section:last-child [aria-label^='The Test Card']"
+const CARD: str = "#racks section:last-child [aria-label^='The Test Card']"
 
 test "the library shows each video and the search finds one" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
@@ -11,7 +11,7 @@ test "the library shows each video and the search finds one" {
         // The film with a saved position is in two racks.
         page.locator(".rack li").wait_for_count(6)?
         page.locator("[aria-label='Fractal']").wait_for_text("1 episode")?
-        page.locator(CARD).wait_for_text("1999, 1 min, 720p")?
+        page.locator(CARD).wait_for_text("1 min left")?
         page.by_label("Find a video").fill("test card")?
         page.locator(".rack li").wait_for_count(1)?
         page.by_label("Find a video").fill("nothing")?
@@ -54,15 +54,15 @@ test "a new person starts with an empty history" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
-        page.locator("section:first-child h2").wait_for_text("Keep watching")?
+        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
         page.locator("#who").click()?
         page.locator("#person-name").fill("Ada")?
         page.locator("#add-person button").click()?
         page.locator("#who").wait_for_text("Ada")?
-        page.locator("section:first-child h2").wait_for_text("Shows")?
+        page.locator("#racks section:first-child h2").wait_for_text("Shows")?
         page.locator("#who").click()?
         page.locator("#people-list li:first-child .person").click()?
-        page.locator("section:first-child h2").wait_for_text("Keep watching")?
+        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
         assert page.page_errors()?.is_empty()
     }
 }
@@ -85,8 +85,8 @@ test "the blood level shows the position after a restart" {
         let page = bloodwright.new_context()?.new_page()?
         page.set_viewport(1100, 760)?
         page.goto(HOME)?
-        page.locator("section:first-child h2").wait_for_text("Keep watching")?
-        page.locator("section:first-child .vial").wait_for_attr("aria-label", "The Test Card, 50% watched")?
+        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
+        page.locator("#racks section:first-child .card").wait_for_attr("aria-label", "The Test Card, 50% watched")?
         page.screenshot()?.save("shots/library.png")?
         page.set_viewport(390, 760)?
         assert page.eval<bool>("document.documentElement.scrollWidth <= innerWidth")?

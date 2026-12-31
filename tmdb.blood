@@ -5,8 +5,9 @@
 namespace blood_media
 
 priv const TMDB_API: str = "https://api.themoviedb.org/3/search/"
-/// This host makes the pictures 500 pixels wide.
+/// This host makes the pictures 500 pixels wide, or 1280 pixels for a backdrop.
 priv const TMDB_IMAGES: str = "https://image.tmdb.org/t/p/w500"
+priv const TMDB_BACKDROPS: str = "https://image.tmdb.org/t/p/w1280"
 
 /// A film or a show. All episodes of a show are one work.
 @derive(sql.Row, Eq, Show)
@@ -18,14 +19,14 @@ priv struct Work {
 }
 
 @derive(std.Json)
-priv struct TmdbHit { overview: Option<str>, poster_path: Option<str> }
+priv struct TmdbHit { overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str> }
 
 @derive(std.Json)
 priv struct TmdbAnswer { results: Vec<TmdbHit> }
 
-/// What TMDB knows about a work. Both parts are empty when it does not know the work.
+/// What TMDB knows about a work. The parts are empty when it does not know the work.
 @derive(sql.Row, Eq, Show)
-priv struct TmdbDetails { plot: str, poster: Vec<u8> }
+priv struct TmdbDetails { plot: str, poster: Vec<u8>, backdrop: Vec<u8> }
 
 /// Names a work in the catalogue.
 priv fn work_key(w: Work) -> str {
@@ -47,17 +48,23 @@ priv fn request(url: str) -> http.ClientRequest {
 /// Asks TMDB about `w` and takes the first answer, which is the best match.
 priv fn ask_tmdb(w: Work, token: str) -> TmdbDetails needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let answer = http.Client.execute(request(search_url(w)).with_bearer(token)?)?.filter_status_ok()?.json<TmdbAnswer>()?
-    if answer.results.len() == 0 { return TmdbDetails { plot: "", poster: [] } }
+    if answer.results.len() == 0 { return TmdbDetails { plot: "", poster: [], backdrop: [] } }
     let plot = answer.results[0].overview.clone() ?? ""
-    let .Some(picture) = answer.results[0].poster_path.clone() else { return TmdbDetails { plot, poster: [] } }
-    // The picture is public, thus this request does not contain the token.
-    let poster = http.Client.execute(request("$TMDB_IMAGES$picture"))?.filter_status_ok()?.body
-    TmdbDetails { plot, poster }
+    let poster = get_picture(TMDB_IMAGES, answer.results[0].poster_path)?
+    let backdrop = get_picture(TMDB_BACKDROPS, answer.results[0].backdrop_path)?
+    TmdbDetails { plot, poster, backdrop }
+}
+
+/// Gets a picture, or no bytes when there is none. The pictures are public, thus the request does
+/// not contain the token.
+priv fn get_picture(host: str, name: Option<str>) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    let .Some(picture) = name else { return [] }
+    http.Client.execute(request("$host$picture"))?.filter_status_ok()?.body
 }
 
 priv fn stored_details(w: Work) -> Option<TmdbDetails> needs { sql.Db } fails { sql.Error } {
     let key = work_key(w)
-    let rows = sql"SELECT plot, poster FROM tmdb WHERE work = $key".query_as<TmdbDetails>()?
+    let rows = sql"SELECT plot, poster, backdrop FROM tmdb WHERE work = $key AND backdrop IS NOT NULL".query_as<TmdbDetails>()?
     if rows.len() == 0 { .None } else { .Some(rows[0].clone()) }
 }
 
@@ -68,13 +75,13 @@ pub fn tmdb_details(id: i64) -> Option<TmdbDetails> needs { sql.Db } fails { sql
     stored_details(works[0])?
 }
 
-/// Looks up each work that has no poster or no description. It stops when TMDB refuses the token.
+/// Looks up each work that has no poster, no backdrop or no description. It stops when TMDB refuses the token.
 pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
     let works = sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 ORDER BY title".query_as<Work>()?
     for w in works {
         if stored_details(w)?.is_some() { continue }
-        let own = read_details(w.path) ?? Details { plot: "", has_poster: false }
-        if own.has_poster && own.plot.len() > 0 { continue }
+        let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
+        if own.has_poster && own.has_backdrop && own.plot.len() > 0 { continue }
         let found = ask_tmdb(w, token) catch {
             http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => {
                 std.sys.Stdio.eprintln("error: TMDB_TOKEN is not a correct token")
@@ -87,6 +94,6 @@ pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.s
             },
         }
         let key = work_key(w)
-        let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster) VALUES($key, ${found.plot}, ${found.poster})".exec()?
+        let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${found.plot}, ${found.poster}, ${found.backdrop})".exec()?
     }
 }

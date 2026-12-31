@@ -90,6 +90,8 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 2, name: "watched_at", up: "ALTER TABLE items ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0" },
         sql.Migration { version: 3, name: "file_stamp", up: "ALTER TABLE items ADD COLUMN stamp TEXT NOT NULL DEFAULT ''" },
         sql.Migration { version: 4, name: "people", up: PEOPLE.clone() },
+        // It is NULL when the server did not ask TMDB for the wide picture yet.
+        sql.Migration { version: 5, name: "backdrop", up: "ALTER TABLE tmdb ADD COLUMN backdrop BLOB" },
     ]
 }
 

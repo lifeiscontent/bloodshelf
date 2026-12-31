@@ -10,6 +10,8 @@ priv const IMAGE_ENDS: [str; 4] = [".jpg", ".jpeg", ".png", ".webp"]
 pub struct Details {
     pub plot: str,
     pub has_poster: bool,
+    /// A wide picture without text.
+    pub has_backdrop: bool,
     /// A part comes from TMDB, and the page must say so.
     pub from_tmdb: bool = false,
 }
@@ -32,6 +34,17 @@ priv fn poster_name(names: Vec<str>, name: str) -> Option<str> {
     let base = std.text.ascii_lower_str(stem(name))
     let wanted: Vec<str> = []
     let starts: Vec<str> = ["$base-poster", base.clone(), "poster", "folder"]
+    for s in starts {
+        for end in IMAGE_ENDS { wanted.push("$s$end") }
+    }
+    first_name(names, wanted)
+}
+
+/// Finds the backdrop of the video `name`, with the names that Kodi and Plex use.
+priv fn backdrop_name(names: Vec<str>, name: str) -> Option<str> {
+    let base = std.text.ascii_lower_str(stem(name))
+    let wanted: Vec<str> = []
+    let starts: Vec<str> = ["$base-fanart", "$base-backdrop", "fanart", "backdrop"]
     for s in starts {
         for end in IMAGE_ENDS { wanted.push("$s$end") }
     }
@@ -67,7 +80,7 @@ pub fn read_details(path: str) -> Details needs { std.sys.Fs } fails { std.sys.I
     let plot = if nfo is .Some(n) {
         plot_of(decode_text(std.sys.Fs.read_regular_bounded_nofollow(beside(path, n), MAX_NFO_BYTES)?))
     } else { "" }
-    Details { plot, has_poster: poster_name(names, name).is_some() }
+    Details { plot, has_poster: poster_name(names, name).is_some(), has_backdrop: backdrop_name(names, name).is_some() }
 }
 
 priv fn beside(path: str, name: str) -> str { std.path.join(std.path.parent(path) ?? ".", name) }
@@ -81,7 +94,7 @@ pub fn read_poster(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { st
 /// Gets the details of the item `id`. The files next to the video come before TMDB.
 pub fn item_details(id: i64, path: str) -> Details needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     let d = read_details(path)?
-    if d.has_poster && d.plot.len() > 0 { return d }
+    if d.has_poster && d.has_backdrop && d.plot.len() > 0 { return d }
     let .Some(t) = tmdb_details(id)? else { return d }
     if d.plot.len() == 0 && t.plot.len() > 0 {
         d.plot = t.plot.clone()
@@ -89,6 +102,10 @@ pub fn item_details(id: i64, path: str) -> Details needs { std.sys.Fs, sql.Db } 
     }
     if !d.has_poster && t.poster.len() > 0 {
         d.has_poster = true
+        d.from_tmdb = true
+    }
+    if !d.has_backdrop && t.backdrop.len() > 0 {
+        d.has_backdrop = true
         d.from_tmdb = true
     }
     d
@@ -99,4 +116,13 @@ pub fn item_poster(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sq
     if read_poster(path)? is .Some(own) { return .Some(own) }
     let .Some(t) = tmdb_details(id)? else { return .None }
     .Some(t.poster.clone())
+}
+
+/// Gets the backdrop of the item `id`. The files next to the video come before TMDB.
+pub fn item_backdrop(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if backdrop_name(names_beside(path)?, std.path.file_name(path) ?? "") is .Some(name) {
+        return .Some(std.sys.Fs.read_regular_bounded_nofollow(beside(path, name), MAX_POSTER_BYTES)?.into_vec())
+    }
+    let .Some(t) = tmdb_details(id)? else { return .None }
+    .Some(t.backdrop.clone())
 }

@@ -1,0 +1,65 @@
+/// Lists the streams of a video as HLS, for players that are not a web page: Apple devices, smart
+/// televisions and programs such as VLC. The parts are the same as those of the page.
+namespace blood_media
+
+pub const PLAYLIST_TYPE: str = "application/vnd.apple.mpegurl"
+
+/// The list of the segments of one stream. The addresses are relative to the list.
+pub fn stream_list(info: StreamInfo) -> str {
+    let longest: f64 = 1.0
+    for s in info.segments { longest = longest.max(s.duration) }
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${longest.ceil().to_u64()}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init\"\n"
+    for n in 0..info.segments.len() { out.push("#EXTINF:${std.text.fmt_f64_fixed(info.segments[n].duration, 6)},\n$n\n") }
+    out.push("#EXT-X-ENDLIST\n")
+    out
+}
+
+/// The subtitles are one part, which is as long as the film.
+pub fn subtitle_list(info: StreamInfo, id: str) -> str {
+    let seconds = info.duration.ceil().to_u64()
+    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:$seconds\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:${std.text.fmt_f64_fixed(info.duration, 6)},\n../$id\n#EXT-X-ENDLIST\n"
+}
+
+/// Takes `avc1.64001f` from `video/mp4; codecs="avc1.64001f"`.
+priv fn codecs_of(mime: str) -> str {
+    let parts = mime.split("\"")
+    if parts.len() < 2 { "" } else { parts[1].clone() }
+}
+
+/// A playlist cannot hold quotes or new lines in a name.
+priv fn quoted(name: str) -> str { name.replace("\"", "'").replace("\n", " ").replace("\r", " ") }
+
+priv fn media_line(kind: str, name: str, language: str, first: bool, address: str) -> str {
+    let tongue = if language.len() > 0 { ",LANGUAGE=\"${quoted(language)}\"" } else { "" }
+    let start = if kind == "AUDIO" { ",DEFAULT=${if first { "YES" } else { "NO" }}" } else { ",DEFAULT=NO" }
+    "#EXT-X-MEDIA:TYPE=$kind,GROUP-ID=\"$kind\",NAME=\"${quoted(name)}\"$tongue$start,AUTOSELECT=YES,URI=\"$address\"\n"
+}
+
+/// The first list that a player reads. It names the pictures, each sound and each subtitle track.
+/// `bytes` is the size of the file, which gives the speed that the player needs.
+pub fn film_list(info: StreamInfo, subtitles: [Subtitle], bytes: u64) -> str {
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+    let codecs: Vec<str> = [codecs_of(info.mime)]
+    let count: u64 = 0
+    for s in info.sounds {
+        if s.mime.len() == 0 && !s.converts { continue }
+        count += 1
+        // Two tracks can have the same language and title, but each name must be different.
+        let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
+        let address = if s.mime.len() > 0 { "sound/${s.id}/list.m3u8" } else { "aac/${s.id}/list.m3u8" }
+        out.push(media_line("AUDIO", "$count. $title", s.language, count == 1, address))
+        let codec = if s.mime.len() > 0 { codecs_of(s.mime) } else { "mp4a.40.2" }
+        if !codecs.contains(codec) { codecs.push(codec) }
+    }
+    for n in 0..subtitles.len() {
+        let s = subtitles[n]
+        let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
+        out.push(media_line("SUBTITLES", "${n + 1}. $title", s.language, false, "subtitles/${s.id}/list.m3u8"))
+    }
+    let speed = std.num.max((bytes.to_f64() * 8.0 / info.duration.max(1.0)).to_u64(), 1)
+    out.push("#EXT-X-STREAM-INF:BANDWIDTH=$speed,CODECS=\"${std.text.join(codecs, ",")}\"")
+    if count > 0 { out.push(",AUDIO=\"AUDIO\"") }
+    if subtitles.len() > 0 { out.push(",SUBTITLES=\"SUBTITLES\"") }
+    out.push("\npicture/list.m3u8\n")
+    out
+}
