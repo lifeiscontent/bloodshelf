@@ -33,6 +33,25 @@ priv struct TmdbEpisode { episode_number: i64, name: Option<str>, overview: Opti
 @derive(std.Json)
 priv struct TmdbSeason { episodes: Vec<TmdbEpisode> }
 
+@derive(std.Json)
+priv struct TmdbName { name: str }
+
+@derive(std.Json)
+priv struct TmdbActor { name: str, character: Option<str> }
+
+@derive(std.Json)
+priv struct TmdbHelper { name: str, job: Option<str> }
+
+@derive(std.Json)
+priv struct TmdbCredits { cast: Vec<TmdbActor>, crew: Vec<TmdbHelper> }
+
+/// The complete answer about one work. A film has a collection, and a show has makers.
+@derive(std.Json)
+priv struct TmdbFacts { genres: Vec<TmdbName>, vote_average: Option<f64>, belongs_to_collection: Option<TmdbName>, created_by: Option<Vec<TmdbName>>, credits: Option<TmdbCredits> }
+
+/// The most actors of one work that the catalogue keeps.
+priv const MAX_ACTORS: u64 = 12
+
 /// A season with an episode that has no name in the catalogue.
 @derive(sql.Row)
 priv struct UnnamedSeason { title: str, year: Option<i64>, season: i64 }
@@ -118,10 +137,75 @@ pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.s
         }
         let key = work_key(w)
         let _ = sql"INSERT OR REPLACE INTO tmdb(work, plot, poster, backdrop) VALUES($key, ${found.plot}, ${found.poster}, ${found.backdrop})".exec()?
-        if w.is_show { let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()? }
+        // The table also keeps the ids of the films.
+        let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, $id)".exec()?
     }
+    find_facts(works, token)?
     name_episodes(token)?
 }
+
+/// Gets the genres, the collection and the actors of each work that has none in the catalogue.
+priv fn find_facts(works: Vec<Work>, token: str) needs { http.Client, sql.Db, std.sys.Stdio } fails { sql.Error } {
+    for w in works {
+        let key = work_key(w)
+        if sql"SELECT count(*) FROM facts WHERE work = $key".scalar<i64>()? > 0 { continue }
+        let known = sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()?
+        let found = ask_facts(w, known, token) catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return,
+            e => { if must_stop(w.title, e) { return } else { continue } },
+        }
+        let f = found ?? TmdbFacts { genres: [], vote_average: .None, belongs_to_collection: .None, created_by: .None, credits: .None }
+        let credits = f.credits.clone() ?? TmdbCredits { cast: [], crew: [] }
+        let makers: Vec<str> = [m.name.clone() for m in f.created_by.clone() ?? []]
+        for c in credits.crew { if !w.is_show && c.job == .Some("Director") { makers.push(c.name.clone()) } }
+        let genres: Vec<str> = [g.name.clone() for g in f.genres]
+        let collection = if f.belongs_to_collection is .Some(c) { c.name.clone() } else { "" }
+        let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
+        for n in 0..std.num.min(credits.cast.len(), MAX_ACTORS) {
+            let a = credits.cast[n]
+            let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
+        }
+        let _ = sql"INSERT INTO facts(work, genres, collection, makers, rating) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0})".exec()?
+    }
+}
+
+priv fn ask_facts(w: Work, known: Option<i64>, token: str) -> Option<TmdbFacts> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let id = known ?? (if search(w, token)? is .Some(hit) { hit.id } else { 0i64 })
+    if id == 0 { return .None }
+    let kind = if w.is_show { "tv" } else { "movie" }
+    .Some(http.Client.execute(request("$TMDB_API/$kind/$id?append_to_response=credits").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFacts>()?)
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Actor { pub name: str, pub role: str }
+
+priv fn key_of(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let works = sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE id = $id".query_as<Work>()?
+    if works.len() == 0 { .None } else { .Some(work_key(works[0])) }
+}
+
+/// The actors of the item `id`, the most important first.
+pub fn actors_of(id: i64) -> Vec<Actor> needs { sql.Db } fails { sql.Error } {
+    let .Some(key) = key_of(id)? else { return [] }
+    sql"SELECT name, role FROM actors WHERE work = $key ORDER BY place".query_as<Actor>()?
+}
+
+/// The directors of a film, or the persons who made a show.
+pub fn makers_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(key) = key_of(id)? else { return "" }
+    sql"SELECT makers FROM facts WHERE work = $key".scalar_opt<str>()? ?? ""
+}
+
+/// The ids of all items in which `name` plays.
+pub fn items_with(name: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT i.id FROM actors a JOIN items i ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+        WHERE a.name = $name AND i.missing = 0 ORDER BY i.id
+        """.query_as<ItemId>()?.map({ r => r.id })
+}
+
+@derive(sql.Row, Copy)
+priv struct ItemId { id: i64 }
 
 /// Tells the user about a failure. The result is true when TMDB refuses the token.
 priv fn must_stop(title: str, e: http.ClientError) -> bool needs { std.sys.Stdio } {

@@ -14,6 +14,9 @@ pub struct Details {
     pub has_backdrop: bool,
     /// A part comes from TMDB, and the page must say so.
     pub from_tmdb: bool = false,
+    pub actors: Vec<Actor> = [],
+    /// The directors of a film, or the persons who made a show.
+    pub makers: str = "",
 }
 
 /// Lists the names of the files next to the video at `path`.
@@ -94,6 +97,9 @@ pub fn read_poster(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { st
 /// Gets the details of the item `id`. The files next to the video come before TMDB.
 pub fn item_details(id: i64, path: str) -> Details needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     let d = read_details(path)?
+    d.actors = actors_of(id)?
+    d.makers = makers_of(id)?
+    d.from_tmdb = d.actors.len() > 0 || d.makers.len() > 0
     if d.has_poster && d.has_backdrop && d.plot.len() > 0 { return d }
     let .Some(t) = tmdb_details(id)? else { return d }
     if d.plot.len() == 0 && t.plot.len() > 0 {

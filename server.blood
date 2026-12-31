@@ -166,6 +166,11 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             let .Some(id) = item_id(req) else { return not_found() }
             if remove_person(id)? { http.Response.no_content() } else { http.Response.error_json(409, "last_person", "The last person must stay.") }
         },
+        26 => {
+            let name = ""
+            std.url.decode_segment(req.param(0) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
+            http.Response.json(200, items_with(name)?)
+        },
         12 => http.Response.json(200, make_home(list_items(person_of(req.header("cookie") ?? "")?)?)),
         13 => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -205,6 +210,7 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Post, "/login", LOGIN_ROUTE)?
         b.add(.Get, "/api/home", 12)?
         b.add(.Get, "/api/people", 17)?
+        b.add(.Get, "/api/actors/{name}", 26)?
         b.add(.Get, "/media/{id}/film.m3u8", 20)?
         b.add(.Get, "/media/{id}/backdrop", 22)?
         b.add(.Get, "/media/{id}/still", 23)?

@@ -53,6 +53,22 @@ test "a show opens its seasons, and an episode opens its details" {
     }
 }
 
+test "all films have a page of their own, and Close goes back" {
+    provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
+        let page = bloodwright.new_context()?.new_page()?
+        page.goto(HOME)?
+        page.locator("#racks section:last-child h2 button").click()?
+        page.locator("#browse-title").wait_for_text("Films")?
+        page.locator("#wall [aria-label='Zebra']").click()?
+        page.locator("#title").wait_for_text("Zebra")?
+        page.locator("#back").click()?
+        page.wait_for_function("document.getElementById('browse').open && !document.getElementById('details').open")?
+        page.locator("#browse-close").click()?
+        page.wait_for_function("!document.querySelector('dialog[open]')")?
+        assert page.page_errors()?.is_empty()
+    }
+}
+
 test "a new person starts with an empty history" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?

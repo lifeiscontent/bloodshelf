@@ -61,6 +61,19 @@ CREATE TABLE episodes(
 )
 """
 
+/// The genres, the collection and the actors of a work. `genres` has a comma between two names.
+priv const FACTS: str = """
+CREATE TABLE facts(
+  work TEXT PRIMARY KEY,
+  genres TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  makers TEXT NOT NULL,
+  rating REAL NOT NULL
+);
+CREATE TABLE actors(work TEXT NOT NULL, place INTEGER NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(work, place));
+CREATE INDEX actors_name ON actors(name)
+"""
+
 /// One item, as the API sends it. It does not contain the file path.
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Item {
@@ -86,6 +99,12 @@ pub struct Item {
     /// The name and the description of an episode. They are empty when nobody knows them.
     pub episode_name: str = "",
     pub episode_plot: str = "",
+    /// The names of the genres, with a comma between two names.
+    pub genres: str = "",
+    /// The group of films that this film is in, such as a film and what comes after it.
+    pub collection: str = "",
+    /// From 0 to 10. It is 0 when nobody knows it.
+    pub rating: f64 = 0.0,
 }
 
 @derive(Eq, Show, Copy)
@@ -112,6 +131,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 5, name: "backdrop", up: "ALTER TABLE tmdb ADD COLUMN backdrop BLOB" },
         sql.Migration { version: 6, name: "stills", up: "CREATE TABLE stills(item INTEGER PRIMARY KEY, stamp TEXT NOT NULL, picture BLOB NOT NULL)" },
         sql.Migration { version: 7, name: "episodes", up: EPISODES.clone() },
+        sql.Migration { version: 8, name: "facts", up: FACTS.clone() },
     ]
 }
 
@@ -257,9 +277,11 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
-        COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot
+        COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,
+        COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating
         FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
+        LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)
         WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, items.season, items.episode
         """.query_as<Item>()?
     for i in 0..items.len() {

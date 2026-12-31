@@ -75,6 +75,28 @@ h1 { margin-right: auto; font-size: 1.6rem; font-weight: 800; letter-spacing: -.
 .name { font-size: 1.05rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .words .facts { color: var(--soft); font-size: .82rem; }
 
+/* The page that shows all films or shows, with the genres and the order. */
+#browse { padding: 5.5rem var(--side) 4rem; }
+#browse-title { outline: 0; max-width: 20ch; font-size: clamp(2.4rem, 6vw, 4.6rem); font-weight: 800; line-height: .98; letter-spacing: -.045em; overflow-wrap: anywhere; }
+#browse-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; margin: 1.6rem 0 1.4rem; }
+#genres { flex: 1 1 20rem; display: flex; flex-wrap: wrap; gap: .5rem; }
+.pick { padding: .55rem 1.1rem; border: 0; border-radius: 3rem; background: var(--bench); font-weight: 600; transition: background .2s; }
+.pick:hover { background: var(--shelf); }
+.pick[aria-pressed=true] { background: var(--label); color: var(--ink); }
+#browse-tools label { display: flex; align-items: center; gap: .6rem; color: var(--soft); font-weight: 600; }
+#order { appearance: none; padding: .55rem 2.3rem .55rem 1.1rem; border: 1px solid #ffffff40; border-radius: 3rem; background: var(--night) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23b4c8ca' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 1rem center / .7rem; color: var(--label); }
+#wall { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(8.2rem, 13.5vw, 12.5rem), 1fr)); gap: 1rem .9rem; }
+#wall .card { width: 100%; }
+#racks h2 button { padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; }
+#racks h2 button span { color: var(--soft); font-size: .95rem; font-weight: 600; letter-spacing: 0; }
+#racks h2 button:hover span { color: var(--label); }
+.link { padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-decoration-color: #ffffff59; text-underline-offset: .25em; }
+.link:hover { text-decoration-color: currentColor; }
+#more { display: grid; grid-template-columns: auto 1fr; gap: .55rem 1.2rem; max-width: 60ch; margin: 1.3rem 0 0; }
+#more:empty { display: none; }
+#more dt { color: var(--soft); }
+#more dd { margin: 0; }
+
 /* The vial: a glass tube whose blood level shows how much of the video you watched. */
 .vial { position: absolute; z-index: 1; right: .55rem; bottom: .55rem; width: .6rem; height: 42%; overflow: hidden; border: 1.5px solid var(--glass); border-top-width: 0; border-radius: 1px 1px 1rem 1rem; background: #0a1a1e99; }
 .vial i { position: absolute; inset: auto 0 0; height: var(--fill); background: var(--blood); }
@@ -189,12 +211,14 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 <body>
 <header><h1>Blood Media</h1><input id="find" type="search" autocomplete="off" aria-label="Find a video" placeholder="Find a video"><button id="who" type="button">Home</button></header>
 <main><p id="note" role="status" hidden></p><section id="hero" class="scene" aria-labelledby="hero-name" hidden></section><div id="racks"></div></main>
+<dialog id="browse" aria-labelledby="browse-title"><div class="bar"><button id="browse-close" class="round" type="button">Close</button></div><h2 id="browse-title" tabindex="-1" autofocus></h2>
+<div id="browse-tools"><div id="genres" role="group" aria-label="Genre"></div><label>Order<select id="order"><option value="name">Name</option><option value="new">Added last</option><option value="year">Year</option><option value="rating">Rating</option></select></label></div><ul id="wall"></ul></dialog>
 <dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" class="round" type="button">Close</button></div><div id="series-scene" class="scene"><div><h2 id="series-title"></h2><p id="series-facts"></p><p id="series-plot"></p><div class="actions"><button id="series-go" class="solid" type="button" autofocus></button></div></div></div><div id="seasons" class="sheet-series"></div></dialog>
 <dialog id="people" aria-labelledby="people-title"><div class="bar"><button id="people-close" class="round" type="button">Close</button></div>
 <div class="crowd"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
 <form id="add-person"><label>Add a person<input id="person-name" maxlength="40" autocomplete="off" required></label><button class="plain">Add</button><p id="person-note" role="alert"></p></form></div></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" class="round" type="button">Close</button></div>
-<div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
+<div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><dl id="more"></dl><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
 <dialog id="player" aria-labelledby="now"><div id="stage"><video id="video" playsinline></video><div id="wait" role="status" aria-label="Loading"></div>
 <div id="top"><h2 id="now"></h2><button id="close" class="round" type="button">Close</button></div>
 <div id="controls"><div id="line"><div id="peek" hidden><img id="peek-picture" alt="" hidden><span id="peek-time"></span></div><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Position"><span id="clock"></span></div>
@@ -208,7 +232,7 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 <div id="next" role="status" hidden><p id="next-name"></p><div class="actions"><button id="next-play" class="solid" type="button">Play now</button><button id="next-stop" class="plain" type="button">Stop here</button></div></div></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next"), people = $("people");
+const video = $("video"), player = $("player"), details = $("details"), series = $("series"), next = $("next"), people = $("people"), browse = $("browse");
 let home = { up_next: [], shows: [], films: [] }, current = null, opened = null, shownSeries = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
@@ -332,7 +356,7 @@ function showCard(s) {
   const facts = `${seasons > 1 ? `${seasons} seasons, ` : ""}${n} ${n > 1 ? "episodes" : "episode"}`;
   return cardOf(s.title, facts, seen, s.episodes[0].id, false, card => showSeries(s, card));
 }
-function rackOf(title, cards) {
+function rackOf(title, cards, all) {
   const section = el("section", title === "Found videos" ? "found" : ""), shelf = el("div", "shelf"), ul = el("ul", "rack");
   const slide = (cls, text, label, way) => {
     const b = el("button", `slide ${cls}`, text);
@@ -347,7 +371,15 @@ function rackOf(title, cards) {
   new ResizeObserver(ends).observe(ul);
   ul.append(...cards);
   shelf.append(ul, back, on);
-  section.append(el("h2", "", title), shelf);
+  const heading = el("h2", "", all ? "" : title);
+  if (all) {
+    const b = el("button", "", `${title} `);
+    b.type = "button";
+    b.append(el("span", "", "See all"));
+    b.onclick = all;
+    heading.append(b);
+  }
+  section.append(heading, shelf);
   return section;
 }
 
@@ -392,12 +424,84 @@ function draw() {
   const items = [...home.films, ...home.shows.flatMap(s => s.episodes)];
   const racks = q
     ? [["Found videos", items.filter(i => `${nameOf(i)} ${i.episode_name}`.toLowerCase().includes(q)).map(itemCard(false))]]
-    : [["Keep watching", home.up_next.map(itemCard(true))], ["Shows", home.shows.map(showCard)], ["Films", home.films.map(itemCard(false))]];
+    : [["Keep watching", home.up_next.map(itemCard(true))], ...newRack(), ["Shows", home.shows.map(showCard), () => openBrowse({ title: "Shows", works: () => worksOf().filter(w => w.show) })], ["Films", home.films.map(itemCard(false)), () => openBrowse({ title: "Films", works: () => worksOf().filter(w => !w.show) })], ...genreRacks()];
   const shown = racks.filter(([, cards]) => cards.length);
   if (q) { heroTurn++; drawHero(null); } else pickHero([...home.up_next, ...home.films, ...home.shows.map(s => s.episodes[0])]);
-  $("racks").replaceChildren(...shown.map(([title, cards]) => rackOf(title, cards)));
+  $("racks").replaceChildren(...shown.map(([title, cards, all]) => rackOf(title, cards, all)));
   $("note").hidden = shown.length > 0;
   $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then wait half a minute.";
+}
+
+// A work is a film or a complete show.
+function worksOf() {
+  const work = (i, show) => ({ name: show ? show.title : i.title, first: i, show, ids: show ? show.episodes.map(e => e.id) : [i.id], added: show ? Math.max(...show.episodes.map(e => e.id)) : i.id, genres: i.genres ? i.genres.split(", ") : [], collection: i.collection, card: () => show ? showCard(show) : itemCard(false)(i) });
+  return [...home.films.map(i => work(i)), ...home.shows.map(s => work(s.episodes[0], s))];
+}
+const ORDERS = {
+  name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+  new: (a, b) => b.added - a.added,
+  year: (a, b) => (b.first.year || 0) - (a.first.year || 0) || ORDERS.name(a, b),
+  rating: (a, b) => b.first.rating - a.first.rating || ORDERS.name(a, b),
+};
+// A small library is easy to see at once. These racks are for a larger one.
+function newRack() {
+  const works = worksOf();
+  return works.length < 12 ? [] : [["Added last", works.sort(ORDERS.new).slice(0, 20).map(w => w.card())]];
+}
+function genreRacks() {
+  const all = new Map();
+  for (const w of worksOf()) for (const g of w.genres) all.set(g, [...(all.get(g) || []), w]);
+  return [...all].filter(([, works]) => works.length >= 6).sort((a, b) => b[1].length - a[1].length).slice(0, 6)
+    .map(([g, works]) => [g, works.sort(ORDERS.rating).slice(0, 20).map(w => w.card()), () => openBrowse({ title: "All videos", works: worksOf, genre: g })]);
+}
+
+// `view` has a title, the works, and the chosen genre.
+let view = null;
+function openBrowse(next) {
+  view = next;
+  $("order").value = recall("order") || "name";
+  if (browse.open) history.go(layers.indexOf(browse) - layers.length + 1); // The page is below this one.
+  else openLayer(browse);
+  fillBrowse();
+  browse.scrollTop = 0;
+}
+function fillBrowse() {
+  const works = view.works(), genres = [...new Set(works.flatMap(w => w.genres))].sort();
+  if (!genres.includes(view.genre)) view.genre = "";
+  $("browse-title").textContent = view.title;
+  const pick = (name, genre) => {
+    const b = el("button", "pick", name);
+    b.type = "button";
+    b.setAttribute("aria-pressed", view.genre === genre);
+    b.onclick = () => { view.genre = genre; fillBrowse(); [...$("genres").children].find(c => c.textContent === name)?.focus(); };
+    return b;
+  };
+  $("genres").replaceChildren(...(genres.length > 1 ? [pick("All genres", ""), ...genres.map(g => pick(g, g))] : []));
+  $("wall").replaceChildren(...works.filter(w => !view.genre || w.genres.includes(view.genre)).sort(ORDERS[$("order").value] || ORDERS.name).map(w => w.card()));
+}
+$("order").onchange = () => { keep("order", $("order").value); fillBrowse(); };
+$("browse-close").onclick = () => history.back();
+async function browseActor(name) {
+  try {
+    const res = await fetch(`/api/actors/${encodeURIComponent(name)}`);
+    if (!res.ok) return;
+    const ids = new Set(await res.json());
+    openBrowse({ title: name, works: () => worksOf().filter(w => w.ids.some(id => ids.has(id))) });
+  } catch { /* The details stay open. */ }
+}
+// The genres, the collection and the actors. Each one leads to the works that share it.
+function fillMore(i, found) {
+  const list = $("more"), link = (name, act) => { const b = el("button", "link", name); b.type = "button"; b.onclick = act; return b; };
+  const row = (name, parts) => {
+    const dd = el("dd");
+    parts.forEach((p, n) => dd.append(n ? ", " : "", p));
+    list.append(el("dt", "", name), dd);
+  };
+  list.replaceChildren();
+  if (i.genres) { const names = i.genres.split(", "); row(names.length > 1 ? "Genres" : "Genre", names.map(g => link(g, () => openBrowse({ title: "All videos", works: worksOf, genre: g })))); }
+  if (worksOf().filter(w => i.collection && w.collection === i.collection).length > 1) row("Part of", [link(i.collection, () => openBrowse({ title: i.collection, works: () => worksOf().filter(w => w.collection === i.collection) }))]);
+  if (found?.makers) row(i.season == null ? "Director" : "Made by", [found.makers]);
+  if (found?.actors.length) row("With", found.actors.slice(0, 8).map(a => link(a.name, () => browseActor(a.name))));
 }
 
 function showSeries(s, card) { growLayer(series, card, () => fillSeries(s)); series.scrollTop = 0; }
@@ -451,6 +555,7 @@ async function fillDetails(i) {
   $("facts").textContent = [i.episode_name ? nameOf(i) : "", factsOf(i)].filter(Boolean).join(", ");
   $("plot").textContent = i.episode_plot;
   $("credit").hidden = true;
+  fillMore(i);
   $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
   $("again").hidden = !i.resume_ms;
   $("start").onclick = () => play(i);
@@ -461,7 +566,8 @@ async function fillDetails(i) {
     const found = await res.json();
     if (opened !== i) return;
     $("plot").textContent = i.episode_plot || found.plot;
-    $("credit").hidden = !found.from_tmdb && !i.episode_name;
+    fillMore(i, found);
+    $("credit").hidden = !found.from_tmdb && !i.episode_name && !i.genres;
   } catch { /* The page still shows what the library knows. */ }
 }
 
@@ -755,6 +861,7 @@ async function load() {
     shownHome = text;
     home = JSON.parse(text);
     draw();
+    if (browse.open) fillBrowse();
   } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
 }
 
