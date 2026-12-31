@@ -19,11 +19,16 @@ test "the library shows each video and the search finds one" {
     }
 }
 
-test "a vial opens the player with the stream of that video" {
+test "a vial opens the details, and then the player with the stream of that video" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
         page.locator(CARD).click()?
+        page.locator("#plot").wait_for_text("Bars & tones.")?
+        page.wait_for_function("document.querySelector('#art img')?.naturalWidth === 320")?
+        page.set_viewport(1100, 760)?
+        page.screenshot()?.save("shots/details.png")?
+        page.locator("#start").click()?
         page.wait_for_function("document.getElementById('player').open")?
         assert page.eval<str>("document.getElementById('video').getAttribute('src')")?.starts_with("/media/")
         page.by_role("button").named("Close").click()?
@@ -38,6 +43,7 @@ test "the player says when the browser cannot play an MKV file" {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
         page.locator("#rack li:nth-child(3) .vial").click()?
+        page.locator("#start").click()?
         page.locator("#now").wait_for_text("Your browser cannot play Zebra (h264, aac).")?
         assert page.page_errors()?.is_empty()
     }
@@ -49,7 +55,7 @@ test "the blood level shows the position after a restart" {
         let page = bloodwright.new_context()?.new_page()?
         page.set_viewport(1100, 760)?
         page.goto(HOME)?
-        page.locator(CARD).wait_for_attr("aria-label", "Play The Test Card, 50% watched")?
+        page.locator(CARD).wait_for_attr("aria-label", "The Test Card, 50% watched")?
         page.screenshot()?.save("shots/library.png")?
         page.set_viewport(390, 760)?
         assert page.eval<bool>("document.documentElement.scrollWidth <= innerWidth")?

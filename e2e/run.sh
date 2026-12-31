@@ -36,6 +36,8 @@ wait "$making_card"
 # This film starts at 10 s in the file, and its sound starts 23 ms before its picture.
 cp late.mkv "$work/videos/Zulu.mkv"
 printf '1\n00:00:01,000 --> 00:00:02,500\n<i>Look</i>, a zebra.\n' >"${card%.mp4}.fr.srt"
+"$bmpeg" -v error -f lavfi -i testsrc=s=320x480:r=1:d=1 -frames:v 1 "${card%.mp4}-poster.png"
+printf '<movie><plot>Bars &amp; tones.</plot></movie>' >"${card%.mp4}.nfo"
 head -c 5000 "$card" >"$work/videos/broken.mp4"
 
 start

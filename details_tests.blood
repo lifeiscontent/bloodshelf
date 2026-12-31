@@ -1,0 +1,14 @@
+namespace blood_media
+
+test "the poster of the video comes before the poster of the directory" {
+    assert poster_name(["Poster.JPG", "Film-poster.png", "Film.mp4"], "Film.mp4") == .Some("Film-poster.png")
+    assert poster_name(["Poster.JPG", "Film.mp4"], "Film.mp4") == .Some("Poster.JPG")
+    assert poster_name(["Other-poster.jpg", "Film.mp4"], "Film.mp4") == .None
+}
+
+test "the plot of an NFO file is plain text" {
+    assert plot_of("<movie><plot> Tom &amp; Ada&apos;s &lt;day&gt; </plot></movie>") == "Tom & Ada's <day>"
+    assert plot_of("<plot><![CDATA[A & B]]></plot>") == "A & B"
+    assert plot_of("<movie><plot>cut") == ""
+    assert plot_of("https://example.com/") == ""
+}

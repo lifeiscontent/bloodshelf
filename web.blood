@@ -34,16 +34,32 @@ dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .bar button { padding: .55rem 1rem; border: 0; border-radius: 3px; background: var(--label); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
 .bar button:focus-visible { outline-color: #fff; }
 video { width: 100%; height: 100%; }
+#details[open] { display: block; overflow-y: auto; background: var(--bench); color: var(--ink); }
+#details .bar { justify-content: flex-end; }
+#details .bar button { background: var(--ink); color: var(--label); }
+#details .bar button:focus-visible { outline-color: var(--ink); }
+.sheet { display: grid; grid-template-columns: minmax(11rem, 22rem) minmax(0, 38rem); gap: 2rem clamp(1.5rem, 5vw, 4.5rem); align-items: start; padding: 1rem clamp(1rem, 5vw, 4rem) 4rem; }
+#art { display: grid; justify-items: center; }
+#art img { display: block; width: 100%; border: 2px solid var(--ink); border-radius: 6px; }
+#art .vial { width: 12rem; height: 27rem; border-radius: 6px 6px 6rem 6rem; cursor: default; }
+.sheet h2 { margin: 0; font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 800; line-height: 1; letter-spacing: -.035em; overflow-wrap: anywhere; }
+#plot { max-width: 60ch; font-size: 1.15rem; line-height: 1.55; white-space: pre-line; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.75rem; }
+.actions button { padding: .85rem 1.75rem; border: 2px solid var(--blood); border-radius: 3px; background: var(--blood); color: var(--label); font: inherit; font-size: 1.15rem; font-weight: 700; cursor: pointer; }
+.actions #again { background: transparent; color: var(--blood); }
+@media (max-width: 40rem) { .sheet { grid-template-columns: minmax(0, 1fr); } #art { justify-items: start; } #art img { width: min(60vw, 14rem); } #art .vial { width: 7rem; height: 13rem; } }
 </style>
 </head>
 <body>
 <header><h1>Blood Media</h1><label>Find a video<input id="find" type="search" autocomplete="off"></label></header>
 <main><p id="note" role="status">Loading the library.</p><ul id="rack"></ul></main>
+<dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" type="button">Close</button></div>
+<div class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><div class="actions"><button id="start" type="button"></button><button id="again" type="button">Start over</button></div></div></div></dialog>
 <dialog id="player" aria-labelledby="now"><div class="bar"><h2 id="now"></h2><button id="close" type="button">Close</button></div><video id="video" controls playsinline></video></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const video = $("video"), player = $("player");
-let items = [], current = null, savedAt = 0, stream = null;
+const video = $("video"), player = $("player"), details = $("details");
+let items = [], current = null, opened = null, savedAt = 0, stream = null;
 
 const pad = n => String(n).padStart(2, "0");
 function nameOf(i) { return i.season == null ? i.title : `${i.title} S${pad(i.season)}E${pad(i.episode)}`; }
@@ -55,24 +71,59 @@ function lengthOf(ms) {
 }
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
 
+function seenOf(i) { return i.duration_ms > 0 ? Math.min(100, Math.round(i.position_ms / i.duration_ms * 100)) : 0; }
+function factsOf(i) { return [i.year, lengthOf(i.duration_ms), i.height ? i.height + "p" : "", i.audio_codec.endsWith("no sound") ? "no sound" : ""].filter(Boolean).join(", "); }
+function clockOf(ms) {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
 function draw() {
   const q = $("find").value.trim().toLowerCase();
   const shown = items.filter(i => nameOf(i).toLowerCase().includes(q));
   $("rack").replaceChildren(...shown.map(i => {
     const li = el("li"), b = el("button", "vial"), tag = el("span", "tag"), level = el("span", "level");
-    const seen = i.duration_ms > 0 ? Math.min(100, Math.round(i.position_ms / i.duration_ms * 100)) : 0;
+    const seen = seenOf(i);
     level.style.setProperty("--fill", seen + "%");
-    const facts = [i.year, lengthOf(i.duration_ms), i.height ? i.height + "p" : "", i.audio_codec.endsWith("no sound") ? "no sound" : ""].filter(Boolean).join(", ");
-    tag.append(el("span", "name", nameOf(i)), el("span", "facts", facts));
+    tag.append(el("span", "name", nameOf(i)), el("span", "facts", factsOf(i)));
     b.type = "button";
-    b.setAttribute("aria-label", `Play ${nameOf(i)}${seen ? `, ${seen}% watched` : ""}`);
+    b.setAttribute("aria-label", `${nameOf(i)}${seen ? `, ${seen}% watched` : ""}`);
     b.append(level, tag);
-    b.onclick = () => play(i);
+    b.onclick = () => showDetails(i);
     li.append(b);
     return li;
   }));
   $("note").hidden = shown.length > 0;
   $("note").textContent = items.length ? "No video has that name." : "The library is empty. Add MP4 or MKV files to the directory, then start the server again.";
+}
+
+async function showDetails(i) {
+  opened = i;
+  const vial = el("div", "vial"), level = el("span", "level");
+  level.style.setProperty("--fill", seenOf(i) + "%");
+  vial.append(level);
+  $("art").replaceChildren(vial);
+  $("title").textContent = nameOf(i);
+  $("facts").textContent = factsOf(i);
+  $("plot").textContent = "";
+  $("start").textContent = i.resume_ms ? `Resume at ${clockOf(i.resume_ms)}` : "Play";
+  $("again").hidden = !i.resume_ms;
+  $("start").onclick = () => { details.close(); play(i); };
+  $("again").onclick = () => { details.close(); play({ ...i, resume_ms: 0 }); };
+  details.showModal();
+  $("start").focus();
+  try {
+    const res = await fetch(`/api/items/${i.id}/details`);
+    if (!res.ok || opened !== i) return;
+    const found = await res.json();
+    if (opened !== i) return;
+    $("plot").textContent = found.plot;
+    if (!found.has_poster) return;
+    const img = el("img");
+    img.alt = `Poster of ${nameOf(i)}`;
+    img.onload = () => { if (opened === i) $("art").replaceChildren(img); };
+    img.src = `/media/${i.id}/poster`;
+  } catch { /* The page still shows what the library knows. */ }
 }
 
 function play(i) {
@@ -196,6 +247,7 @@ video.onpause = save;
 video.onerror = () => { if (current) $("now").textContent = `Your browser cannot play ${nameOf(current)} (${current.video_codec}, ${current.audio_codec || "no audio"}).`; };
 addEventListener("pagehide", save);
 $("find").oninput = draw;
+$("back").onclick = () => details.close();
 $("close").onclick = () => player.close();
 player.onclose = () => { save(); current = null; if (stream?.url) URL.revokeObjectURL(stream.url); stream = null; video.replaceChildren(); video.removeAttribute("src"); video.load(); load(); };
 load();
