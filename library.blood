@@ -161,7 +161,16 @@ pub fn item_path(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"SELECT path FROM items WHERE id = $id AND missing = 0".scalar_opt<str>()?
 }
 
-/// Saves a watch position. The result is false when the item does not exist.
+@derive(sql.Row, Copy)
+priv struct Watched {
+    position_ms: i64,
+    duration_ms: i64,
+}
+
+/// Saves a watch position. See `position_to_save`. The result is false when the item does not exist.
 pub fn save_position(id: i64, position_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE items SET position_ms = $position_ms WHERE id = $id".exec()? > 0
+    let rows = sql"SELECT position_ms, duration_ms FROM items WHERE id = $id".query_as<Watched>()?
+    if rows.len() == 0 { return false }
+    let position = position_to_save(rows[0].position_ms, position_ms, rows[0].duration_ms)
+    sql"UPDATE items SET position_ms = $position WHERE id = $id".exec()? > 0
 }

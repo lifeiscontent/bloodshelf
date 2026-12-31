@@ -6,14 +6,23 @@ priv const REWIND_MS: i64 = 5_000
 /// The longest ending that counts as finished.
 priv const MAX_ENDING_MS: i64 = 180_000
 
-/// Decides where playback starts, in milliseconds.
+/// Tells if a video is finished at `position_ms`.
 ///
-/// `position_ms` is the last saved position. `duration_ms` is 0 when it is unknown, and then the
-/// video never counts as finished. A video is finished in its last 5%, but not earlier than
-/// 3 minutes before the end.
-pub fn resume_at(position_ms: i64, duration_ms: i64) -> i64 {
-    if position_ms < BARELY_BEGUN_MS { return 0 }
+/// A video is finished in its last 5%, but not earlier than 3 minutes before the end.
+/// `duration_ms` is 0 when it is unknown, and then the video is never finished.
+priv fn is_finished(position_ms: i64, duration_ms: i64) -> bool {
     let ending = std.num.min(duration_ms / 20, MAX_ENDING_MS)
-    if duration_ms > 0 && position_ms >= duration_ms - ending { return 0 }
+    duration_ms > 0 && position_ms >= duration_ms - ending
+}
+
+/// Decides where playback starts, in milliseconds. `position_ms` is the last saved position.
+pub fn resume_at(position_ms: i64, duration_ms: i64) -> i64 {
+    if position_ms < BARELY_BEGUN_MS || is_finished(position_ms, duration_ms) { return 0 }
     position_ms - REWIND_MS
+}
+
+/// Decides which position to save. A short look at a finished video does not make it unfinished.
+pub fn position_to_save(saved_ms: i64, new_ms: i64, duration_ms: i64) -> i64 {
+    if new_ms < BARELY_BEGUN_MS && is_finished(saved_ms, duration_ms) { return saved_ms }
+    new_ms
 }

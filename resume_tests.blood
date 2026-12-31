@@ -20,3 +20,13 @@ test "an episode is finished in its last 5 percent" {
 test "a video of unknown length is never finished" {
     assert resume_at(500 * MINUTE, 0) == 500 * MINUTE - 5_000
 }
+
+test "a finished video stays finished until 30 seconds of a new viewing" {
+    let end = 120 * MINUTE
+    assert position_to_save(end, 29_999, end) == end
+    assert position_to_save(end, 30_000, end) == 30_000
+}
+
+test "a video that is not finished can go back to its start" {
+    assert position_to_save(60 * MINUTE, 2_000, 120 * MINUTE) == 2_000
+}
