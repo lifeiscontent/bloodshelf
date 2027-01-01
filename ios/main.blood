@@ -16,6 +16,10 @@ extern service Phone {
     /// 0 is a pause, and 1 goes on. A negative `to_ms` is no new place.
     fn hush(go: bool, to_ms: i64) = "media_phone_hush"
     fn silence() = "media_phone_silence"
+    /// Changes the queue, and the song that plays goes on. `lines` is the same as for `listen`.
+    fn queue(lines: [u8], at: u64) = "media_phone_queue"
+    /// 0 is no repeat, 1 repeats all songs, and 2 repeats one song.
+    fn again(how: u32) = "media_phone_again"
     fn is_tablet() -> bool = "media_phone_is_tablet"
 }
 
@@ -169,16 +173,22 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
 priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
     match o {
         .Hear => {
-            let text = ""
-            for t in a.s.ear[0].tunes { text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\n") }
-            Phone.listen(std.bytes.of_str(text), a.s.ear[0].at, std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
+            Phone.listen(song_lines(a.s.ear[0].tunes), a.s.ear[0].at, std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
         },
         .HearOn => Phone.hush(true, -1),
         .HearOff => Phone.hush(false, -1),
         .HearAt { seconds } => Phone.hush(a.s.ear[0].playing, (seconds * 1000.0).to_i64()),
         .Silence => Phone.silence(),
+        .Queue => { if a.s.ear.len() > 0 { Phone.queue(song_lines(a.s.ear[0].tunes), a.s.ear[0].at) } },
+        .Again => Phone.again(match a.s.again { .No => 0, .All => 1, .One => 2 }),
         _ => {},
     }
+}
+
+priv fn song_lines(tunes: [bloodshelf_client.Tune]) -> Vec<u8> {
+    let text = ""
+    for t in tunes { text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\n") }
+    std.bytes.of_str(text)
 }
 
 priv fn plain(text: str) -> str { text.replace("\t", " ").replace("\n", " ") }
@@ -271,7 +281,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     } else if ev.kind == ENDED {
         at_position(mut a, ev.a)
         bloodshelf_client.save(a.s, mut a.line)
-        if a.s.film.len() > 0 { a.line.ask(.Next { id: a.s.film[0].item.id }) }
+        bloodshelf_client.film_over(mut a.s, mut a.line)
     } else if ev.kind == CLOSED {
         at_position(mut a, ev.a)
         bloodshelf_client.save(a.s, mut a.line)

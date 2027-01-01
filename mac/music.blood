@@ -19,6 +19,14 @@ priv fn hear(s: bloodshelf_client.State, to: bloodshelf_client.Server, silent: b
     if songs.len() > 0 { songs[0].play() }
 }
 
+/// Closes the song that opened before its time, because a different one comes now.
+priv fn forget_next(mut songs: Vec<Film>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    while songs.len() > 1 {
+        let next: Option<Film> = try songs.pop_linear()
+        if move next is .Some(f) { f.close() }
+    }
+}
+
 /// Looks at the player, and goes to the next song. The result is true when the pages look different now.
 priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Line, silent: bool, mut songs: Vec<Film>) -> bool needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     if songs.is_empty() || s.ear.is_empty() { return false }

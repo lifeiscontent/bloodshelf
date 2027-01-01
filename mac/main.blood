@@ -218,6 +218,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 .HearOff => { if songs.len() > 0 { songs[0].pause() } },
                 .HearAt { seconds } => { if songs.len() > 0 { songs[0].seek(seconds) } },
                 .Silence => close_all(mut songs),
+                .Queue | .Again => forget_next(mut songs),
                 .Folder => {
                     if choose_folder(start.folder, s.own.folder) is .Some(folder) {
                         if folder != s.own.folder { s.pages.clear() }
@@ -282,7 +283,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 s.film[0].playing = false
                 s.film[0].position = s.film[0].length
                 bloodshelf_client.save(s, mut l)
-                if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
+                bloodshelf_client.film_over(mut s, mut l)
                 w.invalidate()
             }
         }

@@ -55,6 +55,8 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
                 let (word, viewing) = match viewing_of(s, i.id) { .Some(w) => (join_word(w), w.id), .None => ("Watch together", 0i64) }
                 button_as(mut v, "together", "person.2.fill", word, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing })
             }
+            let keep: Msg = .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } }
+            if phone { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
         }
         if is_owner(s) && !phone { owner_buttons(mut v, i) }
     }
@@ -161,6 +163,7 @@ priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32, phone: bool) {
             write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "${length_text(e.duration_ms - e.resume_ms)} left" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.5), QUIET)
             if e.episode_plot.len() > 0 && !phone { prose(mut v, "plot", shorten(one_line(e.episode_plot), 190), 13.5, QUIET) }
         }
+        small_icon(mut v, "keep", "Add episode ${e.episode ?? 0} to a playlist", "plus", .Ask { ask: .Keep { what: .Video { id: e.id } } })
     }
 }
 

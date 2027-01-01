@@ -33,6 +33,7 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     take_music(mut s, [])
+    take_playlists(mut s, [])
     take_albums(mut s, [])
     s.sets.clear()
     close_viewer(mut s)
@@ -63,6 +64,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if new {
                 l.ask(.People)
                 l.ask(.Music)
+                l.ask(.Playlists)
                 l.ask(.Albums)
             }
             return new
@@ -90,10 +92,13 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Denied { note } => {
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } {
                 // A wrong secret goes away. A name stays, thus the person can correct it.
-                let one = if s.pages[s.pages.len() - 1] == (Page.Form { ask: .Add }) { s.form.one.clone() } else { "" }
+                let one = if s.pages[s.pages.len() - 1] is .Form { ask: .Add | .Keep { .. } | .NameList { .. } } { s.form.one.clone() } else { "" }
                 s.form = Form { one, note: move note }
                 s.orders.push(.Focus)
-            } else { s.account.note = move note }
+            } else {
+                if !(s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account) { tell_person(mut s, note) }
+                s.account.note = move note
+            }
         },
         .Devices { devices, invites } => {
             s.account.devices = move devices
@@ -108,8 +113,15 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             }
         },
         .Done { deed, code } => {
+            // The person can be on a different page already.
+            if deed is .SetList { .. } { l.ask(.Playlists); return false }
             s.form = Form {}
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
+            if deed is .NewList { .. } | .MoreInList { .. } | .NameList { .. } | .DropList { .. } {
+                tell_person(mut s, note_of(deed))
+                l.ask(.Playlists)
+                return false
+            }
             s.account.note = note_of(deed)
             s.account.code = move code
             if deed is .Age { .. } || deed is .Discard { .. } || deed is .PutBack { .. } { l.ask(.Home) }
@@ -203,6 +215,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             } else if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
         },
         .Music { music } => take_music(mut s, move music),
+        .Playlists { playlists } => take_playlists(mut s, move playlists),
         .Albums { albums } => {
             take_albums(mut s, move albums)
             // A library with only photos shows them at once.
@@ -286,7 +299,7 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let size = w.vp()
     let was = s.size
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else if at_photos(s) { w.scroll_of(photos_place(0)) } else if top is .Some(.Album { id }) { w.scroll_of(photos_place(id)) } else { s.wall_at }
+    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else if top is .Some(.Playlist { id }) { w.scroll_of(ui.key("root").child("list-$id")) } else if at_photos(s) { w.scroll_of(photos_place(0)) } else if top is .Some(.Album { id }) { w.scroll_of(photos_place(id)) } else { s.wall_at }
     let low = match top {
         .Some(.Details { id }) => w.scroll_of(details_place(s, id)) > 60.0,
         .Some(.Show { id }) => w.scroll_of(details_place(s, id)) > 60.0,
@@ -298,6 +311,7 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     }
     s.size = size
     fit_photos(mut s)
+    if forget_told(mut s) { w.invalidate() }
     if size == was && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
     s.wall_at = wall_at
     w.invalidate()
@@ -383,11 +397,16 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Music => {
             l.ask(.Music)
+            l.ask(.Playlists)
             .Nothing
         },
         .Photos { id } => {
             if id == 0 { l.ask(.Albums) }
             l.ask(.Photos { id })
+            .Nothing
+        },
+        .Deeds => {
+            for deed in move std.mem.replace(mut s.deeds, []) { l.ask(.Do { deed }) }
             .Nothing
         },
         .Matches => {
@@ -404,7 +423,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
             .Nothing
         },
-        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence => .Player,
+        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
     }
 }
 

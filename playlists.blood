@@ -1,0 +1,123 @@
+/// The playlists. Each person has their own, and a playlist has songs or videos.
+namespace bloodshelf
+
+priv const PLAYLISTS_ROUTE: u32 = 90
+priv const NEW_PLAYLIST_ROUTE: u32 = 91
+priv const PLAYLIST_ROUTE: u32 = 92
+priv const MORE_ROUTE: u32 = 93
+priv const NO_PLAYLIST_ROUTE: u32 = 94
+
+/// `at` gives the order. A song can be in a playlist two times.
+priv const PLAYLISTS: str = """
+CREATE TABLE playlists(id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE playlist_parts(playlist INTEGER NOT NULL, at INTEGER NOT NULL, what INTEGER NOT NULL, PRIMARY KEY(playlist, at))
+"""
+
+priv const LONGEST_NAME: u64 = 100
+priv const MOST_TITLES: u64 = 5000
+priv const MOST_PLAYLISTS: i64 = 500
+
+/// `kind` is `music` or `video`. `parts` has the ids of the songs or of the videos.
+@derive(std.Json, Eq, Show)
+pub struct Playlist { pub id: i64, pub kind: str, pub name: str, pub parts: Vec<i64> }
+
+@derive(std.Json)
+priv struct NewPlaylist { kind: str = "music", name: str, parts: Vec<i64> = [] }
+
+/// Without `name` or `parts`, they stay as they are.
+@derive(std.Json)
+priv struct PlaylistChange { name: Option<str> = .None, parts: Option<Vec<i64>> = .None }
+
+@derive(std.Json)
+priv struct MoreParts { parts: Vec<i64> }
+
+@derive(sql.Row)
+priv struct PlaylistRow { id: i64, kind: str, name: str }
+
+@derive(sql.Row)
+priv struct PartRow { at: i64, what: i64, seen: bool }
+
+/// The parts of a playlist. `seen` is false for a part that is not in the library now, or that the person must not see.
+priv fn parts_in(id: i64, kind: str, person: i64) -> Vec<PartRow> needs { sql.Db } fails { sql.Error } {
+    if kind == "music" {
+        return sql"""
+            SELECT p.at, p.what, (s.id IS NOT NULL AND b.song IS NOT NULL) AS seen FROM playlist_parts p LEFT JOIN songs s ON s.id = p.what AND s.missing = 0
+            LEFT JOIN heard_by b ON b.song = p.what AND b.person = $person WHERE p.playlist = $id ORDER BY p.at
+            """.query_as<PartRow>()?
+    }
+    sql"""
+        SELECT p.at, p.what, (i.id IS NOT NULL AND s.item IS NOT NULL) AS seen FROM playlist_parts p LEFT JOIN items i ON i.id = p.what AND i.missing = 0
+        LEFT JOIN shown s ON s.item = p.what AND s.person = $person WHERE p.playlist = $id ORDER BY p.at
+        """.query_as<PartRow>()?
+}
+
+pub fn list_playlists(person: i64) -> Vec<Playlist> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Playlist> = []
+    for r in sql"SELECT id, kind, name FROM playlists WHERE person = $person ORDER BY lower(name), id".query_as<PlaylistRow>()? {
+        out.push(Playlist { id: r.id, kind: r.kind.clone(), name: r.name.clone(), parts: [p.what for p in parts_in(r.id, r.kind, person)? if p.seen] })
+    }
+    out
+}
+
+priv fn put_parts(id: i64, from: i64, parts: [i64]) needs { sql.Db } fails { sql.Error } {
+    for n in 0..parts.len() { let _ = sql"INSERT INTO playlist_parts(playlist, at, what) VALUES($id, ${from + n.to_i64()}, ${parts[n]})".exec()? }
+}
+
+priv fn bad_playlist() -> http.Response { http.Response.error_json(409, "bad_playlist", "Use a name of 1 to $LONGEST_NAME letters, and not more than $MOST_TITLES titles.") }
+
+priv fn answer_playlists(req: http.Request, v: Visitor) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if req.route_id() == PLAYLISTS_ROUTE { return http.Response.json(200, list_playlists(v.person)?) }
+    if req.route_id() == NEW_PLAYLIST_ROUTE {
+        let new = std.json.decode_bytes<NewPlaylist>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        let count = sql"SELECT COUNT(*) FROM playlists WHERE person = ${v.person}".scalar_opt<i64>()? ?? 0
+        let .Some(name) = clean_name(new.name, LONGEST_NAME) else { return bad_playlist() }
+        if new.parts.len() > MOST_TITLES || !(new.kind is "music" | "video") || count >= MOST_PLAYLISTS { return bad_playlist() }
+        let id = sql"INSERT INTO playlists(person, kind, name) VALUES(${v.person}, ${new.kind}, $name) RETURNING id".scalar_opt<i64>()? ?? 0
+        put_parts(id, 0, new.parts)?
+        return http.Response.json(201, Playlist { id, kind: new.kind.clone(), name, parts: new.parts.clone() })
+    }
+    let .Some(id) = item_id(req) else { return not_found() }
+    let .Some(kind) = sql"SELECT kind FROM playlists WHERE id = $id AND person = ${v.person}".scalar_opt<str>()? else { return not_found() }
+    match req.route_id() {
+        PLAYLIST_ROUTE => {
+            let new = std.json.decode_bytes<PlaylistChange>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            if new.parts is .Some(p) { if p.len() > MOST_TITLES { return bad_playlist() } }
+            if new.name is .Some(typed) {
+                let .Some(name) = clean_name(typed, LONGEST_NAME) else { return bad_playlist() }
+                let _ = sql"UPDATE playlists SET name = $name WHERE id = $id".exec()?
+            }
+            if new.parts is .Some(parts) {
+                // The person does not see a part whose disk is away now, thus they did not remove it. It goes to the end.
+                let hidden: Vec<i64> = [p.what for p in parts_in(id, kind, v.person)? if !p.seen]
+                let _ = sql"DELETE FROM playlist_parts WHERE playlist = $id".exec()?
+                put_parts(id, 0, parts)?
+                put_parts(id, parts.len().to_i64(), hidden)?
+            }
+        },
+        // Two devices can add a song at the same time, thus this does not send the full list.
+        MORE_ROUTE => {
+            let new = std.json.decode_bytes<MoreParts>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            let have = parts_in(id, kind, v.person)?
+            if have.len() + new.parts.len() > MOST_TITLES { return bad_playlist() }
+            put_parts(id, if have.is_empty() { 0 } else { have[have.len() - 1].at + 1 }, new.parts)?
+        },
+        _ => {
+            let _ = sql"DELETE FROM playlist_parts WHERE playlist = $id".exec()?
+            let _ = sql"DELETE FROM playlists WHERE id = $id".exec()?
+        },
+    }
+    http.Response.no_content()
+}
+
+priv fn drop_playlists(person: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM playlist_parts WHERE playlist IN (SELECT id FROM playlists WHERE person = $person)".exec()?
+    let _ = sql"DELETE FROM playlists WHERE person = $person".exec()?
+}
+
+priv fn add_playlist_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/playlists", PLAYLISTS_ROUTE)?
+    b.add(.Post, "/api/playlists", NEW_PLAYLIST_ROUTE)?
+    b.add(.Put, "/api/playlists/{id}", PLAYLIST_ROUTE)?
+    b.add(.Post, "/api/playlists/{id}", MORE_ROUTE)?
+    b.add(.Delete, "/api/playlists/{id}", NO_PLAYLIST_ROUTE)?
+}

@@ -19,6 +19,7 @@ pub struct Tags {
     pub track: i64 = 0,
     pub duration_ms: i64 = 0,
     pub codec: str = "",
+    pub genres: Vec<str> = [],
     /// The picture of the album, as the file has it.
     pub cover: Vec<u8> = [],
 }
@@ -86,6 +87,21 @@ priv fn id3_text(kind: u8, data: [u8]) -> str {
     std.utf16.utf16_to_utf8_lossy(units).trim().clone()
 }
 
+/// Decodes all texts of an ID3 frame. Version 4 puts a zero between them.
+priv fn id3_texts(kind: u8, data: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let wide: u64 = if kind == 1 || kind == 2 { 2 } else { 1 }
+    let from: u64 = 0
+    while from < data.len() {
+        let end = from
+        while end + wide <= data.len() && (data[end] != 0 || wide == 2 && data[end + 1] != 0) { end += wide }
+        // Only the first text must have the mark for the order of its bytes.
+        out.push(id3_text(if kind == 1 && from > 0 && data[0] == 0xfe && data[from] != 0xff { 2 } else { kind }, data[from..std.num.min(end, data.len())]))
+        from = end + wide
+    }
+    out
+}
+
 /// Finds the picture in an `APIC` or `PIC` frame. Before it, there are its type and its name.
 priv fn id3_picture(data: [u8], old: bool) -> Vec<u8> {
     if data.len() < 6 { return [] }
@@ -137,6 +153,10 @@ pub fn read_id3(version: u8, flags: u8, data: [u8]) -> Tags {
         if body.len() < 2 { continue }
         if name == "APIC" || name == "PIC" {
             if t.cover.is_empty() { t.cover = id3_picture(body, old) }
+            continue
+        }
+        if name == "TCON" || name == "TCO" {
+            for g in id3_texts(body[0], body[1..body.len()]) { add_genres(mut t.genres, g) }
             continue
         }
         let text = id3_text(body[0], body[1..body.len()])
@@ -231,6 +251,7 @@ pub fn read_comments(data: [u8], mut t: Tags) fails { BadMedia } {
             "tracknumber" => t.track = first_number(text) ?? 0,
             "discnumber" => t.disc = first_number(text) ?? 0,
             "date" | "year" => t.year = tag_year(text),
+            "genre" => add_genres(mut t.genres, text),
             "metadata_block_picture" => if t.cover.is_empty() {
                 let picture: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Lenient)
                 if picture is .Some(p) { t.cover = flac_picture(p) }
@@ -315,6 +336,9 @@ pub fn read_ilst(data: [u8], mut t: Tags) fails { BadMedia } {
             0xa9616c62 => t.album = text,
             0x61415254 => t.album_artist = text,
             0xa9646179 => t.year = tag_year(text),
+            0xa967656e => add_genres(mut t.genres, text),
+            // The numbers of iTunes start at 1.
+            0x676e7265 => if body.len() >= 2 { add_genre(mut t.genres, old_genre(std.bytes.load_u16_be(body, 0).to_i64() - 1)) },
             0x74726b6e => t.track = number,
             0x6469736b => t.disc = number,
             _ => {},
@@ -391,6 +415,7 @@ priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails
                         "INAM" => out.title = text,
                         "IART" => out.artist = text,
                         "IPRD" => out.album = text,
+                        "IGNR" => add_genres(mut out.genres, text),
                         "ICRD" => out.year = tag_year(text),
                         "ITRK" | "IPRT" => out.track = first_number(text) ?? 0,
                         _ => {},

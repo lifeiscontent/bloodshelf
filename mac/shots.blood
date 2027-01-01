@@ -234,6 +234,50 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/other.png", msg: .Some(.Silence) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/silent.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_LISTS") is .Some(_) {
+            // `show` is an album, and `film` is a song of a different one. The server has no playlists before.
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Record { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/lists-record.png", msg: .Some(.Ask { ask: .Keep { what: .Album { id: show ?? 0 } } }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "Evening" },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/lists-new.png", enter: true },
+                bloodshelf_mac.Step { seconds: 0.8, shot: "$dir/lists-told.png", msg: .Some(.PlayList { id: 1, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Ask { ask: .Keep { what: .Song { id: film ?? 0 } } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-keep.png", msg: .Some(.KeepIn { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Ask { ask: .Keep { what: .Song { id: film ?? 0 } } }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.PlayNext { last: false }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Again) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/lists-next.png", msg: .Some(.Turn { part: 0.95 }) },
+                bloodshelf_mac.Step { seconds: 5.0, msg: .Some(.Again) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-one.png", msg: .Some(.Turn { part: 0.95 }) },
+                bloodshelf_mac.Step { seconds: 5.0, msg: .Some(.Mix) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-mix.png", msg: .Some(.Playlist { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/lists-page.png", msg: .Some(.EditList { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.MovePart { n: 1, by: -1 }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/lists-edit.png", msg: .Some(.EditList { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Ask { ask: .NameList { id: 1 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-name.png", msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/lists-music.png", msg: .Some(.Menu { open: .Genre }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/lists-genres.png", msg: .Some(.Genre { name: "Soul" }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-soul.png", msg: .Some(.Silence) },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_VIDEOS") is .Some(_) {
+            // A playlist with a show and a film. The server has no playlists before.
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/videos-show.png", msg: .Some(.Ask { ask: .Keep { what: .Show { id: show ?? 0 } } }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "Rainy day", enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/videos-film.png", msg: .Some(.Ask { ask: .Keep { what: .Video { id: film ?? 0 } } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/videos-keep.png", msg: .Some(.KeepIn { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Library) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/videos-library.png", msg: .Some(.Playlist { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/videos-page.png", msg: .Some(.PlayList { id: 1, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/videos-plays.png", msg: .Some(.Seek { part: 0.98 }) },
+                bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/videos-next.png", msg: .Some(.Back) },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PHOTOS") is .Some(_) {
             // `show` is an album.
             for step in [

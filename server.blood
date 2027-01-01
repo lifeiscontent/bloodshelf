@@ -163,6 +163,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Reels, Fi
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE => answer_music(req, v)?,
         ALBUMS_ROUTE | ALBUM_ROUTE | PHOTO_ROUTE | SMALL_PHOTO_ROUTE | LARGE_PHOTO_ROUTE => answer_photos(req, v)?,
+        PLAYLISTS_ROUTE | NEW_PLAYLIST_ROUTE | PLAYLIST_ROUTE | MORE_ROUTE | NO_PLAYLIST_ROUTE => answer_playlists(req, v)?,
         VIEWINGS_ROUTE | JOIN_VIEWING_ROUTE | SAY_ROUTE => answer_together(req, v)?,
         _ => answer_account(req, v)?,
     }
@@ -200,6 +201,7 @@ pub layer MediaServer: http.App needs { Reels, Files, Together, std.tasks.Tasks,
         add_together_routes(mut b)?
         add_removed_routes(mut b)?
         add_music_routes(mut b)?
+        add_playlist_routes(mut b)?
         add_photo_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?

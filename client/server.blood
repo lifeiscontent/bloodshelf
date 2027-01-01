@@ -151,6 +151,12 @@ pub struct ShortCode { pub code: str = "", pub token: str = "" }
 pub struct NewDevice { pub code: str = "", pub name: str = "" }
 
 @derive(std.Json)
+priv struct NewList { kind: str, name: str, parts: Vec<i64> }
+
+@derive(std.Json)
+priv struct Parts { parts: Vec<i64> }
+
+@derive(std.Json)
 priv struct Recovery { codes: Vec<str> }
 
 /// The media server that the app uses, and what the app sends with each question.
@@ -232,6 +238,7 @@ pub enum Ask {
     Music
     /// The person heard the song `id`.
     Heard { id: i64 }
+    Playlists
     Albums
     /// The photos of an album. The album 0 is all photos.
     Photos { id: i64 }
@@ -280,6 +287,7 @@ pub enum Answer {
     Missed
     Next { item: Item }
     Music { music: Vec<Record> }
+    Playlists { playlists: Vec<Playlist> }
     Albums { albums: Vec<PhotoAlbum> }
     Photos { id: i64, photos: Vec<Photo> }
     Trouble { text: str }
@@ -334,6 +342,11 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .FinishSecond { code } => http.ClientRequest.put("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: "", code: code.clone() })),
         .FindDevice { code } => http.ClientRequest.post("$at/api/codes/find").with_json_body(std.json.encode(Code { token: code.clone() })),
         .AddDevice { code } => http.ClientRequest.post("$at/api/codes/allow").with_json_body(std.json.encode(Code { token: code.clone() })),
+        .NewList { kind, name, parts } => http.ClientRequest.post("$at/api/playlists").with_json_body(std.json.encode(NewList { kind: kind.clone(), name: name.clone(), parts: parts.clone() })),
+        .MoreInList { id, parts, .. } => http.ClientRequest.post("$at/api/playlists/$id").with_json_body(std.json.encode(Parts { parts: parts.clone() })),
+        .SetList { id, parts } => http.ClientRequest.put("$at/api/playlists/$id").with_json_body(std.json.encode(Parts { parts: parts.clone() })),
+        .NameList { id, name } => http.ClientRequest.put("$at/api/playlists/$id").with_json_body(std.json.encode(NewName { name: name.clone() })),
+        .DropList { id } => http.ClientRequest.delete("$at/api/playlists/$id"),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
     }
     let res = send(to, move req)?
@@ -590,6 +603,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             // The page of the music shows what the person heard last.
             .Some(.Music { music: get(to, "/api/music")?.json<Vec<Record>>()? })
         },
+        .Playlists => .Some(.Playlists { playlists: get(to, "/api/playlists")?.json<Vec<Playlist>>()? }),
         .Albums => .Some(.Albums { albums: get(to, "/api/photos")?.json<Vec<PhotoAlbum>>()? }),
         .Photos { id } => .Some(.Photos { id, photos: get(to, "/api/photos/$id")?.json<Vec<Photo>>()? }),
         .Save { id, position_ms } => {

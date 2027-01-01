@@ -13,7 +13,8 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
     let wall = s.walls[s.walls.len() - 1]
     let phone = is_phone(size)
     let side = side_of(size)
-    let g = grid_of(s.works.len(), size.w, size.h, s.wall_at)
+    let lists = video_lists(s)
+    let g = grid_of(s.works.len(), size.w, size.h, s.wall_at - lists_high(s, size, lists.len(), 1.5))
     v.scroll("wall-$n", ui.Box.fill()) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 14.0, side, 20.0) }) { mut v =>
             if phone && is_library(s) { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
@@ -29,12 +30,19 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
             }
             if phone { v.row("menus", ui.Box { gap: 8.0 }) { mut v => draw_menus(mut v, s, wall, !(wall.group is .Search { .. }), .Fill) } }
         }
-        if s.works.is_empty() {
+        if s.works.is_empty() && lists.is_empty() {
             v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if wall.group is .Search { .. } { "Nothing here has that name." } else { "There is nothing here." }, face(REGULAR, 15.0), QUIET) }
         }
         // Empty space has the place of the rows that are far from the screen.
         let row = g.card * 1.5 + UNDER
         let gap = gap_of(size.w)
+        if lists.len() > 0 {
+            v.row("lists-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Playlists", face(BOLD, 16.0), INK) }
+            for y in 0..(lists.len() + g.columns - 1) / g.columns {
+                v.row_at("lists", y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v => for x in 0..g.columns { let at = y * g.columns + x; if at < lists.len() { list_card(mut v, s, x, s.lists[lists[at]], g.card) } } }
+            }
+            if s.works.len() > 0 { v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", "Films and shows", face(BOLD, 16.0), INK) } }
+        }
         v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
         for y in g.first..g.end {
             v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
@@ -80,13 +88,14 @@ priv fn menu_button(mut v: ui.View<Msg>, key: str, name: str, text: str, w: ui.S
 
 /// The open menu, above the library.
 priv fn draw_menu(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    if s.walls.is_empty() { return }
+    let music = at_music(s)
+    if s.walls.is_empty() && !music { return }
     let phone = is_phone(size)
-    let wall = s.walls[s.walls.len() - 1]
+    let genre = if music { s.music_genre.clone() } else { s.walls[s.walls.len() - 1].genre.clone() }
     let names: Vec<(str, bool, Msg)> = []
     if s.menu == .Genre {
-        names.push((EVERY_GENRE, wall.genre.is_empty(), .Genre { name: "" }))
-        for g in s.genres { names.push((g.clone(), g == wall.genre, .Genre { name: g.clone() })) }
+        names.push((EVERY_GENRE, genre.is_empty(), .Genre { name: "" }))
+        for g in if music { s.music_genres.clone() } else { s.genres.clone() } { names.push((g.clone(), g == genre, .Genre { name: g.clone() })) }
     } else { for o in SORTS { names.push((o.1.clone(), o.0 == s.sort, .Arrange { by: o.0 })) } }
     let away = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(CLEAR) })
     v.stack("menu-place", ui.Box { style: away, ..ui.Box.fill() }) { mut v =>

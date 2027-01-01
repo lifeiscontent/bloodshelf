@@ -31,9 +31,10 @@ test "the tags of an MP3 file can have each kind of text, a picture and a damage
     data.push_bytes(frame("TALB", 3, std.bytes.of_str("Début")))
     data.push_bytes(frame("TRCK", 0, std.bytes.of_str("3/11")))
     data.push_bytes(frame("TYER", 0, std.bytes.of_str("1993")))
+    data.push_bytes(frame("TCON", 3, std.bytes.of_str("(17)(4)\u{0}Trip-Hop; rock\u{0}8")))
     data.push_bytes(frame("APIC", 0, [0x69u8, 0, 3, 0x61, 0, 0xff, 0xd8, 0xff]))
     data.push_bytes([0x54u8, 0x50, 0x45, 0x32, 0xff, 0xff, 0xff, 0xff, 0, 0, 3])
-    assert read_id3(3, 0, data) == (Tags { title: "Björk", artist: "Björk", album: "Début", year: .Some(1993), track: 3, cover: [0xff, 0xd8, 0xff] })
+    assert read_id3(3, 0, data) == (Tags { title: "Björk", artist: "Björk", album: "Début", year: .Some(1993), track: 3, genres: ["Rock", "Disco", "Trip-Hop", "Jazz"], cover: [0xff, 0xd8, 0xff] })
 }
 
 test "the length of an MP3 file comes from its bytes, or from the count of its frames" {
@@ -103,7 +104,7 @@ test "songs become albums, and a person hears only the libraries that the owner 
     } {
         open_library()?
         for dir in ["/v/Music/One", "/v/Music/Two", "/v/Mix"] { std.sys.Fs.make_dir_all(dir)? }
-        std.sys.Fs.write("/v/Music/One/b.flac", flac_file(200, ["TITLE=Second", "ARTIST=Ada & Kit", "ALBUMARTIST=Ada", "ALBUM=Glass", "TRACKNUMBER=2", "DATE=2020-01-02"]))?
+        std.sys.Fs.write("/v/Music/One/b.flac", flac_file(200, ["TITLE=Second", "ARTIST=Ada & Kit", "ALBUMARTIST=Ada", "ALBUM=Glass", "TRACKNUMBER=2", "DATE=2020-01-02", "GENRE=Soul"]))?
         std.sys.Fs.write("/v/Music/Two/a.flac", flac_file(100, ["TITLE=First", "ARTIST=Ada", "ALBUMARTIST=Ada", "ALBUM=Glass", "TRACKNUMBER=1"]))?
         std.sys.Fs.write("/v/Mix/01 Sun.flac", flac_file(1, ["ARTIST=Bo"]))?
         std.sys.Fs.write("/v/Mix/02 Moon.flac", flac_file(1, ["ARTIST=Cy"]))?
@@ -114,6 +115,7 @@ test "songs become albums, and a person hears only the libraries that the owner 
         let all = list_music(1)?
         assert [r.title.clone() for r in all] == ["Mix", "Glass"]
         assert (all[0].artist.clone(), all[1].artist.clone(), all[1].year) == ("", "Ada", .Some(2020))
+        assert all[1].genres == ["Soul"]
         assert [s.title.clone() for s in all[0].songs] == ["Sun", "Moon"]
         assert [(s.title.clone(), s.duration_ms) for s in all[1].songs] == [("First", 100_000), ("Second", 200_000)]
 
@@ -133,6 +135,21 @@ test "songs become albums, and a person hears only the libraries that the owner 
         assert s.call(ask(.Put, "/api/people/${kid.id}/limits", ada, "{\"age\":6,\"all\":false,\"sees\":[\"Mix\"]}")).status == 204
         assert [r.title.clone() for r in list_music(kid.id)?] == ["Mix"]
         assert song_path(first, kid.id)?.is_none()
+
+        // A playlist belongs to one person. A song without its file stays in it.
+        let second = all[1].songs[1].id
+        let list = std.json.decode_bytes<Playlist>(s.call(ask(.Post, "/api/playlists", ada, "{\"name\":\" Evening \",\"parts\":[$first,$sun]}")).body)?
+        assert s.call(ask(.Post, "/api/playlists/${list.id}", ada, "{\"parts\":[$second]}")).status == 204
+        std.sys.Fs.rename("/v/Mix/01 Sun.flac", "/v/sun.old")?
+        let _ = scan("/v")?
+        assert list_playlists(1)? == [Playlist { id: list.id, kind: "music", name: "Evening", parts: [first, second] }]
+        assert s.call(ask(.Put, "/api/playlists/${list.id}", ada, "{\"name\":\"Night\",\"parts\":[$second,$first]}")).status == 204
+        std.sys.Fs.rename("/v/sun.old", "/v/Mix/01 Sun.flac")?
+        let _ = scan("/v")?
+        assert list_playlists(1)? == [Playlist { id: list.id, kind: "music", name: "Night", parts: [second, first, sun] }]
+        assert list_playlists(kid.id)?.is_empty()
+        assert s.call(ask(.Delete, "/api/playlists/${list.id}", ada, "")).status == 204
+        assert list_playlists(1)?.is_empty()
 
         // A song that is gone goes away, and comes back with its history.
         std.sys.Fs.rename("/v/Music/Two/a.flac", "/v/a.old")?

@@ -1,0 +1,458 @@
+/// The playlists: their pages, and the sheet that puts a song, an album or a video into one.
+namespace bloodshelf_client
+
+/// `kind` is `music` or `video`. `parts` has the ids of the songs or of the videos.
+@derive(std.Json, Eq, Show)
+pub struct Playlist { pub id: i64, pub kind: str, pub name: str, pub parts: Vec<i64> }
+
+/// A playlist with what the pages show of it. One of the two lists is always empty.
+@derive(Eq, Show)
+pub struct List { pub id: i64, pub name: str, pub video: bool, pub tunes: Vec<Tune> = [], pub items: Vec<Item> = [] }
+
+/// What goes into a playlist.
+@derive(Copy, Eq, Show)
+pub enum Kept { Album { id: i64 }, Song { id: i64 }, Video { id: i64 }, Show { id: i64 } }
+
+/// The time of a short message at the bottom, in seconds.
+priv const TOLD_TIME: f64 = 2.6
+
+priv fn find_list(s: State, id: i64) -> Option<u64> { s.lists.find_index({ l => l.id == id }) }
+
+/// Finds the songs and the videos of each playlist. The library or the playlists are different now.
+pub fn fill_lists(mut s: State) {
+    let places: std.Map<i64, (u64, u64)> = std.Map.new()
+    for r in 0..s.music.len() { for n in 0..s.music[r].songs.len() { let _ = places.insert(s.music[r].songs[n].id, (r, n)) } }
+    s.lists = []
+    for p in s.playlists {
+        let list = List { id: p.id, name: p.name.clone(), video: p.kind == "video" }
+        for id in p.parts {
+            if list.video { if find_item(s.home, id) is .Some(i) { list.items.push(move i) }; continue }
+            let found: Option<(u64, u64)> = try places.get(id)
+            if found is .Some(at) { list.tunes.push(tune_of(s.music[at.0], at.1)) }
+        }
+        s.lists.push(move list)
+    }
+}
+
+/// Puts new playlists on the pages. The page of a playlist that is gone has nothing to show.
+pub fn take_playlists(mut s: State, move all: Vec<Playlist>) {
+    s.playlists = move all
+    fill_lists(mut s)
+    s.pages.retain({ p => match p { .Playlist { id } => s.playlists.any({ l => l.id == id }), _ => true } })
+    if !s.playlists.any({ l => l.id == s.arranging }) { s.arranging = 0 }
+}
+
+pub fn tell_person(mut s: State, text: str) {
+    s.told = text.clone()
+    s.told_at = s.now
+}
+
+/// The name of what goes into a playlist.
+priv fn name_of_kept(s: State, k: Kept) -> str {
+    match k {
+        .Album { id } => if find_record(s, id) is .Some(r) { r.title.clone() } else { "" },
+        .Song { .. } => { let t = tunes_of_kept(s, k); if t.len() > 0 { t[0].song.title.clone() } else { "" } },
+        .Video { id } => if find_item(s.home, id) is .Some(i) { name_of(i) } else { "" },
+        .Show { id } => if find_show(s.home, id) is .Some(x) { x.title.clone() } else { "" },
+    }
+}
+
+priv fn tunes_of_kept(s: State, k: Kept) -> Vec<Tune> {
+    match k {
+        .Album { id } => if find_record(s, id) is .Some(r) { queue_of(r) } else { [] },
+        .Song { id } => {
+            for r in s.music { for n in 0..r.songs.len() { if r.songs[n].id == id { return [tune_of(r, n)] } } }
+            []
+        },
+        .Video { .. } | .Show { .. } => [],
+    }
+}
+
+priv fn is_video(k: Kept) -> bool { k is .Video { .. } | .Show { .. } }
+
+priv fn parts_of_kept(s: State, k: Kept) -> Vec<i64> {
+    match k {
+        .Video { id } => [id],
+        .Show { id } => ids_with(s.home, id),
+        .Album { .. } | .Song { .. } => [t.song.id for t in tunes_of_kept(s, k)],
+    }
+}
+
+/// What the sheet keeps now.
+priv fn kept_now(s: State) -> Option<Kept> {
+    if s.pages.is_empty() { return .None }
+    if s.pages[s.pages.len() - 1] is .Form { ask: .Keep { what } } { .Some(what) } else { .None }
+}
+
+priv fn send_deed(mut s: State, move d: Deed) {
+    s.deeds.push(move d)
+    s.orders.push(.Deeds)
+}
+
+/// Adds what the sheet has to the playlist `id`.
+priv fn keep_in(mut s: State, id: i64) {
+    let .Some(what) = kept_now(s) else { return }
+    let .Some(at) = find_list(s, id) else { return }
+    if s.form.busy { return }
+    s.form.busy = true
+    let (parts, name) = (parts_of_kept(s, what), s.lists[at].name.clone())
+    send_deed(mut s, .MoreInList { id, name, parts })
+}
+
+/// Puts what the sheet has into the queue, after the song that plays now or after the last one.
+priv fn queue_kept(mut s: State, last: bool) {
+    let .Some(what) = kept_now(s) else { return }
+    let new = tunes_of_kept(s, what)
+    let name = name_of_kept(s, what)
+    s.pages.truncate(s.pages.len() - 1)
+    if new.is_empty() { return }
+    if s.ear.is_empty() || s.ear[0].over { play_tunes(mut s, move new, 0, false); return }
+    let at = if last { s.ear[0].tunes.len() } else { s.ear[0].at + 1 }
+    let tunes: Vec<Tune> = [t.clone() for t in s.ear[0].tunes[0..at]]
+    for t in new { tunes.push(t.clone()) }
+    for t in s.ear[0].tunes[at..s.ear[0].tunes.len()] { tunes.push(t.clone()) }
+    s.ear[0].tunes = move tunes
+    // A new song has no place in the order before the mix.
+    for t in move new { if s.ear[0].plain.len() > 0 { s.ear[0].plain.push(move t) } }
+    s.orders.push(.Queue)
+    tell_person(mut s, if last { "$name plays last." } else { "$name plays next." })
+}
+
+/// Starts to change the order of a playlist, or saves the new order.
+priv fn edit_list(mut s: State, id: i64) {
+    if s.arranging != 0 { end_edit(mut s); return }
+    let .Some(at) = find_list(s, id) else { return }
+    s.arranging = id
+    s.draft = if s.lists[at].video { [i.id for i in s.lists[at].items] } else { [t.song.id for t in s.lists[at].tunes] }
+}
+
+/// Saves the changes of the person in one piece. The pages show them at once.
+priv fn end_edit(mut s: State) {
+    if s.arranging == 0 { return }
+    let id = s.arranging
+    s.arranging = 0
+    for n in 0..s.playlists.len() {
+        if s.playlists[n].id != id || s.playlists[n].parts == s.draft { continue }
+        s.playlists[n].parts = s.draft.clone()
+        let parts = s.draft.clone()
+        send_deed(mut s, .SetList { id, parts })
+    }
+    fill_lists(mut s)
+}
+
+/// Moves a part of the playlist up or down while the person changes it. `by` 0 removes it.
+priv fn move_part(mut s: State, n: u64, by: i64) {
+    let .Some(at) = find_list(s, s.arranging) else { return }
+    if n >= s.draft.len() { return }
+    if by == 0 {
+        let _: Option<i64> = try s.draft.remove(n)
+        if s.lists[at].video { let _: Option<Item> = try s.lists[at].items.remove(n) } else { let _: Option<Tune> = try s.lists[at].tunes.remove(n) }
+        return
+    }
+    let to = moved(n, by, s.draft.len())
+    s.draft.swap(n, to)
+    if s.lists[at].video { s.lists[at].items.swap(n, to) } else { s.lists[at].tunes.swap(n, to) }
+}
+
+/// The albums whose covers a playlist shows: four different ones, or only the first one.
+priv fn covers_of(l: List) -> Vec<(i64, str)> {
+    let out: Vec<(i64, str)> = []
+    for t in l.tunes {
+        if out.len() < 4 && !out.any({ o => o.0 == t.record }) { out.push((t.record, t.album.clone())) }
+    }
+    if out.len() < 4 { out.truncate(1) }
+    out
+}
+
+/// The height of the playlists above the albums or the posters. `tall` is the same as for the grid.
+priv fn lists_high(s: State, size: ui.Size, count: u64, tall: f32) -> f32 {
+    if count == 0 { return 0.0 }
+    let g = grid_with(count, size.w, size.h, 0.0, tall)
+    g.rows.to_f32() * (g.card * tall + UNDER) + 60.0
+}
+
+/// The posters of a playlist with videos: four, or only the first one.
+priv fn poster_wall(mut v: ui.View<Msg>, s: State, key: str, l: List, w: f32) {
+    let ids: Vec<i64> = []
+    for i in l.items { let id = poster_id(s, i); if ids.len() < 4 && !ids.any({ o => o == id }) { ids.push(id) } }
+    if ids.len() < 4 { ids.truncate(1) }
+    let radius = std.f32.clamp(w * 0.05, 4.0, 8.0)
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 1.5 }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(l.name), 0.6)), radius, clip_children: true }) }) { mut v =>
+        let side: u64 = if ids.len() == 4 { 2 } else { 1 }
+        if ids.len() > 0 { for y in 0..side { v.row_ix(y, ui.Box.hug()) { mut v => for x in 0..side {
+            let part = "part-$x"
+            let wide = w / side.to_f32()
+            v.stack(part, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: wide * 1.5 } }) { mut v =>
+                let picture = picture_of(s, poster_key(ids[y * side + x]))
+                if !picture.is_none() { v.image_styled("picture", ui.Size { w: wide, h: wide * 1.5 }, picture, v.style(ui.Style { fade_enter: true, radius: if side == 1 { radius } else { 0.0 } })) }
+            }
+        } } } }
+    }
+}
+
+/// All episodes of a show have the poster of the first one.
+priv fn poster_id(s: State, i: Item) -> i64 { if i.season.is_some() && find_show(s.home, i.id) is .Some(x) { x.episodes[0].id } else { i.id } }
+
+/// The posters that the page of the library and the sheet need for the playlists.
+priv fn want_lists(mut out: Vec<(str, Shape)>, s: State) {
+    let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
+    for l in s.lists {
+        if !l.video { continue }
+        let here = top == .Some(.Playlist { id: l.id })
+        if !here && !is_library(s) && !(kept_now(s) is .Some(_)) { continue }
+        for n in 0..l.items.len() {
+            if here { out.push((still_key(l.items[n].id), .Wide)) }
+            if n < 24 { out.push((poster_key(poster_id(s, l.items[n])), .Poster)) }
+        }
+        if here && l.items.len() > 0 { out.push((glow_key(l.items[0].id), .Glow)) }
+    }
+}
+
+/// The playlists with videos on the page of the library.
+priv fn video_lists(s: State) -> Vec<u64> {
+    if s.walls.is_empty() || !is_library(s) { return [] }
+    let wall = s.walls[s.walls.len() - 1]
+    if wall.genre.len() > 0 { return [] }
+    let text = match wall.group { .All => "", .Search { text } => text.trim().clone(), _ => return [] }
+    [n for n in 0..s.lists.len() if s.lists[n].video && contains_fold(s.lists[n].name, text)]
+}
+
+/// Plays the videos of a playlist one after the other.
+priv fn play_videos(mut s: State, l: List, n: u64, mix: bool) {
+    if n >= l.items.len() { return }
+    s.queue = [i.id for i in l.items]
+    s.queue_at = n
+    if mix {
+        let dice = std.rand.seeded((s.now * 1000.0).to_u64())
+        dice.shuffle(mut s.queue)
+    }
+    let id = s.queue[n]
+    start(mut s, id, false)
+}
+
+/// The film is at its end. The next part of the playlist comes, or the next episode of the show.
+pub fn film_over(mut s: State, mut l: Line) {
+    if s.film.is_empty() { return }
+    if s.queue.is_empty() || s.together.id != 0 || s.queue_at >= s.queue.len() || s.queue[s.queue_at] != s.film[0].item.id {
+        if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
+        return
+    }
+    while s.queue_at + 1 < s.queue.len() {
+        s.queue_at += 1
+        let id = s.queue[s.queue_at]
+        // A video can go away while the playlist plays.
+        if find_item(s.home, id).is_some() { start(mut s, id, false); return }
+    }
+}
+
+priv fn list_cover(mut v: ui.View<Msg>, s: State, key: str, l: List, size: f32) {
+    if l.video { poster_wall(mut v, s, key, l, size); return }
+    let radius = std.f32.clamp(size * 0.05, 6.0, 14.0)
+    let all = covers_of(l)
+    v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(l.name), 0.6)), radius, clip_children: true }) }) { mut v =>
+        if all.len() == 1 { cover(mut v, s, "one", all[0].0, all[0].1, size > 200.0, size) }
+        if all.len() == 4 {
+            for y in 0..2u64 { v.row_ix(y, ui.Box.hug()) { mut v => for x in 0..2u64 { let part = "part-$x"; cover_with(mut v, s, part, all[y * 2 + x].0, all[y * 2 + x].1, size > 300.0, size / 2.0, 0.0) } } }
+        }
+    }
+}
+
+priv fn list_count(l: List) -> str {
+    let n = if l.video { l.items.len() } else { l.tunes.len() }
+    let word = if l.video { "title" } else { "song" }
+    if n == 1 { "1 $word" } else { "$n ${word}s" }
+}
+
+priv fn list_card(mut v: ui.View<Msg>, s: State, n: u64, l: List, w: f32) {
+    let hover = v.is_hovered(v.id_at("list", n))
+    let key = "lift-list-$n"
+    let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
+    v.col_at("list", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
+        v.on_click(.Playlist { id: l.id })
+        v.describe_label("Playlist ${l.name}")
+        list_cover(mut v, s, "cover", l, w)
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
+        line_of(mut v, "name", l.name, w, face(BOLD, 14.0), INK)
+        line_of(mut v, "under", list_count(l), w, face(REGULAR, 13.0), QUIET)
+    }
+}
+
+priv fn draw_list(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(at) = find_list(s, id) else { return }
+    let l = s.lists[at]
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let edits = s.arranging == id
+    if covers_of(l).len() > 0 { cover_glow(mut v, s, covers_of(l)[0].0, size) }
+    if l.items.len() > 0 { backdrop(mut v, s, l.items[0].id, size) }
+    let key = "list-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        if phone {
+            v.col("lead", ui.Box { align: .Center, pad: insets(0.0, s.over + BAR + 6.0, 0.0, 18.0) }) { mut v => list_cover(mut v, s, "cover", l, size.w * (if l.video { 0.4 } else { 0.52 })) }
+            v.col("words", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => list_words(mut v, s, l, 38.0, size.w - side * 2.0, true) }
+        } else {
+            let big = if l.video { 180.0 } else { std.f32.clamp(size.w * 0.2, 180.0, 260.0) }
+            v.row("lead", ui.Box { align: .End, gap: 32.0, pad: insets(side, s.over + BAR + 34.0, side, 0.0) }) { mut v =>
+                list_cover(mut v, s, "cover", l, big)
+                let wide = size.w - side * 2.0 - 32.0 - big
+                v.col("words", ui.Box { w: .Fixed { pt: wide } }) { mut v => list_words(mut v, s, l, 54.0, wide, false) }
+            }
+        }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 18.0 } else { 30.0 } })
+        if l.tunes.is_empty() && l.items.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => prose(mut v, "text", if l.video { "Nothing is here yet. Open a film or a show, and choose “Add to playlist”." } else { "Nothing is here yet. Choose the plus sign of a song, or “Add to playlist” on an album." }, 15.0, QUIET) }
+        }
+        let now: i64 = if tune_now(s) is .Some(t) { t.song.id } else { 0 }
+        let wide = std.f32.min(size.w - side * 2.0 + 24.0, 940.0)
+        let high: f32 = if phone { 54.0 } else { 46.0 }
+        // A long playlist has only the songs that are close to the screen.
+        let (first, end) = near(s.wall_at, size.h, high, l.tunes.len())
+        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: high * first.to_f32() })
+        for n in first..end {
+            let t = l.tunes[n]
+            let state: Sounds = if t.song.id != now { .No } else if s.ear[0].playing { .Now } else { .Paused }
+            v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
+                song_row(mut v, n, n.to_i64() + 1, t.song.title, t.artist, t.song.duration_ms, state, wide, phone, if edits { .Move } else { .Add { id: t.song.id } }, .PlayList { id, n, mix: false })
+            }
+        }
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: high * (l.tunes.len() - end).to_f32() })
+        let tall: f32 = if phone { 78.0 } else { 88.0 }
+        let (top, bottom) = near(s.wall_at, size.h, tall, l.items.len())
+        v.spacer("before-videos", .Fixed { pt: 1.0 }, .Fixed { pt: tall * top.to_f32() })
+        for n in top..bottom { v.col_at("video", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v => video_row(mut v, s, id, n, l.items[n], wide, tall, edits) } }
+        v.spacer("after-videos", .Fixed { pt: 1.0 }, .Fixed { pt: tall * (l.items.len() - bottom).to_f32() })
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
+    }
+}
+
+priv fn video_row(mut v: ui.View<Msg>, s: State, list: i64, n: u64, i: Item, w: f32, tall: f32, edits: bool) {
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let high = tall - 20.0
+    let shot = high * 16.0 / 9.0
+    v.row("row", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        v.on_click(.PlayList { id: list, n, mix: false })
+        v.describe_label("Play ${name_of(i)}")
+        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+            let picture = picture_of(s, still_key(i.id))
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            progress(mut v, shot, seen_of(i))
+        }
+        let room = w - 52.0 - shot - (if edits { 130.0 } else { 0.0 })
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            line_of(mut v, "name", if i.season.is_some() { "${i.title}: ${title_of(i)}" } else { i.title }, room, face(BOLD, 15.0), INK)
+            line_of(mut v, "facts", if i.finished { "Watched" } else if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { length_text(i.duration_ms) }, room, face(MEDIUM, 13.5), QUIET)
+        }
+        if edits { move_buttons(mut v, n, i.title) }
+    }
+}
+
+/// The rows of a list that are close to the screen.
+priv fn near(at: f32, tall: f32, high: f32, count: u64) -> (u64, u64) {
+    let first = std.num.min((std.f32.max(at - tall, 0.0) / high).to_u64(), count)
+    (first, std.num.min(((at + tall * 2.0) / high).to_u64() + 1, count))
+}
+
+priv fn list_words(mut v: ui.View<Msg>, s: State, l: List, big: f32, wide: f32, phone: bool) {
+    title(mut v, l.name, big, wide)
+    v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+    let ms: i64 = 0
+    for t in l.tunes { ms += t.song.duration_ms }
+    for i in l.items { ms += i.duration_ms }
+    facts_line(mut v, if ms > 0 { [list_count(l), length_text(ms)] } else { [list_count(l)] }, 14.0, QUIET)
+    let edits = s.arranging == l.id
+    let count = l.tunes.len() + l.items.len()
+    v.col("actions", ui.Box { gap: 10.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v =>
+        if count > 0 && !edits { v.row("play", ui.Box { gap: 8.0 }) { mut v =>
+            let w: ui.Sizing = if phone { .Fill } else { .Hug }
+            button_as(mut v, "all", "play.fill", "Play", .Main, w, button_height(s, s.size), .PlayList { id: l.id, n: 0, mix: false })
+            if count > 1 { button_as(mut v, "mix", "shuffle", "Shuffle", .Other, w, button_height(s, s.size), .PlayList { id: l.id, n: 0, mix: true }) }
+        } }
+        v.row("more", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            if edits { button(mut v, "edit", "Done", .Main, .EditList { id: l.id }); return }
+            if count > 0 { button(mut v, "edit", "Edit", .Small, .EditList { id: l.id }) }
+            button(mut v, "name", "Rename", .Small, .Ask { ask: .NameList { id: l.id } })
+            button(mut v, "drop", "Delete", .Small, .Ask { ask: .DropList { id: l.id } })
+        }
+    }
+}
+
+/// The part of the sheet above the name of a new playlist.
+priv fn draw_keep(mut v: ui.View<Msg>, s: State, what: Kept, wide: f32) {
+    if !is_video(what) && s.ear.len() > 0 {
+        v.spacer("space-queue", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+        v.row("queue", ui.Box { gap: 8.0 }) { mut v =>
+            button_as(mut v, "next", "text.insert", "Play next", .Other, .Fill, 40.0, .PlayNext { last: false })
+            button_as(mut v, "last", "text.append", "Play last", .Other, .Fill, 40.0, .PlayNext { last: true })
+        }
+    }
+    let all: Vec<u64> = [n for n in 0..s.lists.len() if s.lists[n].video == is_video(what)]
+    if all.is_empty() { return }
+    label(mut v, "lists-label", "Your playlists")
+    let high: f32 = 52.0
+    v.scroll("lists", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(all.len().to_f32(), 4.5) * high } }) { mut v =>
+        for n in 0..all.len() {
+            let l = s.lists[all[n]]
+            v.row_at("list", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0 }) }) { mut v =>
+                v.on_click(.KeepIn { id: l.id })
+                v.describe_label("Add to ${l.name}")
+                list_cover(mut v, s, "cover", l, if l.video { 28.0 } else { 40.0 })
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    line_of(mut v, "name", l.name, wide - 90.0, face(BOLD, 15.0), INK)
+                    write(mut v, "count", list_count(l), face(REGULAR, 13.0), QUIET)
+                }
+                icon(mut v, "plus", 13.0, QUIET)
+            }
+        }
+    }
+}
+
+/// A short message at the bottom of the page.
+priv fn draw_told(mut v: ui.View<Msg>, s: State) {
+    if s.told.is_empty() { return }
+    v.col("told-place", ui.Box { justify: .End, align: .Center, pad: insets(20.0, 0.0, 20.0, foot(s) + 14.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(INK), radius: 12.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.5, fade_enter: true, fade_exit: true })
+        v.row("told", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v => write(mut v, "text", shorten(s.told, 44), face(BOLD, 14.0), GROUND) }
+    }
+}
+
+/// Removes an old message. The result is true when the page looks different now.
+priv fn forget_told(mut s: State) -> bool {
+    if s.told.is_empty() || s.now - s.told_at < TOLD_TIME { return false }
+    s.told = ""
+    true
+}
+
+test "a playlist keeps its order, and a change goes to the server in one piece" {
+    let s = State {}
+    take_music(mut s, [record_for_test(1, "Glass", ["Vial", "Ember"]), record_for_test(5, "Tin", ["Tide"])])
+    take_playlists(mut s, [Playlist { id: 3, kind: "music", name: "Evening", parts: [5, 1, 77, 2] }])
+    assert [t.song.title.clone() for t in s.lists[0].tunes] == ["Tide", "Vial", "Ember"]
+    edit_list(mut s, 3)
+    move_part(mut s, 2, -1)
+    move_part(mut s, 0, 0)
+    assert s.deeds.is_empty()
+    edit_list(mut s, 3)
+    assert s.deeds == [Deed.SetList { id: 3, parts: [2, 1] }]
+    assert [t.song.title.clone() for t in s.lists[0].tunes] == ["Ember", "Vial"]
+}
+
+test "a playlist with videos plays one after the other" {
+    let s = State {}
+    take_home(mut s, Home { films: [film_for_test(1, "Aliens", "", 1986), film_for_test(2, "Alien", "", 1979)] })
+    take_playlists(mut s, [Playlist { id: 3, kind: "video", name: "Space", parts: [2, 1] }])
+    let list = s.lists[0].clone()
+    play_videos(mut s, list, 0, false)
+    let l = Line { to: Server {}, asked: std.Set.new() }
+    film_over(mut s, mut l)
+    assert s.film[0].item.title == "Aliens"
+    film_over(mut s, mut l)
+    assert s.film[0].item.title == "Aliens" && l.waiting.is_empty()
+}
+
+test "a song that plays next comes after the one that plays now" {
+    let s = State {}
+    take_music(mut s, [record_for_test(1, "Glass", ["Vial", "Ember"]), record_for_test(5, "Tin", ["Tide"])])
+    listen(mut s, 1, 0, false)
+    s.pages.push(.Form { ask: .Keep { what: .Song { id: 5 } } })
+    queue_kept(mut s, false)
+    assert [t.song.title.clone() for t in s.ear[0].tunes] == ["Vial", "Tide", "Ember"] && s.pages.is_empty()
+}

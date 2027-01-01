@@ -76,6 +76,10 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 @property(nonatomic) NSString *server, *cookie;
 @property(nonatomic) AVQueuePlayer *player;
 @property(nonatomic) NSInteger at;
+// The same song can come two times, thus its number does not tell that a new one started.
+@property(nonatomic, weak) SongItem *item;
+// 0 is no repeat, 1 repeats all songs, and 2 repeats one song.
+@property(nonatomic) NSInteger again;
 // What the person wants. The player can also wait for the network.
 @property(nonatomic) BOOL goes, over, heard, failed;
 // A new queue comes, thus the place of the old one has no value.
@@ -103,7 +107,7 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
     [self on:keys.playCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:YES to:-1]; }];
     [self on:keys.pauseCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:NO to:-1]; }];
     [self on:keys.togglePlayPauseCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:!me.goes to:-1]; }];
-    [self on:keys.nextTrackCommand do:^(MPRemoteCommandEvent *e) { (void)e; if (me.at + 1 < (NSInteger)me.songs.count) [me start:me.at + 1]; }];
+    [self on:keys.nextTrackCommand do:^(MPRemoteCommandEvent *e) { (void)e; NSInteger next = [me after:me.at]; if (next >= 0) [me start:next]; }];
     [self on:keys.previousTrackCommand do:^(MPRemoteCommandEvent *e) {
         (void)e;
         if (me.at == 0 || CMTimeGetSeconds(me.player.currentTime) > 3) [me go:me.goes to:0]; else [me start:me.at - 1];
@@ -129,6 +133,40 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
     return item;
 }
 
+// The song after this one, or -1.
+- (NSInteger)after:(NSInteger)number {
+    if (number + 1 < (NSInteger)_songs.count) return number + 1;
+    return _again ? 0 : -1;
+}
+
+- (NSInteger)following { return _again == 2 ? _at : [self after:_at]; }
+
+- (void)insertNext {
+    NSInteger next = self.following;
+    if (next >= 0) [_player insertItem:[self item:next] afterItem:nil];
+}
+
+// The next song opened before its time, and now a different one comes.
+- (void)changeNext {
+    for (AVPlayerItem *item in _player.items) if (item != _player.currentItem) [_player removeItem:item];
+    if (_player.currentItem) [self insertNext];
+}
+
+- (void)queue:(NSArray *)songs at:(NSInteger)at {
+    SongItem *now = (SongItem *)_player.currentItem;
+    if (!_songs.count || at < 0 || at >= (NSInteger)songs.count) return;
+    // The phone can be at the next song already, and the pages do not know it yet.
+    if (now && ![songs[at][0] isEqualToString:_songs[now.number][0]]) {
+        NSUInteger found = [songs indexOfObjectPassingTest:^BOOL(NSArray *song, NSUInteger n, BOOL *stop) { (void)n; (void)stop; return [song[0] isEqualToString:self.songs[now.number][0]]; }];
+        if (found != NSNotFound) at = (NSInteger)found;
+    }
+    _songs = songs;
+    _at = at;
+    now.number = at;
+    [self changeNext];
+    [self tell];
+}
+
 - (void)play:(NSArray *)songs at:(NSInteger)at server:(NSString *)server cookie:(NSString *)cookie {
     _songs = songs;
     _server = server;
@@ -141,9 +179,11 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 - (void)start:(NSInteger)at {
     if (at < 0 || at >= (NSInteger)_songs.count) return;
     [_player removeAllItems];
-    [_player insertItem:[self item:at] afterItem:nil];
-    if (at + 1 < (NSInteger)_songs.count) [_player insertItem:[self item:at + 1] afterItem:nil];
+    SongItem *item = [self item:at];
+    [_player insertItem:item afterItem:nil];
+    _item = item;
     _at = at;
+    [self insertNext];
     _waits = _heard = _failed = NO;
     [self go:YES to:-1];
 }
@@ -172,11 +212,12 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 - (void)look {
     if (!_songs.count) return;
     SongItem *now = (SongItem *)_player.currentItem;
-    if (now && now.number != _at) {
+    if (now && now != _item) {
+        _item = now;
         _at = now.number;
         _heard = NO;
     }
-    if (now && now == _player.items.lastObject && _at + 1 < (NSInteger)_songs.count) [_player insertItem:[self item:_at + 1] afterItem:now];
+    if (now && now == _player.items.lastObject) [self insertNext];
     if (now.status == AVPlayerItemStatusFailed && !_failed) {
         NSLog(@"Cannot play a song: %@", now.error);
         _failed = YES;
@@ -191,7 +232,9 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 }
 
 - (void)ended:(NSNotification *)note {
-    if (![note.object isKindOfClass:SongItem.class] || ((SongItem *)note.object).number + 1 < (NSInteger)_songs.count) return;
+    if (![note.object isKindOfClass:SongItem.class]) return;
+    // The player can be at the next song already.
+    if (_again == 2 || [self after:((SongItem *)note.object).number] >= 0) return;
     _over = YES;
     _goes = NO;
     [self tell];
@@ -474,14 +517,31 @@ void media_phone_play(const uint8_t *address, size_t address_length, const uint8
 
 void media_phone_steer(float rate, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown steer:rate to:to_ms]; }); }
 
-void media_phone_listen(const uint8_t *lines, size_t lines_length, uint64_t at, const uint8_t *server, size_t server_length,
-                        const uint8_t *cookie, size_t cookie_length) {
-    NSString *address = text(server, server_length), *proof = text(cookie, cookie_length);
+static NSArray *songs_in(NSString *lines) {
     NSMutableArray *songs = [NSMutableArray new];
-    for (NSString *line in [text(lines, lines_length) componentsSeparatedByString:@"\n"]) {
+    for (NSString *line in [lines componentsSeparatedByString:@"\n"]) {
         NSArray *parts = [line componentsSeparatedByString:@"\t"];
         if (parts.count == 6) [songs addObject:parts];
     }
+    return songs;
+}
+
+void media_phone_queue(const uint8_t *lines, size_t length, uint64_t at) {
+    NSArray *songs = songs_in(text(lines, length));
+    dispatch_async(dispatch_get_main_queue(), ^{ [shown.music queue:songs at:(NSInteger)at]; });
+}
+
+void media_phone_again(uint32_t how) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        shown.music.again = how;
+        [shown.music changeNext];
+    });
+}
+
+void media_phone_listen(const uint8_t *lines, size_t lines_length, uint64_t at, const uint8_t *server, size_t server_length,
+                        const uint8_t *cookie, size_t cookie_length) {
+    NSString *address = text(server, server_length), *proof = text(cookie, cookie_length);
+    NSArray *songs = songs_in(text(lines, lines_length));
     shown.music.waits = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         // The film can be a small picture above the pages.

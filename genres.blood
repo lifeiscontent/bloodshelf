@@ -1,0 +1,37 @@
+/// The genres of a song. A tag has them as names, or as numbers of an old list.
+namespace bloodshelf
+
+/// The list of ID3v1. The place of a name is its number.
+priv const OLD_GENRES: str = "Blues|Classic Rock|Country|Dance|Disco|Funk|Grunge|Hip-Hop|Jazz|Metal|New Age|Oldies|Other|Pop|R&B|Rap|Reggae|Rock|Techno|Industrial|Alternative|Ska|Death Metal|Pranks|Soundtrack|Euro-Techno|Ambient|Trip-Hop|Vocal|Jazz & Funk|Fusion|Trance|Classical|Instrumental|Acid|House|Game|Sound Clip|Gospel|Noise|Alternative Rock|Bass|Soul|Punk|Space|Meditative|Instrumental Pop|Instrumental Rock|Ethnic|Gothic|Darkwave|Techno-Industrial|Electronic|Pop-Folk|Eurodance|Dream|Southern Rock|Comedy|Cult|Gangsta|Top 40|Christian Rap|Pop/Funk|Jungle|Native American|Cabaret|New Wave|Psychedelic|Rave|Showtunes|Trailer|Lo-Fi|Tribal|Acid Punk|Acid Jazz|Polka|Retro|Musical|Rock & Roll|Hard Rock|Folk|Folk-Rock|National Folk|Swing|Fast Fusion|Bebop|Latin|Revival|Celtic|Bluegrass|Avant-garde|Gothic Rock|Progressive Rock|Psychedelic Rock|Symphonic Rock|Slow Rock|Big Band|Chorus|Easy Listening|Acoustic|Humour|Speech|Chanson|Opera|Chamber Music|Sonata|Symphony|Booty Bass|Primus|Porn Groove|Satire|Slow Jam|Club|Tango|Samba|Folklore|Ballad|Power Ballad|Rhythmic Soul|Freestyle|Duet|Punk Rock|Drum Solo|A Cappella|Euro-House|Dancehall"
+
+priv fn old_genre(n: i64) -> str {
+    let at: i64 = 0
+    for name in OLD_GENRES.split("|") { if at == n { return name.clone() }; at += 1 }
+    ""
+}
+
+/// Adds one genre, unless the list has it already.
+priv fn add_genre(mut all: Vec<str>, name: str) {
+    let clean = name.trim().clone()
+    if clean.len() > 0 && !all.any({ g => std.text.eq_ignore_ascii_case(g, clean) }) { all.push(clean) }
+}
+
+/// Adds the genres of a text such as `Jazz`, `Jazz; Soul`, `17`, `(17)` or `(17)Hard Rock`.
+pub fn add_genres(mut all: Vec<str>, text: str) {
+    for part in text.split(";") {
+        let rest = part.trim().clone()
+        let alone: Option<i64> = try std.num.parse_i64(rest)
+        if alone is .Some(n) { add_genre(mut all, old_genre(n)); continue }
+        let numbers: Vec<str> = []
+        while rest.starts_with("(") {
+            let found: Option<u64> = try rest.find(")")
+            let .Some(end) = found else { break }
+            let number: Option<i64> = try std.num.parse_i64(rest[1..end])
+            let .Some(n) = number else { break }
+            numbers.push(old_genre(n))
+            rest = rest[end + 1..rest.len()].clone()
+        }
+        // The name after a number is more exact than the number.
+        if rest.trim().len() > 0 { add_genre(mut all, rest) } else { for g in numbers { add_genre(mut all, g) } }
+    }
+}

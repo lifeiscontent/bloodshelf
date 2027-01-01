@@ -32,6 +32,10 @@ pub enum Question {
     ConfirmDevice
     /// Shows the recovery codes one time.
     Recovery
+    /// Puts something into a playlist.
+    Keep { what: Kept }
+    NameList { id: i64 }
+    DropList { id: i64 }
 }
 
 /// `part` is the number of the choice on the page that removes a show.
@@ -88,6 +92,12 @@ pub enum Deed {
     /// Finds the new device that shows `code`.
     FindDevice { code: str }
     AddDevice { code: str }
+    /// `kind` is `music` or `video`.
+    NewList { kind: str, name: str, parts: Vec<i64> }
+    MoreInList { id: i64, name: str, parts: Vec<i64> }
+    SetList { id: i64, parts: Vec<i64> }
+    NameList { id: i64, name: str }
+    DropList { id: i64 }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -97,9 +107,14 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Unlock { id } | .Pin { id } | .Remove { id } | .Limits { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
         .Drop { n } => if n < s.account.removed.len() { name_of_removed(s.account.removed[n]) } else { "" },
         .Age { id } | .Discard { id } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
+        .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
+        .Keep { what } => name_of_kept(s, what),
         _ => "",
     }
     match q {
+        .Keep { .. } => Asks { title: "Add $name", lead: "", button: "Make playlist", labels: ["New playlist"], hidden: false },
+        .NameList { .. } => Asks { title: "Rename $name", lead: "", button: "Save", labels: ["Name"], hidden: false },
+        .DropList { .. } => Asks { title: "Delete $name?", lead: "The songs and videos in it stay in the library.", button: "Delete", labels: [], hidden: false },
         .Unlock { id } => {
             let pin = if find_person(s, id) is .Some(p) { p.need == "pin" } else { false }
             Asks { title: "Watch as $name", lead: "", button: "Continue", labels: [if pin { "PIN" } else { "Password" }], hidden: true }
@@ -131,6 +146,9 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let one = s.form.one.clone()
     match ask {
         .Unlock { .. } | .Invited | .Recovery => .None,
+        .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
+        .NameList { id } => .Some(.NameList { id, name: one }),
+        .DropList { id } => .Some(.DropList { id }),
         .Second => .Some(.StartSecond { password: one }),
         .ConfirmSecond => .Some(.FinishSecond { code: one }),
         .NoSecond => .Some(.NoSecond { password: one }),
@@ -209,13 +227,17 @@ pub fn note_of(d: Deed) -> str {
         .Drop { .. } => "The files are deleted.",
         .NoSecond { .. } => "The second step is off.",
         .AddDevice { .. } => "The new device is signed in.",
-        .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .NewList { name, .. } | .MoreInList { name, .. } => "Added to $name.",
+        .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
 priv fn open_form(mut s: State, ask: Question) {
     s.form = Form {}
     s.pages.push(.Form { ask })
+    if ask is .NameList { id } && find_list(s, id) is .Some(n) { s.form.one = s.lists[n].name.clone() }
+    // The keyboard of a phone would cover the playlists.
+    if ask is .Keep { what } && is_phone(s.size) && s.lists.any({ l => l.video == is_video(what) }) { return }
     if asks_of(s, ask).labels.len() > 0 { s.orders.push(.Focus) }
 }
 
@@ -275,6 +297,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                 label(mut v, "libraries-label", "Libraries")
                 draw_libraries(mut v, s.account.limits.libraries)
             }
+            if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }
             for n in 0..a.labels.len() {
                 let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
                 label(mut v, name, a.labels[n])
