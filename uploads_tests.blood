@@ -1,12 +1,12 @@
 namespace bloodshelf
 
 test "a name from an app cannot leave the directory of the library" {
-    for bad in ["", ".film.mp4", "../film.mp4", "a/../b.mp4", "/b.mp4", "a//b.mp4", "a/.b/c.mp4", "a\\b.mp4", "film.avi", "film", "a\nb.mkv"] { assert name_problem(bad).len() > 0 }
+    for bad in ["", ".film.mp4", "../film.mp4", "a/../b.mp4", "/b.mp4", "a//b.mp4", "a/.b/c.mp4", "a\\b.mp4", "film.wmv", "film", "a\nb.mkv"] { assert name_problem(bad).len() > 0 }
     for good in ["Alien (1979).mkv", "Amélie.2001.MP4", "Alien (1979).en.srt", "Films/Alien (1979)/poster.jpg", "IMG_1.HEIC"] { assert name_problem(good).is_empty() }
 }
 
 test "a file comes in pieces, continues after a break, and goes to the library at the end" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         let text = "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
@@ -27,7 +27,7 @@ test "a file comes in pieces, continues after a break, and goes to the library a
 }
 
 test "the library does not keep a file that it cannot play" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         assert put_piece("Alien.mp4", 4, 0, b"junk")? is .Refused { .. }
@@ -36,7 +36,7 @@ test "the library does not keep a file that it cannot play" {
 }
 
 test "a photo from an app keeps its directory, and one without a directory goes to the photos" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         let photo = camera_file("2024:04:02 09:00:00", 1)?

@@ -76,7 +76,7 @@ priv struct Asked { challenge: str }
 
 test "a passkey signs a person in one time for each question, also with a second step, and stops with a new password" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive, crypto.awslc.Sys, crypto.awslc.Live,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive, crypto.awslc.Sys, crypto.awslc.Live,
         GuardLive("", true), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?

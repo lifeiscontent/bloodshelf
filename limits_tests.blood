@@ -17,7 +17,7 @@ test "ratings of different countries become ages" {
 
 test "a person with limits cannot see or play the other films, and cannot go around the limits" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?

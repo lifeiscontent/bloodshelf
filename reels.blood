@@ -1,0 +1,264 @@
+/// Keeps the indexes of `reel.blood`. To make one, the server reads a complete recording, and that takes minutes from
+/// a slow drive. Thus the catalogue keeps each index until the file changes.
+namespace bloodshelf
+
+/// A different number makes the server forget all indexes. Increase it when the index of a file changes.
+priv const REEL_VERSION: u64 = 1
+/// The largest index after it is open. It is for a damaged catalogue.
+priv const MAX_REEL_BYTES: u64 = 1_073_741_824
+/// The largest number of indexes that stay in memory.
+priv const MAX_REELS: u64 = 6
+
+/// A number with few bytes when it is small.
+priv fn put_number(mut out: Vec<u8>, value: u64) {
+    let n = value
+    while n >= 128 { out.push((n & 127 | 128).to_u8()); n = n >> 7 }
+    out.push(n.to_u8())
+}
+
+priv fn put_signed(mut out: Vec<u8>, n: i64) { put_number(mut out, if n < 0 { (-(n + 1)).to_u64() * 2 + 1 } else { n.to_u64() * 2 }) }
+
+priv fn put_bytes(mut out: Vec<u8>, d: [u8]) { put_number(mut out, d.len()); out.push_bytes(d) }
+
+priv struct Reading { data: Vec<u8>, at: u64 = 0 }
+
+priv fn damaged_index() -> BadMedia { bad_reel("the index in the catalogue is damaged") }
+
+fn Reading.number(mut r: Reading) -> u64 fails { BadMedia } {
+    let (out, shift): (u64, u64) = (0, 0)
+    loop {
+        if r.at >= r.data.len() || shift > 63 { fail damaged_index() }
+        let b = r.data[r.at].to_u64()
+        r.at += 1
+        out = out | (b & 127) << shift
+        if b < 128 { return out }
+        shift += 7
+    }
+}
+
+fn Reading.signed(mut r: Reading) -> i64 fails { BadMedia } {
+    let n = r.number()?
+    let half = (n >> 1).to_i64()
+    if n & 1 == 1 { -half - 1 } else { half }
+}
+
+/// The number of things in a list. Each of them has one byte or more.
+fn Reading.count(mut r: Reading) -> u64 fails { BadMedia } {
+    let n = r.number()?
+    if n > r.data.len() - r.at { fail damaged_index() }
+    n
+}
+
+fn Reading.bytes(mut r: Reading) -> Vec<u8> fails { BadMedia } {
+    let n = r.count()?
+    r.at += n
+    r.data[r.at - n..r.at].to_vec()
+}
+
+/// Most runs follow each other with equal steps, thus only the steps go to the catalogue.
+priv fn put_runs(mut out: Vec<u8>, runs: [Run]) {
+    put_number(mut out, runs.len())
+    let before = Run { from: 0, at: 0 }
+    for r in runs {
+        put_number(mut out, r.from - before.from)
+        put_signed(mut out, r.at.to_i64() - before.at.to_i64())
+        before = r
+    }
+}
+
+fn Reading.runs(mut r: Reading) -> Vec<Run> fails { BadMedia } {
+    let n = r.count()?
+    let out: Vec<Run> = Vec.with_capacity(n)
+    let (from, at): (u64, i64) = (0, 0)
+    for _ in 0..n {
+        from += r.number()?
+        at += r.signed()?
+        if at < 0 { fail damaged_index() }
+        out.push(Run { from, at: at.to_u64() })
+    }
+    out
+}
+
+priv fn pack_strips(strips: [Strip]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_number(mut out, strips.len())
+    for s in strips {
+        for n in [if s.is_video { 1u64 } else { 0u64 }, if s.lengths { 1 } else { 0 }, s.rate.to_u64(), s.width, s.height, std.num.max(s.last, 0).to_u64(), s.size] { put_number(mut out, n) }
+        put_bytes(mut out, s.entry)
+        put_bytes(mut out, std.bytes.of_str(s.language))
+        put_runs(mut out, s.runs)
+        put_number(mut out, s.clips.len())
+        let (from, at): (u64, i64) = (0, 0)
+        for c in s.clips {
+            put_signed(mut out, c.from.to_i64() - from.to_i64())
+            put_number(mut out, c.size * 2 + if c.key { 1 } else { 0 })
+            put_signed(mut out, c.at - at)
+            from = c.from + c.size
+            at = c.at
+        }
+        let .Some(f) = s.flow else { put_number(mut out, 0); continue }
+        for n in [1u64, f.pid, f.pack, f.lead, f.size] { put_number(mut out, n) }
+        put_runs(mut out, f.marks)
+    }
+    out
+}
+
+priv fn open_strips(move data: Vec<u8>) -> Vec<Strip> fails { BadMedia } {
+    let r = Reading { data }
+    let out: Vec<Strip> = []
+    for _ in 0..r.count()? {
+        let is_video = r.number()? == 1
+        let lengths = r.number()? == 1
+        let rate = r.number()?.to_i64()
+        let (width, height) = (r.number()?, r.number()?)
+        let last = r.number()?.to_i64()
+        let size = r.number()?
+        let entry = r.bytes()?
+        let language = std.text.from_utf8_lossy(r.bytes()?)
+        let runs = r.runs()?
+        let n = r.count()?
+        let clips: Vec<Clip> = Vec.with_capacity(n)
+        let (from, at): (i64, i64) = (0, 0)
+        for _ in 0..n {
+            from += r.signed()?
+            let word = r.number()?
+            at += r.signed()?
+            if from < 0 { fail damaged_index() }
+            clips.push(Clip { from: from.to_u64(), size: word / 2, at, key: word & 1 == 1 })
+            from += (word / 2).to_i64()
+        }
+        let s = Strip { is_video, entry, rate, width, height, last, size, runs, clips, lengths, language }
+        if r.number()? == 1 {
+            let (pid, pack, lead, whole) = (r.number()?, r.number()?, r.number()?, r.number()?)
+            s.flow = .Some(Flow { pid, pack, lead, size: whole, marks: r.runs()? })
+        }
+        if s.runs.is_empty() { fail damaged_index() }
+        out.push(move s)
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct StoredReel { size: i64, data: Vec<u8>, reason: str }
+
+/// The stamp of a file, together with the version of this code.
+priv fn reel_stamp(stamp: str) -> str { "$REEL_VERSION $stamp" }
+
+/// It fails with the same reason as the first time for a file that has no index.
+priv fn stored_reel(path: str, stamp: str) -> Option<Reel> needs { sql.Db } fails { BadMedia } {
+    let rows: Option<Vec<StoredReel>> = try sql"SELECT size, data, reason FROM reels WHERE path = $path AND stamp = ${reel_stamp(stamp)}".query_as<StoredReel>()
+    let .Some(found) = rows else { return .None }
+    if found.is_empty() { return .None }
+    if found[0].reason.len() > 0 { fail BadMedia { reason: found[0].reason.clone() } }
+    let limits = std.compress.deflate.Options.default()
+    limits.max_out = std.num.min(found[0].size.to_u64(), MAX_REEL_BYTES)
+    let data: Option<Vec<u8>> = try std.compress.deflate.inflate(found[0].data, limits)
+    let .Some(d) = data else { return .None }
+    let made: Option<Reel> = try { make_reel(path, stamp, open_strips(move d)?)? }
+    made
+}
+
+/// Without this row, the server makes the index again. Thus an error here is not important.
+priv fn store_reel(path: str, stamp: str, strips: [Strip], reason: str) needs { sql.Db } {
+    let data = pack_strips(strips)
+    let small = std.compress.deflate.deflate_level(data, 3)
+    let _: Option<i64> = try sql"INSERT OR REPLACE INTO reels(path, stamp, size, data, reason) VALUES(${path}, ${reel_stamp(stamp)}, ${data.len().to_i64()}, $small, $reason)".exec()
+}
+
+/// Removes the indexes of films that the library does not have any more. A refused file is never in the library.
+priv fn drop_lost_reels() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM reels WHERE reason = '' AND path NOT IN (SELECT path FROM items)".exec()?
+}
+
+/// Keeps the indexes of the films that people watch now.
+pub service Reels {
+    /// The size of the MP4 file that stands for the file at `path`. The first call for a file makes its index.
+    fn size(path: str) -> u64 fails { remux.Source.Error }
+    fn read(path: str, at: u64, len: u64) -> Vec<u8> fails { remux.Source.Error }
+}
+
+/// Tells why the server cannot make the index of a film. The text is empty when there is no problem.
+priv fn reel_problem(path: str) -> str needs { Reels, std.sys.Fs } {
+    let fd = open_film(path) catch { std.sys.IoError { .. } => return "" }
+    defer close_film(move fd)
+    if !is_old_film(path, fd) { return "" }
+    let _ = Reels.size(path) catch { remux.Source.Error { message } => return message.clone() }
+    ""
+}
+
+pub layer ReelsLive: Reels needs { std.sys.Fs, sql.Db } {
+    let shared: std.sync.Shared<std.sync.Mutex<Vec<Reel>>> = std.sync.Shared.new_mutex<Vec<Reel>>([])
+
+    fn size(path: str) -> u64 fails { remux.Source.Error } {
+        let stamp = film_stamp(path)?
+        if std.sync.Shared.with_mutex(shared, { mut reels => reel_place(mut reels, path, stamp).map({ move n => reels[n].size }) }) is .Some(size) { return size }
+        // This takes a long time, thus the other films do not wait for it.
+        let made = open_reel(path, stamp)?
+        let size = made.size
+        std.sync.Shared.with_mutex(shared, { mut reels => keep_reel(mut reels, move made) })
+        size
+    }
+
+    fn read(path: str, at: u64, len: u64) -> Vec<u8> fails { remux.Source.Error } {
+        let stamp = film_stamp(path)?
+        let got = std.sync.Shared.with_mutex(shared, { mut reels =>
+            let .Some(n) = reel_place(mut reels, path, stamp) else { return Option<Vec<u8>>.None }
+            .Some(read_reel(reels[n], path, at, len)?)
+        })
+        if got is .Some(d) { return d }
+        let made = open_reel(path, stamp)?
+        let d = read_reel(made, path, at, len)?
+        std.sync.Shared.with_mutex(shared, { mut reels => keep_reel(mut reels, move made) })
+        d
+    }
+}
+
+priv fn film_stamp(path: str) -> str needs { std.sys.Fs } fails { remux.Source.Error } {
+    file_stamp(path) catch { std.sys.IoError { kind, .. } => fail remux.Source.Error { message: std.text.show(kind) } }
+}
+
+priv fn read_reel(r: Reel, path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { remux.Source.Error } {
+    try { provide { remux.file.OnDisk(path) } { r.read(at, len)? } } catch {
+        remux.Source.Error { message } => fail remux.Source.Error { message: message.clone() },
+        std.sys.IoError { kind, .. } => fail remux.Source.Error { message: std.text.show(kind) },
+    }
+}
+
+/// Takes the index from the catalogue, or makes it.
+priv fn open_reel(path: str, stamp: str) -> Reel needs { std.sys.Fs, sql.Db } fails { remux.Source.Error } {
+    try { stored_reel(path, stamp)? ?? index_file(path, stamp)? } catch {
+        BadMedia { reason } => fail remux.Source.Error { message: reason.clone() },
+        std.sys.IoError { kind, .. } => fail remux.Source.Error { message: std.text.show(kind) },
+    }
+}
+
+priv fn index_file(path: str, stamp: str) -> Reel needs { std.sys.Fs, sql.Db } fails { BadMedia, std.sys.IoError } {
+    try {
+        let made = provide { remux.file.OnDisk(path) } {
+            let tape = Tape.open()?
+            make_reel(path, stamp, index_tape(mut tape)?)?
+        }
+        store_reel(path, stamp, made.strips, "")
+        made
+    } catch {
+        BadMedia { reason } => {
+            // The drive can be absent for a moment.
+            if !reason.starts_with(NO_READ) { store_reel(path, stamp, [], reason) }
+            fail BadMedia { reason: reason.clone() }
+        },
+        e => fail e,
+    }
+}
+
+/// Finds the index in the memory. It becomes the last one of the list, and the first one goes away when there are many.
+priv fn reel_place(mut reels: Vec<Reel>, path: str, stamp: str) -> Option<u64> {
+    let n = reels.find_index({ r => r.path == path && r.stamp == stamp })?
+    let found: Option<Reel> = try reels.remove(n)
+    if move found is .Some(r) { reels.push(move r) }
+    .Some(reels.len() - 1)
+}
+
+priv fn keep_reel(mut reels: Vec<Reel>, move made: Reel) {
+    if reels.len() >= MAX_REELS { let _: Option<Reel> = try reels.remove(0) }
+    reels.push(move made)
+}

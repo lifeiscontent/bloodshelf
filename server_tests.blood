@@ -1,23 +1,30 @@
 namespace bloodshelf
 
-/// Makes the smallest file that the scanner accepts, then adds `extra` bytes of media data.
+/// Makes a small file that the scanner accepts. It has a picture with `extra` bytes that mean nothing.
 priv fn tiny_mp4(extra: u64) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_bytes(atom(FTYP, "isom"))
-    b.push_bytes(atom(MOOV, mvhd(1000, 60_000)))
-    let media: Vec<u8> = Vec.filled(extra, 7)
-    b.push_bytes(atom(0x6d646174, media))
-    std.bytes.Bytes.into_vec(move b)
+    let config: Vec<u8> = [1, 66, 0, 30, 255, 225, 0, 9, 0x67, 66, 0, 30, 0xDA, 0x05, 0x07, 0xE4, 0x40, 1, 0, 4, 0x68, 0xCE, 0x3C, 0x80]
+    let strip = Strip {
+        is_video: true, entry: picture_entry("avc1", 320, 180, [mp4_box("avcC", [config])]), rate: 1000, width: 320, height: 180,
+        last: 60_000, size: extra, clips: [Clip { from: 0, size: extra, at: 0, key: true }],
+    }
+    let all: Vec<Strip> = [strip]
+    let start = reel_head(all, [0], extra).len()
+    let out = reel_head(all, [start], extra)
+    out.push_bytes(Vec<u8>.filled(extra, 7))
+    out
 }
 
 test "a second scan keeps the position, and a file that comes back keeps it too" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         open_library()?
         std.sys.Fs.make_dir_all("/v/sub")?
         std.sys.Fs.write("/v/sub/Alien.1979.mp4", tiny_mp4(10))?
         std.sys.Fs.write("/v/bad.mp4", [1, 2, 3])?
-        std.sys.Fs.write("/v/later.avi", [1])?
-        assert scan("/v")? == ScanReport { found: 1, changed: 1, damaged: 1, unsupported: 1 }
+        std.sys.Fs.write("/v/later.wmv", [1])?
+        let report = scan("/v")?
+        assert (report.found, report.changed, report.damaged, report.unsupported) == (1, 1, 1, 1)
+        // The order is the one of the drive.
+        for p in ["/v/bad.mp4: no moov box", "/v/later.wmv: the server does not know this kind of file"] { assert report.problems.contains(p) }
         assert scan("/v")?.changed == 0
         let id = list_items(1)?[0].id
         assert save_position(id, 1, 5000)?
@@ -35,7 +42,7 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
 }
 
 test "a large file comes in pieces, and all its bytes are correct" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive, GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive, GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         let file = tiny_mp4(WINDOW)
@@ -51,7 +58,7 @@ test "a large file comes in pieces, and all its bytes are correct" {
 }
 
 test "a damaged file does not stop the segments of the next file" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, TogetherLive, SegmentsLive } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive } {
         std.sys.Fs.write("/bad.mkv", [1, 2, 3, 4, 5, 6, 7, 8])?
         let first: Option<StreamInfo> = try Segments.info("/bad.mkv")
         let second: Option<StreamInfo> = try Segments.info("/bad.mkv")

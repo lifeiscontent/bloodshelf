@@ -1,0 +1,272 @@
+/// Reads AVI files. It makes the index of the file, and does not decode anything.
+namespace bloodshelf
+
+priv const MAX_AVI_STREAMS: u64 = 64
+/// The largest description of a codec.
+priv const MAX_AVI_EXTRA: u64 = 65_536
+/// An index entry of a picture that needs no other picture.
+priv const AVI_KEY: u64 = 16
+
+priv struct AviStream {
+    kind: str,
+    handler: str = "",
+    scale: u64,
+    rate: u64,
+    start: u64,
+    format: Vec<u8> = [],
+    chunks: Vec<AviChunk> = [],
+}
+
+@derive(Copy)
+priv struct AviChunk { at: u64, size: u64, key: bool }
+
+priv fn le(d: [u8], at: u64, size: u64) -> u64 {
+    let out: u64 = 0
+    for n in 0..size { if at + n < d.len() { out = out | d[at + n].to_u64() << (n * 8) } }
+    out
+}
+
+/// Four letters, in upper case. A byte that is not a letter becomes a dot.
+priv fn four(d: [u8], at: u64) -> str {
+    let out: Vec<u8> = []
+    for n in 0..4u64 {
+        let c = if at + n < d.len() { d[at + n] } else { 0u8 }
+        out.push(if c >= 'a' && c <= 'z' { c - 32 } else if c > 32 && c < 127 { c } else { '.' })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv struct Avi { streams: Vec<AviStream>, movi: Vec<(u64, u64)>, index: (u64, u64) }
+
+/// Reads the lists of one RIFF part between `from` and `to`.
+priv fn read_avi_lists(mut t: Tape, from: u64, to: u64, mut out: Avi) needs { remux.Source } fails { BadMedia } {
+    let at = from
+    while at + 8 <= to {
+        let head = t.bytes(at, std.num.min(12, to - at))?
+        let size = le(head, 4, 4)
+        let kind = four(head, 0)
+        // A program that stopped early leaves a list without a size.
+        let end = if kind == "LIST" && four(head, 8) == "MOVI" && size < 4 { to } else { std.num.min(at + 8 + size, to) }
+        if kind == "LIST" && head.len() == 12 {
+            match four(head, 8) {
+                "MOVI" => out.movi.push((at + 12, end)),
+                "HDRL" => read_avi_lists(mut t, at + 12, end, mut out)?,
+                "STRL" => {
+                    if out.streams.len() >= MAX_AVI_STREAMS { fail bad_reel("too many streams") }
+                    out.streams.push(AviStream { kind: "", scale: 0, rate: 0, start: 0 })
+                    read_avi_lists(mut t, at + 12, end, mut out)?
+                },
+                _ => {},
+            }
+        } else if kind == "STRH" && !out.streams.is_empty() && end - at >= 44 {
+            let d = t.bytes(at + 8, end - at - 8)?
+            let n = out.streams.len() - 1
+            out.streams[n].kind = four(d, 0)
+            out.streams[n].handler = four(d, 4)
+            out.streams[n].scale = le(d, 20, 4)
+            out.streams[n].rate = le(d, 24, 4)
+            out.streams[n].start = le(d, 28, 4)
+        } else if kind == "STRF" && !out.streams.is_empty() {
+            let n = out.streams.len() - 1
+            out.streams[n].format = t.bytes(at + 8, std.num.min(end - at - 8, MAX_AVI_EXTRA))?
+        } else if kind == "IDX1" && out.index.1 == 0 { out.index = (at + 8, end) }
+        at = end + ((end - at) & 1)
+    }
+}
+
+/// The number of the stream in a name such as `01wb`. The result is `None` for a chunk without pictures or sound.
+priv fn avi_stream_of(d: [u8], at: u64) -> Option<u64> {
+    if d[at] < '0' || d[at] > '9' || d[at + 1] < '0' || d[at + 1] > '9' { return .None }
+    let (a, b) = (d[at + 2] | 32, d[at + 3] | 32)
+    if !(a == 'd' && (b == 'c' || b == 'b') || a == 'w' && b == 'b') { return .None }
+    .Some((d[at] - '0').to_u64() * 10 + (d[at + 1] - '0').to_u64())
+}
+
+/// Reads the index at the end of the file. The result is false when the index does not agree with the file.
+priv fn use_avi_index(mut t: Tape, mut avi: Avi) -> bool needs { remux.Source } fails { BadMedia } {
+    let (from, to) = avi.index
+    if avi.movi.len() != 1 || to < from + 16 { return false }
+    let d = t.bytes(from, (to - from) / 16 * 16)?
+    let count = d.len() / 16
+    // The places count from the word `movi`, or from the start of the file.
+    let base: u64 = avi.movi[0].0 - 4
+    let first: Option<u64> = .None
+    for n in 0..count { if first.is_none() && avi_stream_of(d, n * 16).is_some() { first = .Some(n) } }
+    let .Some(f) = first else { return false }
+    let agrees = false
+    for start in [base, 0u64] {
+        if agrees { break }
+        agrees = true
+        for n in [f, count / 2, count - 1] {
+            if avi_stream_of(d, n * 16).is_none() { continue }
+            let at = start + le(d, n * 16 + 8, 4)
+            if at + 8 > t.size { agrees = false; break }
+            let head = t.bytes(at, 8)?
+            if four(head, 0) != four(d, n * 16) || le(head, 4, 4) != le(d, n * 16 + 12, 4) { agrees = false; break }
+        }
+        if agrees { base = start }
+    }
+    if !agrees { return false }
+    for n in 0..count {
+        let .Some(s) = avi_stream_of(d, n * 16) else { continue }
+        let (at, size) = (base + le(d, n * 16 + 8, 4) + 8, le(d, n * 16 + 12, 4))
+        if s >= avi.streams.len() || at > t.size || size > t.size - at { continue }
+        avi.streams[s].chunks.push(AviChunk { at, size, key: le(d, n * 16 + 4, 4) & AVI_KEY != 0 })
+    }
+    true
+}
+
+/// Goes through the file from chunk to chunk.
+priv fn walk_avi(mut t: Tape, mut avi: Avi) needs { remux.Source } fails { BadMedia } {
+    for (from, to) in avi.movi.clone() {
+        let at = from
+        while at + 8 <= to {
+            let head = t.reach(at, 8)?
+            let size = le(t.window, head + 4, 4)
+            if four(t.window, head) == "LIST" { at += 12; continue }
+            let stream = avi_stream_of(t.window, head)
+            // The last chunk of a file that is cut short is not complete.
+            if size > to - at - 8 { break }
+            if stream is .Some(s) && s < avi.streams.len() {
+                let start = if size > 0 { t.bytes(at + 8, std.num.min(size, 64))? } else { [] }
+                avi.streams[s].chunks.push(AviChunk { at: at + 8, size, key: starts_picture_group(start) })
+            }
+            at += 8 + size + (size & 1)
+        }
+    }
+}
+
+/// Tells if an MPEG-4 picture needs no other picture. It has the start code B6, and then two bits with its kind.
+priv fn starts_picture_group(d: [u8]) -> bool {
+    for n in 0..d.len().saturating_sub(4) {
+        if d[n] == 0 && d[n + 1] == 0 && d[n + 2] == 1 && d[n + 3] == 0xB6 { return d[n + 4] >> 6 == 0 }
+    }
+    false
+}
+
+/// The codec of the pictures of an AVI file. The result is empty for one that the server does not know.
+priv fn avi_picture_codec(name: str) -> str {
+    match name {
+        "XVID" | "DIVX" | "DX50" | "FMP4" | "MP4V" | "MP4S" | "M4S2" | "XVIX" | "3IV2" | "RMP4" | "ZMP4" | "SIPP" | "BLZ0" | "DXGM" | "H263" | "U263" | "X263" => "mpeg4",
+        "MPG2" | "MPEG" | "MPG1" | "MMES" | "DVR." | "M2V1" | "M1V1" => "mpeg2",
+        "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",
+        "MJPG" | "AVRN" | "JPEG" | "LJPG" | "DMB1" | "MJPA" => "mjpeg",
+        _ => "",
+    }
+}
+
+priv fn avi_pictures(mut t: Tape, s: AviStream) -> Strip needs { remux.Source } fails { BadMedia } {
+    if s.format.len() < 40 || s.scale == 0 || s.rate == 0 { fail bad_reel("the pictures have no description") }
+    let (width, tall) = (le(s.format, 4, 4), le(s.format, 8, 4).to_u32().to_i32().to_i64())
+    let height = (if tall < 0 { -tall } else { tall }).to_u64()
+    let name = four(s.format, 16)
+    let codec = avi_picture_codec(name)
+    if codec.is_empty() || width == 0 || height == 0 || width > 16384 || height > 16384 { fail bad_reel("the server does not know the pictures of type $name") }
+    if codec == "avc" { return avi_avc(mut t, s)? }
+    let entry = old_picture_entry(codec, name, s.format[40..], width, height)
+    let strip = Strip { is_video: true, entry, rate: s.rate.to_i64(), width, height, last: s.scale.to_i64() }
+    let time = s.start.to_i64() * s.scale.to_i64()
+    for c in s.chunks {
+        // An empty chunk keeps the picture before it on the screen.
+        if c.size > 0 {
+            strip.runs.push(Run { from: strip.size, at: c.at })
+            strip.clips.push(Clip { from: strip.size, size: c.size, at: time, key: c.key || codec == "mjpeg" })
+            strip.size += c.size
+        }
+        time += s.scale.to_i64()
+    }
+    if !strip.clips.is_empty() && !strip.clips.any({ c => c.key }) { strip.clips[0].key = true }
+    strip
+}
+
+/// H.264 in an AVI file has start codes, as in a recording of TV.
+priv fn avi_avc(mut t: Tape, s: AviStream) -> Strip needs { remux.Source } fails { BadMedia } {
+    let units = Units.new(.Avc)
+    units.sorts = true
+    let flow = Flow { pid: 0 }
+    for n in 0..s.chunks.len() {
+        let c = s.chunks[n]
+        if c.size == 0 { continue }
+        let from = t.reach(c.at, c.size)?
+        flow.marks.push(Run { from: flow.size, at: c.at })
+        flow.size += c.size
+        units.take(t.window[from..from + c.size], .Some((s.start + n).to_i64() * s.scale.to_i64() * REEL_CLOCK / s.rate.to_i64()))
+    }
+    units.finish()
+    if units.strip.clips.is_empty() { fail bad_reel("no pictures") }
+    let out = std.mem.replace(mut units.strip, Strip { is_video: true, entry: [], rate: 1 })
+    out.flow = .Some(flow)
+    out
+}
+
+priv fn avi_sound(mut t: Tape, s: AviStream) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
+    if s.format.len() < 16 { return .None }
+    let (tag, channels, rate, block) = (le(s.format, 0, 2), le(s.format, 2, 2), le(s.format, 4, 4), std.num.max(le(s.format, 12, 2), 1))
+    let bits = le(s.format, 14, 2)
+    if channels == 0 || channels > 8 || rate < 4000 || rate > 192_000 || s.scale == 0 || s.rate == 0 { return .None }
+    let extra: Vec<u8> = if s.format.len() > 18 { s.format[18..].to_vec() } else { [] }
+    // This number says that the real one comes later.
+    if tag == 0xfffe && extra.len() >= 8 { tag = le(extra, 6, 2) }
+    let start = (s.start * s.scale).to_i64() * rate.to_i64() / s.rate.to_i64()
+    let strip = Strip { is_video: false, entry: [], rate: rate.to_i64() }
+    let kind: Option<FrameKind> = match tag { 0x50 => .Some(.Mpeg), 0x55 => .Some(.Mpeg), 0x2000 => .Some(.Ac3), _ => .None }
+    if kind is .Some(k) {
+        let cutter = Cutter { kind: k, at: start }
+        for c in s.chunks {
+            if c.size == 0 { continue }
+            strip.runs.push(Run { from: strip.size, at: c.at })
+            let from = t.reach(c.at, c.size)?
+            cutter.take(t.window[from..from + c.size], .None)
+            strip.size += c.size
+        }
+        let .Some(entry) = cutter.entry() else { return .None }
+        strip.entry = entry
+        strip.clips = std.mem.replace(mut cutter.clips, [])
+        strip.rate = cutter.rate.to_i64()
+        strip.last = cutter.samples.to_i64()
+        return .Some(strip)
+    }
+    match tag {
+        1 => strip.entry = sound_entry(if bits == 8 { "raw " } else { "sowt" }, channels, bits, rate, []),
+        3 => strip.entry = sound_entry("fl32", channels, bits, rate, []),
+        0xff => strip.entry = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0x40, false, extra)]),
+        _ => strip.entry = sound_entry("none", channels, 16, rate, []),
+    }
+    let time = start
+    for c in s.chunks {
+        if c.size == 0 { continue }
+        strip.runs.push(Run { from: strip.size, at: c.at })
+        strip.clips.push(Clip { from: strip.size, size: c.size, at: time, key: true })
+        strip.size += c.size
+        strip.last = if tag == 1 || tag == 3 { (c.size / block).to_i64() } else { 1024 }
+        time += strip.last
+    }
+    .Some(strip)
+}
+
+/// Makes the tracks of an AVI file.
+priv fn index_avi(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let avi = Avi { streams: [], movi: [], index: (0, 0) }
+    let at: u64 = 0
+    while at + 12 <= t.size {
+        let head = t.bytes(at, 12)?
+        if four(head, 0) != "RIFF" { break }
+        let size = le(head, 4, 4)
+        let end = if size < 4 || size > t.size - at - 8 { t.size } else { at + 8 + size }
+        read_avi_lists(mut t, at + 12, end, mut avi)?
+        at = end + (end & 1)
+    }
+    if avi.streams.is_empty() || avi.movi.is_empty() { fail bad_reel("not an AVI file") }
+    if !use_avi_index(mut t, mut avi)? {
+        for n in 0..avi.streams.len() { avi.streams[n].chunks.clear() }
+        walk_avi(mut t, mut avi)?
+    }
+    let out: Vec<Strip> = []
+    for s in avi.streams {
+        if s.kind == "VIDS" && out.is_empty() { out.push(avi_pictures(mut t, s)?) }
+    }
+    for s in avi.streams {
+        if s.kind == "AUDS" && avi_sound(mut t, s)? is .Some(made) { out.push(made) }
+    }
+    out
+}

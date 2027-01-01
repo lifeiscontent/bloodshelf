@@ -7,7 +7,7 @@ priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 test "a film that comes back has its files and its watch history" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v/Alien")?
         for n in ["Alien.mp4", "Alien.2.mp4"] { std.sys.Fs.write("/v/Alien/$n", tiny_mp4(10))? }
@@ -38,7 +38,7 @@ test "a film that comes back has its files and its watch history" {
 }
 
 test "the owner removes one season or the whole show" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         for n in ["Tick.S01E01", "Tick.S01E02", "Tick.S02E01", "Tock.S01E01"] { std.sys.Fs.write("/v/$n.mp4", tiny_mp4(10))? }
@@ -57,7 +57,7 @@ test "the owner removes one season or the whole show" {
 }
 
 test "the server deletes only old removals, and only in its own directory" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v/$REMOVED_DIR/1000-1/1")?
         std.sys.Fs.write("/v/$REMOVED_DIR/1000-1/1/Old.mp4", [1])?

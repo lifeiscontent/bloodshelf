@@ -1,0 +1,425 @@
+/// Takes recordings of TV, files of cameras and discs apart: MPEG-TS, M2TS and MPEG-PS. The files have no index, thus
+/// the server reads the complete file one time.
+namespace bloodshelf
+
+/// A time in these files starts again at zero after this number of ticks.
+priv const TURN: i64 = 1i64 << 33
+/// A larger step between two times is a cut in the recording, and not a pause.
+priv const LONGEST_PAUSE: i64 = 10 * 90_000
+/// The time that a cut takes: one picture.
+priv const CUT_STEP: i64 = 3600
+/// The packets of one track between two marks.
+priv const MARK_STEP: u64 = 256
+/// The packets that the server reads before it tells that the file is not one of these.
+priv const MAX_FLOWS: u64 = 64
+
+/// Where the bytes of one track are in a file that mixes small parts of all tracks. `pack` is the size of a packet
+/// of MPEG-TS. It is zero for MPEG-PS: then a mark is a part. `lead` is the header before the sound in each part.
+priv struct Flow { pid: u64, pack: u64 = 0, lead: u64 = 0, size: u64 = 0, marks: Vec<Run> = [] }
+
+@derive(Copy, Eq, Show)
+priv enum Maker { Pictures, Sound, Raw, Nothing }
+
+/// Sound without compression. The numbers are zero until the first part tells them.
+@derive(Copy)
+priv struct RawSound { channels: u64 = 0, bits: u64 = 16, rate: u64 = 0, next: i64 = 0, done: u64 = 0, pairs: bool = false }
+
+/// One track while the server reads the file. `maker` tells which one of `units`, `cutter` and `raw` makes packets from
+/// its bytes.
+priv struct Stream {
+    flow: Flow,
+    maker: Maker,
+    units: Units = Units.new(.Mpeg2),
+    cutter: Cutter = Cutter { kind: .Mpeg },
+    raw: RawSound = RawSound {},
+    clips: Vec<Clip> = [],
+    language: str = "",
+    packs: u64 = 0,
+    /// The sound of a disc can have two kinds in one track. Only the parts with AC-3 count.
+    only_ac3: bool = false,
+    wanted: bool = true,
+}
+
+/// The time of the file. A recording can have cuts, and after each one the times start at a different place.
+priv struct Timeline { now: Option<i64> = .None, here: i64 = 0, before: i64 = 0 }
+
+fn Timeline.place(mut t: Timeline, raw: i64) -> i64 {
+    let .Some(now) = t.now else { t.now = .Some(raw); return raw }
+    for shift in [t.here, t.before] {
+        let apart = ((raw + shift - now) % TURN + TURN + TURN / 2) % TURN - TURN / 2
+        if apart.abs() <= LONGEST_PAUSE {
+            t.now = .Some(std.num.max(now, now + apart))
+            return now + apart
+        }
+    }
+    // The first picture after the cut comes after the last one before it.
+    let next = now + CUT_STEP
+    t.before = t.here
+    t.here = next - raw
+    t.now = .Some(next)
+    next
+}
+
+/// Reads the time in the five bytes at `at`.
+priv fn packet_time(d: [u8], at: u64) -> i64 {
+    (d[at] >> 1 & 7).to_i64() << 30 | d[at + 1].to_i64() << 22 | (d[at + 2] >> 1).to_i64() << 15 | d[at + 3].to_i64() << 7 | (d[at + 4] >> 1).to_i64()
+}
+
+/// Reads the header of a part of a track. It gives the start of the bytes, and the time.
+priv fn part_head(d: [u8]) -> (u64, Option<i64>) {
+    if d.len() < 9 || d[0] != 0 || d[1] != 0 || d[2] != 1 { return (0, .None) }
+    if d[3] == 0xBE || d[3] == 0xBF { return (d.len(), .None) }
+    if d[6] & 0xC0 == 0x80 { return (std.num.min(9 + d[8].to_u64(), d.len()), if d[7] & 128 != 0 && d.len() >= 14 { .Some(packet_time(d, 9)) } else { .None }) }
+    // The header of MPEG-1.
+    let at: u64 = 6
+    while at < d.len() && d[at] == 255 { at += 1 }
+    if at + 2 < d.len() && d[at] & 0xC0 == 0x40 { at += 2 }
+    if at + 5 > d.len() { return (d.len(), .None) }
+    match d[at] >> 4 { 2 => (at + 5, .Some(packet_time(d, at))), 3 => (at + 10, .Some(packet_time(d, at))), _ => (at + 1, .None) }
+}
+
+fn Stream.take(mut s: Stream, d: [u8], time: Option<i64>) {
+    s.flow.size += d.len()
+    match s.maker {
+        .Pictures => s.units.take(d, time),
+        .Sound => if s.wanted { s.cutter.take(d, time) } else { s.cutter.skip(d.len()) },
+        .Raw => {
+            // More than 16 bits come in groups of two samples on a DVD. See `pcm_samples`.
+            let samples: i64 = if s.raw.pairs { 2 } else { 1 }
+            let block = s.raw.channels * s.raw.bits * samples.to_u64() / 8
+            if block == 0 { return }
+            let rate = s.raw.rate.to_i64()
+            if time is .Some(t) { let at = t * rate / REEL_CLOCK; if (at - s.raw.next).abs() > rate / 50 { s.raw.next = at } }
+            // A part of a sample at the end continues in the next bytes.
+            let whole = (s.flow.size - s.raw.done) / block
+            if whole == 0 { return }
+            // Small packets become one larger packet when they follow each other.
+            let n = s.clips.len()
+            if n > 0 && s.clips[n - 1].size < 1024 * block && s.clips[n - 1].at + (s.clips[n - 1].size / block).to_i64() * samples == s.raw.next {
+                s.clips[n - 1].size += whole * block
+            } else { s.clips.push(Clip { from: s.raw.done, size: whole * block, at: s.raw.next, key: true }) }
+            s.raw.done += whole * block
+            s.raw.next += whole.to_i64() * samples
+        },
+        .Nothing => {},
+    }
+}
+
+/// Makes the track. The result is `None` when the track has nothing that the server knows.
+fn Stream.strip(mut s: Stream) -> Option<Strip> {
+    let out = Strip { is_video: false, entry: [], rate: s.raw.rate.to_i64(), last: 1, size: s.flow.size, runs: [Run { from: 0, at: 0 }], language: s.language.clone() }
+    match s.maker {
+        .Pictures => {
+            s.units.finish()
+            out = std.mem.replace(mut s.units.strip, Strip { is_video: true, entry: [], rate: 1 })
+        },
+        .Sound => {
+            out.entry = s.cutter.entry()?
+            out.rate = s.cutter.rate.to_i64()
+            out.last = s.cutter.samples.to_i64()
+            out.clips = std.mem.replace(mut s.cutter.clips, [])
+        },
+        .Raw => {
+            out.entry = sound_entry(if s.raw.pairs { "dvd " } else if s.raw.bits == 16 { "twos" } else { "in24" }, s.raw.channels, s.raw.bits, s.raw.rate, [])
+            out.clips = std.mem.replace(mut s.clips, [])
+        },
+        .Nothing => return .None,
+    }
+    if out.clips.is_empty() || out.rate == 0 { return .None }
+    out.flow = .Some(s.flow.clone())
+    .Some(out)
+}
+
+/// The most early time becomes zero.
+priv fn finish_streams(move all: Vec<Stream>) -> Vec<Strip> {
+    let (pictures, sounds): (Vec<Strip>, Vec<Strip>) = ([], [])
+    for s in move all {
+        let own = move s
+        let made = own.strip()
+        if move made is .Some(strip) { if strip.is_video { pictures.push(move strip) } else { sounds.push(move strip) } }
+    }
+    // A multiplex can have other films. The first pictures count.
+    let out: Vec<Strip> = []
+    for p in move pictures { if out.is_empty() { out.push(move p) } }
+    out.append_move(move sounds)
+    let first: Option<i64> = .None
+    for s in out { for c in s.clips[0..std.num.min(s.clips.len(), 32)] { let at = c.at * REEL_CLOCK / s.rate; first = .Some(std.num.min(first ?? at, at)) } }
+    let zero = first ?? 0
+    for n in 0..out.len() {
+        let own = zero * out[n].rate / REEL_CLOCK
+        for k in 0..out[n].clips.len() { out[n].clips[k].at = std.num.max(out[n].clips[k].at - own, 0) }
+    }
+    out
+}
+
+/// Finds the size of a packet, and the place of the first one.
+priv fn packet_size_of(d: [u8]) -> Option<(u64, u64)> {
+    for at in 0..std.num.min(d.len(), 1024) {
+        if d[at] != 0x47 { continue }
+        for pack in [188u64, 192, 204] {
+            let good = true
+            for n in 1..6u64 { if at + n * pack < d.len() && d[at + n * pack] != 0x47 { good = false } }
+            if good && at + pack < d.len() { return .Some((pack, at)) }
+        }
+    }
+    .None
+}
+
+/// Where the bytes of a packet start, and if a part of a track starts in it. The result is `None` for a packet
+/// without bytes, or with a lock on it.
+@inline
+priv fn packet_body(d: [u8]) -> Option<(u64, bool)> {
+    if d[0] != 0x47 || d[1] & 0x80 != 0 || d[3] & 0x10 == 0 || d[3] & 0xC0 != 0 { return .None }
+    let at: u64 = if d[3] & 0x20 != 0 { 5 + d[4].to_u64() } else { 4 }
+    if at >= 188 { .None } else { .Some((at, d[1] & 0x40 != 0)) }
+}
+
+@inline
+priv fn packet_pid(d: [u8]) -> u64 { (d[1] & 31).to_u64() << 8 | d[2].to_u64() }
+
+/// Makes a stream from a row of the table of a program. `is_disc` is true for a file from a camera or a Blu-ray disc.
+priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
+    let language = ""
+    let hint = ""
+    let at: u64 = 0
+    while at + 2 <= info.len() {
+        let (tag, size) = (info[at], info[at + 1].to_u64())
+        if at + 2 + size > info.len() { break }
+        let d = info[at + 2..at + 2 + size]
+        match tag {
+            0x0A => if size >= 3 { language = std.text.ascii_lower_str(four([d[0], d[1], d[2], 32u8], 0))[0..3].clone() },
+            0x05 => if size >= 4 { hint = four(d, 0) },
+            0x6A => hint = "AC-3",
+            0x7A => hint = "EAC3",
+            _ => {},
+        }
+        at += 2 + size
+    }
+    let s = Stream { flow: Flow { pid }, maker: .Sound, language, only_ac3: kind == 0x83 }
+    match kind {
+        0x01 | 0x02 => s.maker = .Pictures,
+        0x1B => { s.maker = .Pictures; s.units = Units.new(.Avc) },
+        0x24 => { s.maker = .Pictures; s.units = Units.new(.Hevc) },
+        0x03 | 0x04 => {},
+        0x0F => s.cutter.kind = .Adts,
+        0x81 | 0x83 | 0x84 | 0x87 | 0xA1 => s.cutter.kind = .Ac3,
+        0x80 => if is_disc || hint == "HDMV" { s.maker = .Raw; s.flow.lead = 4 } else { s.maker = .Nothing },
+        0x06 => match hint {
+            "AC-3" | "EAC3" => s.cutter.kind = .Ac3,
+            "HEVC" => { s.maker = .Pictures; s.units = Units.new(.Hevc) },
+            _ => s.maker = .Nothing,
+        },
+        _ => s.maker = .Nothing,
+    }
+    s
+}
+
+/// Reads a table that is in one packet. Large tables continue in the next packet, and the server takes only the rows of the first.
+priv fn table_of(d: [u8], body: u64) -> [u8] {
+    let at = body + 1 + d[body].to_u64()
+    if at + 12 > 188 { return [] }
+    let size = (d[at + 1] & 15).to_u64() << 8 | d[at + 2].to_u64()
+    d[at..std.num.min(at + 3 + size.saturating_sub(4), 188)]
+}
+
+/// Makes the tracks of an MPEG-TS or M2TS file.
+priv fn index_transport(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let first = t.bytes(0, std.num.min(t.size, 4096))?
+    let .Some((pack, shift)) = packet_size_of(first) else { fail bad_reel("not an MPEG-TS file") }
+    // For each PID: zero, the number of its stream and one, or one of these two.
+    let (program, nothing): (u16, u16) = (0xffff, 0)
+    let roles: Vec<u16> = Vec.filled(8192, nothing)
+    let streams: Vec<Stream> = []
+    let clock = Timeline {}
+    let at = shift
+    while at + 188 <= t.size {
+        let here = t.reach(at, 188)?
+        let end = t.window.len()
+        while here + 188 <= end {
+            if t.window[here] != 0x47 {
+                // Some bytes are missing. The next packet is where two of them follow each other.
+                let next = here + 1
+                while next + pack < end && !(t.window[next] == 0x47 && t.window[next + pack] == 0x47) { next += 1 }
+                here = next
+                if next + pack >= end { break }
+            }
+            let d = t.window[here..here + 188]
+            let place = t.base + here
+            here += pack
+            let pid = packet_pid(d)
+            let role = roles[pid]
+            if role == nothing && pid != 0 { continue }
+            let .Some((body, starts)) = packet_body(d) else { continue }
+            if pid == 0 || role == program {
+                if !starts { continue }
+                let rows = table_of(d, body)
+                if rows.len() < 12 { continue }
+                if pid == 0 && streams.is_empty() {
+                    for n in 0..(rows.len() - 8) / 4 {
+                        let row = rows[8 + n * 4..12 + n * 4]
+                        if row[0] == 0 && row[1] == 0 { continue }
+                        roles[(row[2] & 31).to_u64() << 8 | row[3].to_u64()] = program
+                    }
+                } else if pid != 0 && !streams.any({ s => s.maker is .Pictures }) {
+                    let n = 12 + ((rows[10] & 15).to_u64() << 8 | rows[11].to_u64())
+                    while n + 5 <= rows.len() && streams.len() < MAX_FLOWS {
+                        let own = (rows[n + 1] & 31).to_u64() << 8 | rows[n + 2].to_u64()
+                        let size = (rows[n + 3] & 15).to_u64() << 8 | rows[n + 4].to_u64()
+                        let made = stream_of(rows[n], own, rows[n + 5..std.num.min(n + 5 + size, rows.len())], pack == 192)
+                        n += 5 + size
+                        if made.maker is .Nothing || roles[own] != nothing { continue }
+                        made.flow.pack = pack
+                        streams.push(move made)
+                        roles[own] = streams.len().to_u16()
+                    }
+                }
+                continue
+            }
+            let n = role.to_u64() - 1
+            let time: Option<i64> = .None
+            if starts {
+                let (skip, raw) = part_head(d[body..188])
+                if raw is .Some(r) { time = .Some(clock.place(r)) }
+                body += skip
+                if streams[n].only_ac3 { streams[n].wanted = body + 2 <= 188 && d[body] == 0x0B && d[body + 1] == 0x77 }
+                if streams[n].flow.lead > 0 && body + 4 <= 188 { streams[n].learn_disc_sound(d[body..]) }
+                body += streams[n].flow.lead
+            }
+            if streams[n].packs % MARK_STEP == 0 { streams[n].flow.marks.push(Run { from: streams[n].flow.size, at: place }) }
+            streams[n].packs += 1
+            if body < 188 { streams[n].take(d[body..188], time) }
+        }
+        at = t.base + here
+    }
+    finish_streams(move streams)
+}
+
+/// The sound of a disc has a header of four bytes that tells its kind.
+fn Stream.learn_disc_sound(mut s: Stream, d: [u8]) {
+    if s.raw.channels > 0 { return }
+    let channels = [0u64, 1, 0, 2, 3, 3, 4, 4, 5, 6, 7, 8, 0, 0, 0, 0][(d[2] >> 4).to_u64()]
+    // The number of channels in the file is always even.
+    s.raw.channels = channels + (channels & 1)
+    s.raw.rate = match d[2] & 15 { 1 => 48_000, 4 => 96_000, 5 => 192_000, _ => 0 }
+    s.raw.bits = if d[3] >> 6 == 1 { 16 } else { 24 }
+    if s.raw.rate == 0 || channels == 0 { s.maker = .Nothing }
+}
+
+/// Makes the tracks of an MPEG-PS file, such as a VOB file of a disc.
+priv fn index_program(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let streams: Vec<Stream> = []
+    // The number of the stream for each kind of part, and for each private one.
+    let roles: Vec<u16> = Vec.filled(512, 0u16)
+    let clock = Timeline {}
+    let at: u64 = 0
+    while at + 16 <= t.size {
+        let here = t.reach(at, 16)?
+        let d = t.window[here..here + 16]
+        if d[0] != 0 || d[1] != 0 || d[2] != 1 || d[3] < 0xB9 {
+            // The bytes between two parts mean nothing.
+            let next = mpeg2.next_start(t.window, here + 1)
+            at = if next >= t.window.len() { std.num.max(t.base + t.window.len() - 3, at + 1) } else { t.base + next }
+            continue
+        }
+        if d[3] == 0xB9 { at += 4; continue }
+        if d[3] == 0xBA { at += if d[4] & 0xC0 == 0x40 { 14 + (d[13] & 7).to_u64() } else { 12 }; continue }
+        let size = 6 + (d[4].to_u64() << 8 | d[5].to_u64())
+        if at + size > t.size { break }
+        let id = d[3].to_u64()
+        if !(id == 0xBD || id >= 0xC0 && id <= 0xEF) || size < 9 { at += size; continue }
+        here = t.reach(at, size)?
+        let part = t.window[here..here + size]
+        let (body, raw) = part_head(part)
+        let place = at
+        at += size
+        if body + 4 >= size { continue }
+        let role = id
+        if id == 0xBD { role = 256 + part[body].to_u64() }
+        if roles[role] == 0 {
+            if streams.len() >= MAX_FLOWS { continue }
+            roles[role] = streams.len().to_u16() + 1
+            streams.push(program_stream(role, part[body..]))
+        }
+        let n = roles[role].to_u64() - 1
+        if streams[n].maker is .Nothing { continue }
+        body += streams[n].flow.lead
+        if body >= size { continue }
+        streams[n].flow.marks.push(Run { from: streams[n].flow.size, at: place + body })
+        streams[n].take(part[body..], raw.map({ move r => clock.place(r) }))
+    }
+    finish_streams(move streams)
+}
+
+/// Makes the stream for the kind of a part, from its first bytes. Kinds from 256 on are the private ones of a disc.
+priv fn program_stream(role: u64, d: [u8]) -> Stream {
+    let s = Stream { flow: Flow { pid: role }, maker: .Nothing }
+    if role >= 0xC0 && role <= 0xDF { s.maker = .Sound } else if role >= 0xE0 && role <= 0xEF {
+        // The first unit tells the codec. H.264 starts with one of these two.
+        let code = if d[0] == 0 && d[1] == 0 && d[2] == 1 { d[3] } else if d.len() > 4 && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 1 { d[4] } else { 0u8 }
+        s.maker = .Pictures
+        if code == 9 || code & 31 == 7 && code & 0x60 != 0 && code < 128 { s.units = Units.new(.Avc) }
+    } else if role >= 256 + 0x80 && role <= 256 + 0x87 || role >= 256 + 0xC0 && role <= 256 + 0xCF {
+        s.maker = .Sound
+        s.cutter.kind = .Ac3
+        s.flow.lead = 4
+    } else if role >= 256 + 0xA0 && role <= 256 + 0xA7 && d.len() > 7 && d[5] >> 6 < 3 {
+        s.maker = .Raw
+        s.flow.lead = 7
+        let bits = 16 + (d[5] >> 6).to_u64() * 4
+        s.raw = RawSound { channels: (d[5] & 7).to_u64() + 1, bits, pairs: bits > 16, rate: [48_000u64, 96_000, 44_100, 32_000][(d[5] >> 4 & 3).to_u64()] }
+    }
+    s
+}
+
+/// Reads the bytes of one track from `from` on. The result can be shorter than `len`, but it is not empty.
+fn Flow.read(f: Flow, from: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { remux.Source.Error } {
+    let n = run_at(f.marks, from)
+    let m = f.marks[n]
+    if f.pack == 0 {
+        // Parts that are near each other come with one read.
+        let last = n
+        while last + 1 < f.marks.len() && f.marks[last + 1].from < from + len && f.marks[last + 1].at < m.at + TAPE_WINDOW { last += 1 }
+        let end = if last + 1 < f.marks.len() { f.marks[last + 1].from } else { f.size }
+        let to = std.num.min(end, from + len)
+        let start = if last == n { m.at + from - m.from } else { m.at }
+        let d = remux.Source.read(start, f.marks[last].at + (to - f.marks[last].from) - start)?
+        let out: Vec<u8> = Vec.with_capacity(to - from)
+        for k in n..last + 1 {
+            let (a, b) = (std.num.max(f.marks[k].from, from), std.num.min(if k + 1 < f.marks.len() { f.marks[k + 1].from } else { f.size }, to))
+            let spot = f.marks[k].at + a - f.marks[k].from - start
+            if spot + b - a > d.len() { break }
+            out.push_bytes(d[spot..spot + b - a])
+        }
+        return out
+    }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let (at, passed) = (m.at, m.from)
+    while out.len() < len {
+        let d = remux.Source.read(at, std.num.clamp((len - out.len()) * 5 / 4 / 188 * f.pack + 64 * f.pack, 65_536, TAPE_WINDOW))?
+        if d.len() < 188 { break }
+        let here: u64 = 0
+        while here + 188 <= d.len() && out.len() < len {
+            if d[here] != 0x47 {
+                let next = here + 1
+                while next + f.pack < d.len() && !(d[next] == 0x47 && d[next + f.pack] == 0x47) { next += 1 }
+                here = next
+                if next + f.pack >= d.len() { break }
+            }
+            let p = d[here..here + 188]
+            here += f.pack
+            if packet_pid(p) != f.pid { continue }
+            let .Some((body, starts)) = packet_body(p) else { continue }
+            if starts { body += part_head(p[body..]).0 + f.lead }
+            if body >= 188 { continue }
+            let skip = std.num.min(from.saturating_sub(passed), 188 - body)
+            passed += skip
+            if body + skip < 188 {
+                let take = std.num.min(188 - body - skip, len - out.len())
+                out.push_bytes(p[body + skip..body + skip + take])
+                passed += take
+            }
+        }
+        at += here
+    }
+    out
+}

@@ -63,9 +63,16 @@ priv fn plays_everywhere(t: remux.Track) -> bool {
     t.codec is .H264 && t.codec_private.len() > 1 && (t.codec_private[1] is 66u8 | 77u8 | 88u8 | 100u8)
 }
 
+/// True for HEVC that the decoder cannot read: more than 10 bits, or more colour than 4:2:0. The `hvcC`
+/// record tells both.
+priv fn is_deep_hevc(t: remux.Track) -> bool {
+    let c = t.codec_private
+    picture_codec(t) is .Some(.Hevc) && c.len() > 18 && (c[16] & 3 != 1 || c[17] & 7 > 2 || c[18] & 7 > 2)
+}
+
 /// The sizes that are useful for `t`. The largest is first.
 priv fn sizes_for(t: remux.Track) -> Vec<Size> {
-    if !(t.codec is .H264 | .Hevc) || t.width < 32u32 || t.height < 32u32 { return [] }
+    if picture_codec(t) is .None || is_deep_hevc(t) || t.width < 32u32 || t.height < 32u32 { return [] }
     let (w, h) = shape_of(t)
     let out: Vec<Size> = []
     for s in SIZES {
@@ -105,7 +112,7 @@ priv fn picture_muxer(t: remux.Track, s: Size) -> remux.Muxer fails { BadMedia }
 
 /// The load that the pictures of `t` make.
 pub fn load_of(t: remux.Track, rate: f64) -> Load {
-    Load { hevc: t.codec is .Hevc, pixels: t.width.to_u64() * t.height.to_u64(), rate, needed: !plays_everywhere(t) }
+    Load { codec: pace_kind(t), pixels: t.width.to_u64() * t.height.to_u64(), rate, needed: !plays_everywhere(t) }
 }
 
 pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
@@ -118,7 +125,8 @@ pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
 }
 
 /// A decoded picture and its time in the segments, in nanoseconds. With 10 `bits`, a sample has two bytes.
-priv struct Shot { at: i64, planes: Vec<u8>, bits: u64 = 8 }
+/// `w` and `h` are 0 for the size of the track. `woven` is true when each second line comes from a different moment.
+priv struct Shot { at: i64, planes: Vec<u8>, bits: u64 = 8, w: u64 = 0, h: u64 = 0, woven: bool = false, top_first: bool = false }
 
 /// Takes the samples of an HEVC picture. An HDR picture keeps its 10 bits until it has its new colours.
 priv fn shot_of(mut p: hevcdec.Picture, hdr: bool) -> Shot {
@@ -130,13 +138,20 @@ priv fn shot_of(mut p: hevcdec.Picture, hdr: bool) -> Shot {
 }
 
 /// Gives a picture its new size and its new colours.
-priv fn finish_shot(shot: Shot, shrinker: Shrinker, tones: Option<Tones>) -> Shot {
-    let .Some(t) = tones else { return Shot { at: shot.at, planes: shrinker.shrink(shot.planes) } }
+priv fn finish_shot(shot: Shot, usual: Shrinker, tones: Option<Tones>) -> Shot {
+    // The pictures of VP9 and AV1 can change their size in the middle of a film.
+    let own: Option<Shrinker> = if shot.w == 0 || shot.w == usual.w && shot.h == usual.h { .None } else { .Some(Shrinker.new(shot.w, shot.h, usual.to_w, usual.to_h)) }
+    let shrinker = own ?? usual
+    let .Some(t) = tones else {
+        if !shot.woven { return Shot { at: shot.at, planes: shrinker.shrink(shot.planes) } }
+        let whole = without_combs(shot.planes, shrinker.w, shrinker.h, shot.top_first)
+        return Shot { at: shot.at, planes: if shrinker.is_needed() { shrinker.shrink(whole) } else { whole } }
+    }
     let deep = deep_samples(shot.planes, shot.bits)
     Shot { at: shot.at, planes: t.change(if shrinker.is_needed() { shrinker.shrink(deep) } else { deep }, shrinker.to_w, shrinker.to_h) }
 }
 
-priv enum AnyDecoder { Avc(avc.Decoder), Hevc { decoder: hevcdec.Decoder, prefix: u64 }, Closed }
+priv enum AnyDecoder { Avc(avc.Decoder), Hevc { decoder: hevcdec.Decoder, prefix: u64 }, Old(OldDecoder), Closed }
 
 /// Splits a packet into its parts. Each part has its length before it.
 priv fn units_of(data: [u8], prefix: u64) -> Vec<(u64, u64)> {
@@ -175,6 +190,8 @@ priv fn hevc_sets(config: [u8]) -> Vec<(u64, u64)> {
 }
 
 priv fn open_decoder(t: remux.Track) -> AnyDecoder needs { std.tasks.Tasks } fails { avc.Error, hevcdec.Error } {
+    let .Some(codec) = picture_codec(t) else { fail avc.Error { reason: "the server does not know this codec" } }
+    if !(codec is .Avc | .Hevc) { return .Old(open_old(t, codec)?) }
     if t.codec is .Hevc {
         let decoder = hevcdec.Decoder.new()
         for (from, to) in hevc_sets(t.codec_private) { decoder.unit(t.codec_private[from..to], 0)? }
@@ -244,6 +261,8 @@ pub struct Converter {
     size: Size
     /// The new colours of an HDR film.
     tones: Option<Tones>
+    /// The pictures of an H.264 film can be interlaced.
+    woven: bool
     decoder: AnyDecoder
     /// The time of the keyframe where the decoder started.
     begin: Option<i64> = .None
@@ -255,6 +274,15 @@ pub struct Converter {
     ready: Vec<Shot> = []
     /// The pictures that the decoder made for this piece.
     decoded: u64 = 0
+    /// The damaged pictures of this piece.
+    lost: u64 = 0
+}
+
+/// Tells if an H.264 film can have pictures of two moments.
+priv fn is_woven(t: remux.Track) -> bool {
+    if !(t.codec is .H264) { return false }
+    let c: Option<avchead.Config> = try avchead.parse(t.codec_private)
+    if c is .Some(config) { !config.frame_only } else { false }
 }
 
 priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, zero: i64, start: i64, index: u64) -> Converter needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
@@ -263,7 +291,8 @@ priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, ze
     let _ = packets.seek(media, v, NANOSECOND.convert(zero + start + NEAR, media.tracks[v].time_base))?
     let decoder = open_decoder(media.tracks[v]) catch { avc.Error { reason } | hevcdec.Error { reason } => fail bad_picture(reason) }
     let tones = tones_for(colour_of(media.tracks[v]) ?? remux.Color {})
-    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, tones, media: move media, packets: move packets, video: v, zero, size, decoder: move decoder }
+    let woven = is_woven(media.tracks[v])
+    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, tones, media: move media, packets: move packets, video: v, zero, size, woven, decoder: move decoder }
 }
 
 /// Reads packets until all pictures before `end` are there.
@@ -309,10 +338,18 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
                     taken.push(move s)
                 }
             }
-            c.stored = move taken
             let made = d.decode_batch(data, coming)
-            if made.failure is .Some(reason) { fail avc.Error { reason: reason.clone() } }
-            for i in 0..made.images.len() { raw.push(Shot { at: times[i], planes: std.mem.replace(mut made.images[i], []) }) }
+            if made.failure.is_some() {
+                // A recording of TV often has damaged pictures. The film goes on with the picture after that one.
+                let bad = made.images.len()
+                if bad < times.len() && times[bad] >= start { c.lost += 1 }
+                let again: Vec<Stored> = []
+                for n in bad + 1..data.len() { again.push(Stored { at: times[n], data: data[n].clone() }) }
+                again.append_move(move taken)
+                taken = move again
+            }
+            c.stored = move taken
+            for i in 0..made.images.len() { raw.push(Shot { at: times[i], planes: std.mem.replace(mut made.images[i], []), woven: c.woven, top_first: true }) }
             c.decoder = .Avc(move d)
         },
         .Hevc { decoder: d, prefix } => {
@@ -325,7 +362,7 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
                 count += 1
                 for (a, b) in units_of(s.data, prefix) {
                     // The tag comes back with the picture. A time is never negative here.
-                    d.unit(s.data[a..b], std.num.max(s.at, 0).to_u64())?
+                    let _: Option<()> = try d.unit(s.data[a..b], std.num.max(s.at, 0).to_u64())
                     while d.take() is .Some(p) { raw.push(shot_of(mut p, c.tones.is_some())) }
                 }
             }
@@ -343,12 +380,29 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
             }
             c.decoder = .Hevc { decoder: move d, prefix }
         },
+        .Old(d) => {
+            let t = c.media.tracks[c.video]
+            let size = (t.width.to_u64(), t.height.to_u64())
+            let now = move d
+            let count: u64 = 0
+            for s in move std.mem.take(mut c.stored) {
+                if count >= 16 {
+                    taken.push(move s)
+                    continue
+                }
+                count += 1
+                now = now.packet(s.data, s.at, size, c.tones.is_some(), mut raw)
+            }
+            c.stored = move taken
+            if last && c.ended { now = now.finish(size, mut raw) }
+            c.decoder = .Old(move now)
+        },
     }
     c.decoded += raw.len()
     // The decoder needs the pictures before `start`, but the player does not.
     let useful: Vec<Shot> = []
     for shot in move raw { if shot.at >= start { useful.push(move shot) } }
-    if shrinker.is_needed() || c.tones.is_some() {
+    if c.decoder is .Old(_) || c.woven || shrinker.is_needed() || c.tones.is_some() {
         useful = std.tasks.par_map(useful, { shot => finish_shot(shot, shrinker, c.tones) })
     }
     c.ready.append_move(move useful)
@@ -356,15 +410,18 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
 }
 
 /// Makes the pictures from `start` to `end`, and tells how long one pixel took.
-priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> (Vec<Coded>, Option<Pace>) needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { remux.Error, avc.Error, hevcdec.Error, avcquant.Error } {
+priv fn Converter.make(mut c: Converter, start: i64, end: i64, waiting: std.sync.Shared<std.sync.Mutex<u64>>, is_test: bool) -> (Vec<Coded>, Option<Pace>) needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { remux.Error, avc.Error, hevcdec.Error, avcquant.Error } {
     let t = c.media.tracks[c.video]
     let size = fitted(t, c.size)
     let decoding = std.time.Timer.start()
     c.decoded = 0
+    c.lost = 0
     let shrinker = Shrinker.new(t.width.to_u64() / 2 * 2, t.height.to_u64() / 2 * 2, size.0, size.1)
     c.read(end)?
     let due: u64 = 0
     let later: Vec<i64> = []
+    // Some packets of the old codecs have no picture, thus their number does not tell when the piece is complete.
+    let is_old = c.decoder is .Old(_)
     for at in c.times {
         if at >= end { later.push(at) } else if at >= start { due += 1 }
     }
@@ -372,10 +429,11 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> (Vec<Coded>, O
     loop {
         let have: u64 = 0
         for shot in c.ready { if shot.at < end { have += 1 } }
-        if have >= due { break }
+        if if is_old { c.stored.is_empty() && !c.ended } else { have + c.lost >= due } { break }
         // An HEVC decoder gives a picture some packets later.
         if c.stored.is_empty() && !c.ended { c.read(end + c.stored.len().to_i64() + 1_000_000_000)? }
         if !c.decode(start, shrinker)? { break }
+        if is_test && std.sync.Shared.with_mutex(waiting, { mut n => n }) > 0 { fail avc.Error { reason: "A person watches a film at this time." } }
     }
     let shots: Vec<Shot> = []
     let rest: Vec<Shot> = []
@@ -402,8 +460,8 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> (Vec<Coded>, O
 pub struct Cut { path: str, stamp: str, track: u64, zero: i64, pieces: Vec<SegmentTime> }
 
 /// Converts the piece `index`, and learns from it how fast this computer is. The result is `None` when the
-/// video does not have the piece.
-pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u64, paces: std.sync.Shared<std.sync.Mutex<Paces>>) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+/// video does not have the piece. A test of the speed stops when a person waits for a piece.
+pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u64, paces: std.sync.Shared<std.sync.Mutex<Paces>>, waiting: std.sync.Shared<std.sync.Mutex<u64>>, is_test: bool) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     if index >= cut.pieces.len() { return .None }
     let piece = cut.pieces[index]
     let start = if index == 0 { 0i64 } else { NANOSECOND.ticks(piece.start) - NEAR }
@@ -421,13 +479,13 @@ pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u6
             open_converter(cut.path, cut.stamp, lines, sizes[n], cut.track, cut.zero, start, index)?
         },
     }
-    let (coded, pace) = try { c.make(start, stop)? } catch {
+    let (coded, pace) = try { c.make(start, stop, waiting, is_test)? } catch {
         avc.Error { reason } | hevcdec.Error { reason } | avcquant.Error { reason } => fail bad_picture(reason),
         e => fail e,
     }
     if pace is .Some(new) {
-        let hevc = c.media.tracks[c.video].codec is .Hevc
-        std.sync.Shared.with_mutex(paces, { mut p => p.learn(hevc, new) })
+        let kind = pace_kind(c.media.tracks[c.video])
+        std.sync.Shared.with_mutex(paces, { mut p => p.learn(kind, new) })
     }
     let muxer = picture_muxer(c.media.tracks[c.video], c.size)?
     c.next = index + 1

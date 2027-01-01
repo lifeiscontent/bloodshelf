@@ -63,7 +63,7 @@ To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to
 
 ## What it does
 
-- It plays MP4 and MKV files with H.264 or HEVC pictures. It changes the pictures or the sound when a device cannot play them.
+- It plays MP4, MOV, MKV, WebM, AVI, MPEG-TS, M2TS, MPEG and VOB files. The pictures can be H.264, HEVC, AV1, VP9, VP8, MPEG-4 (DivX and Xvid), MPEG-2, MPEG-1 or Motion JPEG. It changes the pictures or the sound when a device cannot play them, and it repairs the lines of old interlaced recordings.
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
@@ -101,7 +101,8 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
-- It cannot play DTS and TrueHD sound, or AVI and TS files.
+- It cannot play WMV and ASF files, DTS and TrueHD sound, or the subtitles that are pictures.
+- A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original.
 
 ## Tests
 

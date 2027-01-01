@@ -26,14 +26,27 @@ Package {
         Dep { name: "bqr", source: .Git { url: "https://github.com/B-Kingston/bqr.git", rev: "1480a81e82a73302624254aa6a64207eba585baa", path: "bqr" }, caps: [] }
         // It opens and makes the pictures of the photo albums.
         Dep { name: "image", source: .Blood }
+        // The codecs are from bmpeg. The branch `for-bloodshelf` of the fork adds three pull requests that are still open:
+        // https://github.com/HarjjotSinghh/bloodmpeg/pull/1, https://github.com/HarjjotSinghh/bloodmpeg/pull/4
+        // and https://github.com/HarjjotSinghh/bloodmpeg/pull/5.
         // The sound codecs of bmpeg.
-        Dep { name: "ac3", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "ac3" }, caps: [] }
+        Dep { name: "ac3", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "ac3" }, caps: [] }
         // The picture codecs of bmpeg.
-        Dep { name: "avc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "avc" }, caps: [.Scheduler] }
-        Dep { name: "avcquant", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "avcquant" }, caps: [.Scheduler] }
-        // This commit is not merged yet: https://github.com/HarjjotSinghh/bloodmpeg/pull/1. The merged code does not compile on this Blood.
-        Dep { name: "hevcdec", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "70e958eb7b37323658f998b5ef0a5a3a73a311cc", path: "hevcdec" }, caps: [.Scheduler] }
-        Dep { name: "jpeg", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "jpeg" }, caps: [] }
-        Dep { name: "aacenc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "aacenc" }, caps: [.Fs] }
+        Dep { name: "avc", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avc" }, caps: [.Scheduler] }
+        Dep { name: "avchead", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avchead" }, caps: [] }
+        Dep { name: "avcquant", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avcquant" }, caps: [.Scheduler] }
+        Dep { name: "hevcdec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "hevcdec" }, caps: [.Scheduler] }
+        Dep { name: "jpeg", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "jpeg" }, caps: [] }
+        // Codecs of older films, and of films from the web.
+        Dep { name: "mpeg2", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mpeg2" }, caps: [.Scheduler] }
+        Dep { name: "mpeg4", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mpeg4" }, caps: [.Scheduler] }
+        Dep { name: "vp8dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp8dec" }, caps: [] }
+        Dep { name: "vp9dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp9dec" }, caps: [.Scheduler] }
+        Dep { name: "av1dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "av1dec" }, caps: [.Scheduler] }
+        Dep { name: "mp2dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mp2dec" }, caps: [] }
+        Dep { name: "mp3dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mp3dec" }, caps: [] }
+        Dep { name: "opusdec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "opusdec" }, caps: [] }
+        Dep { name: "vorbis", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vorbis" }, caps: [] }
+        Dep { name: "aacenc", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "aacenc" }, caps: [.Fs] }
     ]
 }

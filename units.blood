@@ -1,0 +1,473 @@
+/// Finds the pictures in a stream of H.264, HEVC, MPEG-1 or MPEG-2 that has only start codes between its units, and
+/// gives each picture its time.
+namespace bloodshelf
+
+/// A picture without a time in the file.
+priv const NO_TIME: i64 = i64.MIN
+/// The bytes of a slice that tell to which picture it belongs.
+priv const SLICE_LEAD: u64 = 96
+/// The place of the first picture of each new sequence in the order of showing is after all pictures before it.
+priv const NEW_SEQUENCE: i64 = 1i64 << 40
+/// MPEG-2 pictures wait for the end of their group. A stream without groups must not wait for ever.
+priv const MOST_IN_GROUP: u64 = 300
+
+/// An MPEG-2 picture that waits for its time. `place` is its number in the order of showing, and `fields` tells how
+/// long it stays.
+@derive(Copy)
+priv struct Waiting { clip: u64, place: u64, fields: i64, at: Option<i64> }
+
+/// The picture that the units belong to now.
+priv struct Open {
+    /// Where its first unit starts in the stream.
+    start: u64 = 0,
+    from: u64 = 0,
+    has_slice: bool = false,
+    is_key: bool = false,
+    has_sets: bool = false,
+    lead: Vec<u8> = [],
+    /// For MPEG-2. The structure is 3 for a complete picture, 1 or 2 for one field.
+    place: u64 = 0,
+    structure: u64 = 3,
+    fields: i64 = 2,
+}
+
+priv struct Units {
+    codec: PictureCodec,
+    held: Vec<u8> = [],
+    /// The place of `held` in the stream.
+    from: u64 = 0,
+    scan: u64 = 0,
+    /// Where the unit starts that has no end yet, after its start code.
+    unit: Option<u64> = .None,
+    /// The places in the stream where a time starts to count.
+    stamps: Vec<(u64, i64)> = [],
+    strip: Strip,
+    open: Open = Open {},
+    started: bool = false,
+    /// The units that a decoder needs before the first picture.
+    sets: Vec<Vec<u8>> = [],
+    config: Option<avchead.Config> = .None,
+    /// The first slice of a field that has no partner yet.
+    alone: Vec<u8> = [],
+    /// The MPEG-2 rate of the pictures.
+    rate: i64 = 25,
+    scale: i64 = 1,
+    progressive: bool = false,
+    waiting: Vec<Waiting> = [],
+    /// The end of the last MPEG-2 group.
+    next_at: i64 = 0,
+    half: bool = false,
+    /// The file tells no times, only the order of decoding. Then the order of showing comes from the slices of H.264.
+    sorts: bool = false,
+    places: Vec<i64> = [],
+    sequence: i64 = 0,
+    high: i64 = 0,
+    low: i64 = 0,
+}
+
+fn Units.new(codec: PictureCodec) -> Units {
+    let old = codec is .Mpeg2
+    let strip = Strip { is_video: true, entry: [], rate: REEL_CLOCK, lengths: !old }
+    Units { codec, strip: move strip }
+}
+
+/// Takes the next bytes of the stream. `time` is for the first picture that starts in them.
+fn Units.take(mut u: Units, d: [u8], time: Option<i64>) {
+    if time is .Some(t) { u.stamps.push((u.from + u.held.len(), t)) }
+    u.held.push_bytes(d)
+    let end = u.held.len()
+    let at = u.scan
+    while at + 3 <= end {
+        let third = u.held[at + 2]
+        if third > 1 { at += 3; continue }
+        if third == 0 || u.held[at] != 0 || u.held[at + 1] != 0 { at += 1; continue }
+        u.close_unit(at)
+        u.unit = .Some(at + 3)
+        at += 3
+    }
+    u.scan = at
+    let keep = if u.unit is .Some(n) { std.num.min(n - 3, at) } else { at }
+    // To move the bytes costs time, thus this waits until there are many.
+    if keep >= 131_072 || keep == end {
+        u.held = u.held[keep..].to_vec()
+        u.from += keep
+        u.scan -= keep
+        if u.unit is .Some(n) { u.unit = .Some(n - keep) }
+    }
+}
+
+fn Units.close_unit(mut u: Units, end: u64) {
+    let .Some(at) = u.unit else { return }
+    u.unit = .None
+    let to = end
+    if !(u.codec is .Mpeg2) { while to > at && u.held[to - 1] == 0 { to -= 1 } }
+    if to < at + 2 { return }
+    match u.codec { .Mpeg2 => u.old_unit(at, to), _ => u.new_unit(at, to) }
+}
+
+/// Ends the stream.
+fn Units.finish(mut u: Units) {
+    u.close_unit(u.held.len())
+    if u.codec is .Mpeg2 && !u.strip.runs.is_empty() { u.strip.size = u.from + u.held.len() - u.strip.runs[0].at }
+    u.close_picture()
+    u.settle_group()
+    u.held = []
+    // A picture without a time follows the one before it.
+    let known: Vec<i64> = [c.at for c in u.strip.clips if c.at != NO_TIME]
+    known.sort()
+    let step: i64 = REEL_CLOCK / 25
+    let least: Option<i64> = .None
+    for n in 1..std.num.min(known.len(), 200) { if known[n] - known[n - 1] > 900 { least = .Some(std.num.min(least ?? i64.MAX, known[n] - known[n - 1])) } }
+    step = least ?? step
+    let before = if known.is_empty() { 0i64 } else { known[0] - step }
+    for n in 0..u.strip.clips.len() {
+        if u.strip.clips[n].at == NO_TIME { u.strip.clips[n].at = before + step }
+        before = u.strip.clips[n].at
+    }
+    u.strip.last = step
+    if u.sorts && u.places.len() == u.strip.clips.len() { u.sort_times() }
+    u.strip.entry = u.entry() ?? []
+    if u.strip.entry.is_empty() { u.strip.clips.clear() }
+}
+
+/// The time for a picture that starts at `start` in the stream.
+fn Units.time_at(mut u: Units, start: u64) -> Option<i64> {
+    let found: Option<i64> = .None
+    let used: u64 = 0
+    while used < u.stamps.len() && u.stamps[used].0 <= start { found = .Some(u.stamps[used].1); used += 1 }
+    if used > 0 { u.stamps = u.stamps[used..].to_vec() }
+    found
+}
+
+/// A unit of H.264 or HEVC.
+fn Units.new_unit(mut u: Units, at: u64, to: u64) {
+    let hevc = u.codec is .Hevc
+    let head = u.held[at]
+    let kind = if hevc { head >> 1 & 63 } else { head & 31 }
+    let slice = if hevc { kind < 32 } else { kind == 1 || kind == 2 || kind == 5 }
+    let set = if hevc { kind >= 32 && kind <= 34 } else { kind == 7 || kind == 8 }
+    let first = slice && u.held[at + (if hevc { 2u64 } else { 1u64 })] & 128 != 0
+    let opens = first || set || (if hevc { kind == 35 || kind == 39 || kind >= 41 && kind <= 44 || kind >= 48 && kind <= 55 } else { kind == 6 || kind == 9 || kind >= 14 && kind <= 18 })
+    if u.open.has_slice && opens { u.close_picture() }
+    if !u.open.has_slice && u.open.from == u.strip.size && u.open.start == 0 { u.open.start = u.from + at }
+    if set {
+        u.open.has_sets = true
+        let bytes = u.held[at..to].to_vec()
+        if u.sets.any({ s => s == bytes }) { return }
+        if !u.started { u.sets.push(move bytes); return }
+    }
+    // These units only separate the pictures, or fill the file.
+    if (if hevc { kind >= 35 && kind <= 38 } else { kind >= 9 && kind <= 12 }) { return }
+    if slice {
+        if !u.started && u.config.is_none() && !hevc {
+            let found: Option<avchead.Config> = try avchead.parse(avc_config(u.sets))
+            u.config = move found
+        }
+        if !u.open.has_slice {
+            let to_read = std.num.min(to, at + SLICE_LEAD)
+            u.open.lead = Vec.with_capacity(SLICE_LEAD + 4)
+            // The last byte ends the slice. A slice that stops after some zeros looks damaged.
+            u.open.lead.push_u32_be((to_read - at + 1).to_u32())
+            u.open.lead.push_bytes(u.held[at..to_read])
+            u.open.lead.push(0x80)
+            let b = mpeg2.bits_at(if hevc { 2 } else { 1 })
+            let _ = read_ue(mut b, u.held[at..to_read])
+            let alone = read_ue(mut b, u.held[at..to_read]) % 5 == 2
+            u.open.is_key = u.open.is_key && (alone || u.open.has_sets) || (if hevc { kind >= 16 && kind <= 23 } else { kind == 5 || alone && u.open.has_sets })
+        }
+        u.open.has_slice = true
+    } else if !hevc && kind == 6 && has_recovery(u.held[at + 1..to]) { u.open.is_key = true }
+    u.strip.runs.push(Run { from: u.strip.size, at: u.from + at })
+    u.strip.size += 4 + to - at
+}
+
+/// Tells if a message says that a decoder can start here.
+priv fn has_recovery(d: [u8]) -> bool {
+    let at: u64 = 0
+    while at + 2 < d.len() {
+        let numbers: [u64; 2] = [0, 0]
+        for n in 0..2u64 {
+            while at < d.len() && d[at] == 255 { numbers[n] += 255; at += 1 }
+            if at >= d.len() { return false }
+            numbers[n] += d[at].to_u64()
+            at += 1
+        }
+        if numbers[0] == 6 { return true }
+        at += numbers[1]
+    }
+    false
+}
+
+/// Ends the picture of H.264 or HEVC, or the MPEG-2 picture.
+fn Units.close_picture(mut u: Units) {
+    if !u.open.has_slice { return }
+    let o = std.mem.replace(mut u.open, Open {})
+    u.open.from = u.strip.size
+    let at = u.time_at(o.start)
+    if !u.started {
+        // A decoder cannot start before the first key picture.
+        if !o.is_key || (if u.codec is .Avc { u.config.is_none() } else { u.sets.is_empty() }) {
+            u.strip.runs.clear()
+            u.strip.size = 0
+            u.open.from = 0
+            return
+        }
+        u.started = true
+    }
+    if u.codec is .Mpeg2 { u.close_old(o, at); return }
+    if u.config is .Some(c) && !c.frame_only {
+        if !u.alone.is_empty() && avchead.completes(c, u.alone, o.lead) {
+            u.alone = []
+            u.strip.clips[u.strip.clips.len() - 1].size += u.strip.size - o.from
+            return
+        }
+        u.alone = if avchead.starts_field(c, o.lead) { o.lead.clone() } else { [] }
+    }
+    if u.sorts { u.learn_place(o.lead) }
+    u.strip.clips.push(Clip { from: o.from, size: u.strip.size - o.from, at: at ?? NO_TIME, key: o.is_key })
+}
+
+/// Finds the place of a picture in the order of showing. ITU-T H.264, 8.2.1.1.
+fn Units.learn_place(mut u: Units, lead: [u8]) {
+    let place = u.places.len().to_i64()
+    if u.config is .Some(c) && c.poc_type == 0 {
+        let found: Option<avchead.Slice> = try avchead.slice(c, lead)
+        if move found is .Some(s) {
+            if s.idr || u.sequence == 0 { u.sequence += NEW_SEQUENCE; u.high = 0; u.low = 0 }
+            let (low, turn) = (s.poc_lsb.to_i64(), c.max_poc_lsb.to_i64())
+            let high = if low < u.low && u.low - low >= turn / 2 { u.high + turn } else if low > u.low && low - u.low > turn / 2 { u.high - turn } else { u.high }
+            if s.is_ref { u.high = high; u.low = low }
+            place = high + low
+        }
+    }
+    u.places.push(u.sequence + place)
+}
+
+/// Gives the times, which have the order of decoding, to the pictures in the order of showing.
+fn Units.sort_times(mut u: Units) {
+    let order: Vec<u64> = [n for n in 0..u.places.len()]
+    order.sort_by({ a, b => u.places[a].cmp(u.places[b]) })
+    let times: Vec<i64> = [c.at for c in u.strip.clips]
+    for n in 0..order.len() { u.strip.clips[order[n]].at = times[n] }
+}
+
+/// A unit of MPEG-1 or MPEG-2.
+fn Units.old_unit(mut u: Units, at: u64, to: u64) {
+    let code = u.held[at]
+    let start = u.from + at - 3
+    if (code == 0 || code == 0xB3 || code == 0xB8) && u.open.has_slice {
+        u.strip.size = start - u.strip.runs[0].at
+        u.close_picture()
+        if code != 0 { u.settle_group() }
+    }
+    if u.strip.runs.is_empty() && (code == 0 || code == 0xB3 || code == 0xB8) {
+        u.strip.runs.push(Run { from: 0, at: start })
+        u.open.from = 0
+    }
+    if u.strip.runs.is_empty() { return }
+    let d = u.held[at..to]
+    if (code == 0xB3 || code == 0xB5 && d[1] >> 4 <= 2) && !u.started {
+        if code == 0xB3 { u.sets.clear() }
+        let bytes: Vec<u8> = [0, 0, 1]
+        bytes.push_bytes(d)
+        u.sets.push(move bytes)
+    }
+    if code == 0xB3 && d.len() >= 8 && u.strip.width == 0 {
+        u.strip.width = d[1].to_u64() << 4 | (d[2] >> 4).to_u64()
+        u.strip.height = (d[2] & 15).to_u64() << 8 | d[3].to_u64()
+        let rates: [(i64, i64); 9] = [(25, 1), (24_000, 1001), (24, 1), (25, 1), (30_000, 1001), (30, 1), (50, 1), (60_000, 1001), (60, 1)]
+        let (rate, scale) = rates[if d[4] & 15 > 8 { 0u64 } else { (d[4] & 15).to_u64() }]
+        u.rate = rate
+        u.scale = scale
+    }
+    if code == 0xB5 && d[1] >> 4 == 1 && d.len() >= 7 { u.progressive = d[2] & 8 != 0 }
+    if code == 0 && d.len() >= 3 {
+        u.open.start = start
+        u.open.has_slice = true
+        u.open.place = d[1].to_u64() << 2 | (d[2] >> 6).to_u64()
+        u.open.is_key = d[2] >> 3 & 7 == 1
+    }
+    if code == 0xB5 && d[1] >> 4 == 8 && d.len() >= 6 && u.open.has_slice {
+        u.open.structure = (d[3] & 3).to_u64()
+        let again = d[4] & 2 != 0
+        u.open.fields = if !again { 2 } else if !u.progressive { 3 } else if d[4] & 128 != 0 { 6 } else { 4 }
+    }
+}
+
+fn Units.close_old(mut u: Units, o: Open, at: Option<i64>) {
+    if o.structure != 3 && u.half && !u.strip.clips.is_empty() {
+        // The second field of the picture before.
+        u.half = false
+        u.strip.clips[u.strip.clips.len() - 1].size += u.strip.size - o.from
+        return
+    }
+    u.half = o.structure != 3
+    u.waiting.push(Waiting { clip: u.strip.clips.len(), place: o.place, fields: o.fields, at })
+    u.strip.clips.push(Clip { from: o.from, size: u.strip.size - o.from, at: NO_TIME, key: o.is_key })
+    if u.waiting.len() >= MOST_IN_GROUP { u.settle_group() }
+}
+
+/// Gives the MPEG-2 pictures of a group their times. Often only the first one has a time in the file. The others
+/// have their places in the order of showing.
+fn Units.settle_group(mut u: Units) {
+    if u.waiting.is_empty() { return }
+    let all = std.mem.replace(mut u.waiting, [])
+    all.sort_by({ a, b => a.place.cmp(b.place) })
+    let passed: Vec<i64> = []
+    let fields: i64 = 0
+    for w in all { passed.push(fields * REEL_CLOCK * u.scale / (2 * u.rate)); fields += w.fields }
+    let anchor: Option<(i64, i64)> = .None
+    for n in 0..all.len() { if all[n].at is .Some(t) && anchor.is_none() { anchor = .Some((t, passed[n])) } }
+    let (time, since) = anchor ?? (u.next_at, 0)
+    for n in 0..all.len() {
+        if all[n].at is .Some(t) { time = t; since = passed[n] }
+        u.strip.clips[all[n].clip].at = time + passed[n] - since
+    }
+    u.next_at = time + fields * REEL_CLOCK * u.scale / (2 * u.rate) - since
+}
+
+fn Units.entry(mut u: Units) -> Option<Vec<u8>> {
+    match u.codec {
+        .Avc => {
+            let c: view avchead.Config = u.config?
+            u.strip.width = c.width
+            u.strip.height = c.height
+            let (across, down) = avc_shape(u.sets.find({ s => s[0] & 31 == 7 })?)
+            .Some(picture_entry("avc1", c.width, c.height, [mp4_box("avcC", [avc_config(u.sets)]), shape_box(across, down)]))
+        },
+        .Hevc => {
+            let (config, width, height) = hevc_config(u.sets)?
+            u.strip.width = width
+            u.strip.height = height
+            .Some(picture_entry("hvc1", width, height, [mp4_box("hvcC", [config])]))
+        },
+        _ => {
+            let (w, h) = (u.strip.width, u.strip.height)
+            if w == 0 || h == 0 || u.sets.is_empty() { return .None }
+            let config: Vec<u8> = []
+            for s in u.sets { config.push_bytes(s) }
+            let code = u.sets[0][7] >> 4
+            let (across, down) = if !u.sets.any({ s => s[3] == 0xB5 }) { (1u64, 1u64) } else { match code { 2 => (4 * h, 3 * w), 3 => (16 * h, 9 * w), 4 => (221 * h, 100 * w), _ => (1u64, 1u64) } }
+            .Some(old_picture_entry("mpeg2", "....", config, w, h, [shape_box(across, down)]))
+        },
+    }
+}
+
+priv fn read_ue(mut b: mpeg2.Bits, d: [u8]) -> u64 {
+    let zeros: u64 = 0
+    while zeros < 32 && !b.flag(d) { zeros += 1 }
+    if zeros == 0 || zeros == 32 { 0 } else { (1u64 << zeros) - 1 + b.read(d, zeros) }
+}
+
+/// Takes the bytes away that keep start codes out of a unit.
+priv fn plain_unit(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    let zeros: u64 = 0
+    for c in d {
+        if zeros >= 2 && c == 3 { zeros = 0; continue }
+        zeros = if c == 0 { zeros + 1 } else { 0 }
+        out.push(c)
+    }
+    out
+}
+
+/// Makes the record that an MP4 file has for H.264.
+priv fn avc_config(sets: [Vec<u8>]) -> Vec<u8> {
+    let (first, second): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    for s in sets { if s[0] & 31 == 7 && s.len() > 4 { first.push(s.clone()) } else if s[0] & 31 == 8 { second.push(s.clone()) } }
+    if first.is_empty() || second.is_empty() { return [] }
+    let out: Vec<u8> = [1, first[0][1], first[0][2], first[0][3], 0xff, (0xe0 | std.num.min(first.len(), 31)).to_u8()]
+    for n in 0..std.num.min(first.len(), 31) { out.push_u16_be(first[n].len().to_u16()); out.push_bytes(first[n]) }
+    out.push(std.num.min(second.len(), 255).to_u8())
+    for n in 0..std.num.min(second.len(), 255) { out.push_u16_be(second[n].len().to_u16()); out.push_bytes(second[n]) }
+    out
+}
+
+/// The shapes of a picture sample that have a number, in H.264 and HEVC.
+priv const SHAPES: [(u64, u64); 17] = [(1, 1), (1, 1), (12, 11), (10, 11), (16, 11), (40, 33), (24, 11), (20, 11), (32, 11), (80, 33), (18, 11), (15, 11), (64, 33), (160, 99), (4, 3), (3, 2), (2, 1)]
+
+/// Reads the shape of a picture sample from the H.264 sequence.
+priv fn avc_shape(sps: [u8]) -> (u64, u64) {
+    let d = plain_unit(sps)
+    let b = mpeg2.bits_at(4)
+    let _ = read_ue(mut b, d)
+    if d[1] is 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 {
+        let chroma = read_ue(mut b, d)
+        if chroma == 3 { let _ = b.read(d, 1) }
+        let _ = read_ue(mut b, d)
+        let _ = read_ue(mut b, d)
+        let _ = b.read(d, 1)
+        if b.flag(d) {
+            for n in 0..(if chroma == 3 { 12u64 } else { 8u64 }) {
+                if !b.flag(d) { continue }
+                let (last, next): (i64, i64) = (8, 8)
+                for _ in 0..(if n < 6 { 16u64 } else { 64u64 }) {
+                    if next != 0 { next = (last + read_se(mut b, d) + 256) % 256 }
+                    if next != 0 { last = next }
+                }
+            }
+        }
+    }
+    let _ = read_ue(mut b, d)
+    let order = read_ue(mut b, d)
+    if order == 0 { let _ = read_ue(mut b, d) } else if order == 1 {
+        let _ = b.read(d, 1)
+        let _ = read_ue(mut b, d)
+        let _ = read_ue(mut b, d)
+        for _ in 0..std.num.min(read_ue(mut b, d), 255) { let _ = read_ue(mut b, d) }
+    }
+    let _ = read_ue(mut b, d)
+    let _ = b.read(d, 1)
+    let _ = read_ue(mut b, d)
+    let _ = read_ue(mut b, d)
+    if !b.flag(d) { let _ = b.read(d, 1) }
+    let _ = b.read(d, 1)
+    if b.flag(d) { for _ in 0..4u64 { let _ = read_ue(mut b, d) } }
+    if !b.flag(d) || !b.flag(d) { return (1, 1) }
+    let kind = b.read(d, 8)
+    let shape: (u64, u64) = if kind == 255 { (b.read(d, 16), b.read(d, 16)) } else if kind < 17 { SHAPES[kind] } else { (1, 1) }
+    if b.overrun() || shape.0 == 0 || shape.1 == 0 { (1, 1) } else { shape }
+}
+
+priv fn read_se(mut b: mpeg2.Bits, d: [u8]) -> i64 {
+    let n = read_ue(mut b, d).to_i64()
+    if n % 2 == 1 { (n + 1) / 2 } else { -(n / 2) }
+}
+
+/// Makes the record that an MP4 file has for HEVC. It gives the size of the pictures too.
+priv fn hevc_config(sets: [Vec<u8>]) -> Option<(Vec<u8>, u64, u64)> {
+    let own = sets.find({ s => s[0] >> 1 & 63 == 33 })?
+    let sps = plain_unit(own[..])
+    if sps.len() < 20 || !sets.any({ s => s[0] >> 1 & 63 == 34 }) { return .None }
+    let layers = (sps[2] >> 1 & 7).to_u64()
+    let b = mpeg2.bits_at(15)
+    let parts: Vec<(bool, bool)> = []
+    for _ in 0..layers { parts.push((b.flag(sps), b.flag(sps))) }
+    if layers > 0 { let _ = b.read(sps, (8 - layers) * 2) }
+    for (profile, level) in parts {
+        if profile { for _ in 0..11u64 { let _ = b.read(sps, 8) } }
+        if level { let _ = b.read(sps, 8) }
+    }
+    let _ = read_ue(mut b, sps)
+    let chroma = read_ue(mut b, sps)
+    if chroma == 3 { let _ = b.read(sps, 1) }
+    let (width, height) = (read_ue(mut b, sps), read_ue(mut b, sps))
+    if b.flag(sps) {
+        let (wide, high): (u64, u64) = (if chroma == 1 || chroma == 2 { 2 } else { 1 }, if chroma == 1 { 2 } else { 1 })
+        let (left, right, top, bottom) = (read_ue(mut b, sps), read_ue(mut b, sps), read_ue(mut b, sps), read_ue(mut b, sps))
+        width = width.saturating_sub((left + right) * wide)
+        height = height.saturating_sub((top + bottom) * high)
+    }
+    let (light, colour) = (read_ue(mut b, sps), read_ue(mut b, sps))
+    if b.overrun() || width == 0 || height == 0 || width > 16384 || height > 16384 || light > 8 || colour > 8 { return .None }
+    let out: Vec<u8> = [1]
+    out.push_bytes(sps[3..15])
+    out.push_bytes([0xf0u8, 0, 0xfc, 0xfc | chroma.to_u8(), 0xf8 | light.to_u8(), 0xf8 | colour.to_u8(), 0, 0, ((layers + 1) << 3 | (sps[2] & 1).to_u64() << 2 | 3).to_u8(), 3])
+    for kind in [32u8, 33, 34] {
+        let own: Vec<Vec<u8>> = [s.clone() for s in sets if s[0] >> 1 & 63 == kind]
+        out.push(0x80 | kind)
+        out.push_u16_be(own.len().to_u16())
+        for s in own { out.push_u16_be(s.len().to_u16()); out.push_bytes(s) }
+    }
+    .Some((out, width, height))
+}

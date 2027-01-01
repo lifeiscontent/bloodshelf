@@ -40,7 +40,7 @@ test "a file name can have the date" {
 
 test "photos become albums, the pictures of films do not, and a person sees only their libraries" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?
@@ -49,9 +49,9 @@ test "photos become albums, the pictures of films do not, and a person sees only
         std.sys.Fs.write("/v/Photos/2024/Harbour/a.HEIC", std.enc.base64_decode_vec(std.bytes.of_str(HEIC_FILE), .Standard)?)?
         std.sys.Fs.write("/v/Photos/2024/Harbour/plain.jpg", camera_file("2024:04:01 09:00:00", 1)?)?
         // A video beside photos does not change them to pictures of a film.
-        std.sys.Fs.write("/v/Photos/2024/Harbour/c.avi", [0u8].to_vec())?
+        std.sys.Fs.write("/v/Photos/2024/Harbour/c.wmv", [0u8].to_vec())?
         let drawing = camera_file("", 1)?
-        std.sys.Fs.write("/v/Films/Tide/Tide.avi", [0u8].to_vec())?
+        std.sys.Fs.write("/v/Films/Tide/Tide.wmv", [0u8].to_vec())?
         std.sys.Fs.write("/v/Films/Tide/scene.jpg", drawing)?
         std.sys.Fs.write("/v/Films/Tide/poster.jpg", drawing)?
         std.sys.Fs.write("/v/Songs/a.flac", flac_file(1, ["ARTIST=Bo"]))?

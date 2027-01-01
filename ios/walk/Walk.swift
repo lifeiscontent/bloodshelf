@@ -186,6 +186,31 @@ final class Walk: XCTestCase {
         picture("tonight-music")
     }
 
+    /// Plays one film of each format. The variable `FILMS` has the names, with a comma between them.
+    func testFormats() throws {
+        let films = try XCTUnwrap(ProcessInfo.processInfo.environment["FILMS"]).split(separator: ",").map(String.init)
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        for film in films {
+            touch("Search")
+            sleep(1)
+            // The field keeps the last name.
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30) + film.lowercased())
+            sleep(2)
+            touch(film, whole: true)
+            sleep(2)
+            touch("Play", whole: true)
+            sleep(7)
+            picture(film)
+            press("Close Button")
+            sleep(2)
+            touch("Back")
+            sleep(1)
+        }
+    }
+
     /// The server must have an album "Long beach" with five or more photos.
     func testPhotos() {
         app.launch()

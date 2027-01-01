@@ -7,9 +7,17 @@ namespace bloodshelf
 @derive(Copy, Show)
 pub struct Pace { pub decode: f64, pub encode: f64 }
 
+/// The groups of codecs that need different time.
+@derive(Copy, Eq, Show)
+pub enum PaceKind { Avc, Hevc, Old, Av1 }
+
+priv fn pace_kind(t: remux.Track) -> PaceKind {
+    match picture_codec(t) { .Some(.Hevc) => .Hevc, .Some(.Av1) => .Av1, .Some(.Avc) => .Avc, _ => .Old }
+}
+
 /// What the server knows. It knows nothing before the first piece.
 @derive(Copy)
-pub struct Paces { avc: Option<Pace> = .None, hevc: Option<Pace> = .None }
+pub struct Paces { avc: Option<Pace> = .None, hevc: Option<Pace> = .None, old: Option<Pace> = .None, av1: Option<Pace> = .None }
 
 /// The part of the time that the server may use. The rest is for the network, and for a part of the film
 /// that is more difficult.
@@ -28,17 +36,23 @@ priv fn mixed(old: Option<Pace>, new: Pace) -> Pace {
     }
 }
 
-pub fn Paces.learn(mut p: Paces, hevc: bool, new: Pace) {
-    if hevc { p.hevc = .Some(mixed(p.hevc, new)) } else { p.avc = .Some(mixed(p.avc, new)) }
+pub fn Paces.learn(mut p: Paces, kind: PaceKind, new: Pace) {
+    match kind {
+        .Avc => p.avc = .Some(mixed(p.avc, new)),
+        .Hevc => p.hevc = .Some(mixed(p.hevc, new)),
+        .Old => p.old = .Some(mixed(p.old, new)),
+        .Av1 => p.av1 = .Some(mixed(p.av1, new)),
+    }
 }
 
 /// The speed for a film. The result is `None` when the server knows nothing.
-pub fn Paces.of(p: Paces, hevc: bool) -> Option<Pace> {
-    if !hevc { return if p.avc.is_some() { p.avc } else { p.hevc } }
-    if p.hevc.is_some() { return p.hevc }
-    match p.avc {
-        .Some(a) => .Some(Pace { decode: a.decode * HEVC_COST, encode: a.encode }),
-        .None => .None,
+pub fn Paces.of(p: Paces, kind: PaceKind) -> Option<Pace> {
+    let own = match kind { .Avc => p.avc, .Hevc => p.hevc, .Old => p.old, .Av1 => p.av1 }
+    if own.is_some() { return own }
+    match kind {
+        .Hevc => p.avc.map({ move a => Pace { decode: a.decode * HEVC_COST, encode: a.encode } }),
+        .Av1 => if p.hevc.is_some() { p.hevc } else { p.avc.map({ move a => Pace { decode: a.decode * HEVC_COST, encode: a.encode } }) },
+        _ => if p.avc.is_some() { p.avc } else { p.hevc },
     }
 }
 
@@ -61,12 +75,12 @@ pub fn picture_rate(media: remux.Media, track: u64) -> f64 needs { remux.Source 
 
 /// What changes the pictures of one film costs. `needed` is true when not each player can play the film.
 @derive(Copy, Eq, Show)
-pub struct Load { pub hevc: bool, pub pixels: u64, pub rate: f64, pub needed: bool }
+pub struct Load { pub codec: PaceKind, pub pixels: u64, pub rate: f64, pub needed: bool }
 
 /// Keeps the qualities that the server makes faster than they play. When the film needs a change, the
 /// smallest quality stays: slow pictures are better than none.
 pub fn useful_qualities(all: [Quality], load: Load, paces: Paces) -> Vec<Quality> {
-    let .Some(pace) = paces.of(load.hevc) else { return all.to_vec() }
+    let .Some(pace) = paces.of(load.codec) else { return all.to_vec() }
     let out: Vec<Quality> = []
     for n in 0..all.len() {
         let cost = pace.decode * load.pixels.to_f64() + pace.encode * (all[n].width * all[n].height).to_f64()

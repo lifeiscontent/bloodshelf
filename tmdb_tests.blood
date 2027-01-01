@@ -2,7 +2,7 @@ namespace bloodshelf
 
 test "all episodes of a show share one lookup, and the files of the user come first" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory,
+        std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory,
         http.Client.Stub(.empty()),
     } {
         open_library()?
@@ -42,7 +42,7 @@ test "the search has the title and the year" {
 }
 
 test "a person can correct a wrong work, and all its episodes follow" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory, http.Client.Stub(.empty()), TmdbMatches("token") } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory, http.Client.Stub(.empty()), TmdbMatches("token") } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         std.sys.Fs.write("/v/Pilot.Light.S01E01.mp4", tiny_mp4(10))?

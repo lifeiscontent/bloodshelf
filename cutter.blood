@@ -1,0 +1,138 @@
+/// Finds the packets in a stream of sound that has no other marks: MPEG sound (MP1, MP2, MP3), AC-3, E-AC-3 and AAC
+/// with ADTS headers.
+namespace bloodshelf
+
+@derive(Copy, Eq, Show)
+priv enum FrameKind { Mpeg, Ac3, Adts }
+
+/// The longest packet that one of the formats permits.
+priv const MAX_FRAME: u64 = 8192
+
+/// One packet at the start of some bytes. `skip` bytes of its header do not go to the decoder.
+@derive(Copy, Eq, Show)
+priv struct FrameHead { size: u64, skip: u64, samples: u64, rate: u64, channels: u64 }
+
+/// What the cutter found last, and the bytes that are not a complete packet yet.
+priv struct Cutter {
+    kind: FrameKind,
+    /// The time of the next packet, in samples.
+    at: i64 = 0,
+    /// The place of `held` in the track.
+    from: u64 = 0,
+    held: Vec<u8> = [],
+    rate: u64 = 0,
+    samples: u64 = 0,
+    channels: u64 = 0,
+    first: Vec<u8> = [],
+    /// Two headers that follow each other agree, thus the first one is not an accident.
+    sure: bool = false,
+    clips: Vec<Clip> = [],
+    /// The places in the track where a time starts to count. A packet can come long after its time.
+    stamps: Vec<(u64, i64)> = [],
+}
+
+priv fn frame_head(kind: FrameKind, d: [u8]) -> Option<FrameHead> {
+    match kind {
+        .Mpeg => {
+            if mp3dec.read_head(d, 0) is .Some(h) { return if h.size < 24 { .None } else { .Some(FrameHead { size: h.size, skip: 0, samples: h.samples, rate: h.rate, channels: h.channels }) } }
+            let h = mp2dec.read_head(d, 0)?
+            if h.size < 24 { .None } else { .Some(FrameHead { size: h.size, skip: 0, samples: h.samples(), rate: h.rate, channels: h.channels }) }
+        },
+        .Ac3 => {
+            let size: Option<u64> = try ac3.packet_size(d)
+            let head: Option<ac3.Head> = try ac3.read_head(d)
+            let (s, h) = (size?, head?)
+            .Some(FrameHead { size: s, skip: 0, samples: h.samples, rate: h.rate, channels: h.channels })
+        },
+        .Adts => {
+            if d.len() < 7 || d[0] != 0xff || d[1] & 0xf6 != 0xf0 { return .None }
+            let rates: [u64; 13] = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350]
+            let n = (d[2] >> 2 & 15).to_u64()
+            if n > 12 { return .None }
+            let size = (d[3] & 3).to_u64() << 11 | d[4].to_u64() << 3 | d[5].to_u64() >> 5
+            let skip: u64 = if d[1] & 1 == 1 { 7 } else { 9 }
+            let channels = (d[2] & 1).to_u64() << 2 | d[3].to_u64() >> 6
+            if size <= skip { .None } else { .Some(FrameHead { size, skip, samples: 1024 * ((d[6] & 3).to_u64() + 1), rate: rates[n], channels: if channels == 7 { 8 } else { channels } }) }
+        },
+    }
+}
+
+/// Goes past bytes that are for a different decoder.
+fn Cutter.skip(mut c: Cutter, count: u64) {
+    c.from += c.held.len() + count
+    c.held = []
+}
+
+/// Takes the next bytes of the stream. `time` is the time of the first packet that starts in them, in parts of
+/// `REEL_CLOCK`.
+fn Cutter.take(mut c: Cutter, d: [u8], time: Option<i64>) {
+    if time is .Some(t) { c.stamps.push((c.from + c.held.len(), t)) }
+    c.held.push_bytes(d)
+    let at: u64 = 0
+    while c.held.len() - at >= 8 {
+        let .Some(h) = frame_head(c.kind, c.held[at..]) else { at += 1; c.sure = false; continue }
+        if h.size > MAX_FRAME || c.rate > 0 && h.rate != c.rate { at += 1; c.sure = false; continue }
+        if at + h.size > c.held.len() { break }
+        if !c.sure {
+            // The header of the next packet must be there too.
+            if at + h.size + 8 > c.held.len() { break }
+            let .Some(next) = frame_head(c.kind, c.held[at + h.size..]) else { at += 1; continue }
+            if next.rate != h.rate { at += 1; continue }
+            c.sure = true
+        }
+        if c.rate == 0 {
+            c.rate = h.rate
+            c.channels = h.channels
+            c.samples = h.samples
+            c.first = c.held[at..at + std.num.min(h.size, 64)].to_vec()
+        }
+        let used: u64 = 0
+        while used < c.stamps.len() && c.stamps[used].0 <= c.from + at { used += 1 }
+        if used > 0 {
+            // The times in the file are not exact. Packets follow each other if none is absent.
+            let told = c.stamps[used - 1].1 * c.rate.to_i64() / REEL_CLOCK
+            if c.clips.is_empty() || (told - c.at).abs() > c.rate.to_i64() / 50 { c.at = told }
+            c.stamps = c.stamps[used..].to_vec()
+        }
+        c.clips.push(Clip { from: c.from + at + h.skip, size: h.size - h.skip, at: c.at, key: true })
+        c.at += h.samples.to_i64()
+        at += h.size
+    }
+    // Without this limit, a stream that has no packets fills the memory.
+    c.held = c.held[at..].to_vec()
+    c.from += at
+}
+
+/// The entry for the track. The result is `None` when there was no packet.
+fn Cutter.entry(c: Cutter) -> Option<Vec<u8>> {
+    if c.first.len() < 8 { return .None }
+    match c.kind {
+        .Mpeg => {
+            let layer3 = mp3dec.read_head(c.first, 0).is_some()
+            .Some(if layer3 { sound_entry("mp4a", c.channels, 16, c.rate, [mpeg_box(0x6b, false, [])]) } else { sound_entry("mp2 ", c.channels, 16, c.rate, []) })
+        },
+        .Ac3 => .Some(ac3_entry(c.first, c.channels, c.rate)),
+        .Adts => {
+            let (object, rate, channels) = ((c.first[2] >> 6) + 1, c.first[2] >> 2 & 15, (c.first[2] & 1) << 2 | c.first[3] >> 6)
+            let config: [u8; 2] = [object << 3 | rate >> 1, (rate & 1) << 7 | channels << 3]
+            .Some(sound_entry("mp4a", c.channels, 16, c.rate, [mpeg_box(0x40, false, config)]))
+        },
+    }
+}
+
+/// The entry for AC-3 and E-AC-3. ETSI TS 102 366, annex F.
+priv fn ac3_entry(d: [u8], channels: u64, rate: u64) -> Vec<u8> {
+    let (speed, version) = ((d[4] >> 6).to_u64(), (d[5] >> 3).to_u64())
+    if version <= 10 {
+        let mode = (d[6] >> 5).to_u64()
+        // The bit for the low tones comes after the levels of the mix.
+        let skip: u64 = (if mode & 1 != 0 && mode != 1 { 2 } else { 0 }) + (if mode & 4 != 0 { 2 } else { 0 }) + (if mode == 2 { 2 } else { 0 })
+        let low = (d[6].to_u64() << 8 | d[7].to_u64()) >> (12 - skip) & 1
+        let word = speed << 22 | d[5].to_u64() << 14 | mode << 11 | low << 10 | (d[4] & 63).to_u64() >> 1 << 5
+        return sound_entry("ac-3", channels, 16, rate, [mp4_box("dac3", [[(word >> 16).to_u8(), (word >> 8 & 255).to_u8(), (word & 255).to_u8()].to_vec()])])
+    }
+    let bytes = ((d[2] & 7).to_u64() << 8 | d[3].to_u64()) * 2 + 2
+    let kbps = std.num.min(bytes * 8 * rate / 1536 / 1000, 0x1fff)
+    let body = speed << 22 | version << 17 | (d[4] & 15).to_u64() << 8
+    sound_entry("ec-3", channels, 16, rate, [mp4_box("dec3", [[(kbps >> 5).to_u8(), (kbps << 3 & 255).to_u8(), (body >> 16).to_u8(), (body >> 8 & 255).to_u8(), (body & 255).to_u8(), 0].to_vec()])])
+}

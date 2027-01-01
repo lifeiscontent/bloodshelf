@@ -1,0 +1,365 @@
+/// Presents files that are not MKV or MP4, such as AVI, as MP4 files. The rest of the server then needs to know
+/// only MP4.
+///
+/// A reel is an index. It has the header of an MP4 file that does not exist, and it knows where the bytes of each
+/// track are in the real file. Nothing is copied: a read of the MP4 file becomes reads of the real one.
+namespace bloodshelf
+
+/// The times of an edit list have this unit.
+priv const REEL_CLOCK: i64 = 90_000
+/// The most packets of one track. It is 60 hours of sound.
+priv const MAX_CLIPS: u64 = 8_000_000
+
+/// The bytes of a track from `from` on are in the file from `at` on, until the next piece.
+@derive(Copy)
+priv struct Run { from: u64, at: u64 }
+
+/// One packet: a picture, or a short piece of sound. `from` counts the bytes of the track, and `at` is the time when
+/// the player shows it.
+@derive(Copy)
+priv struct Clip { from: u64, size: u64, at: i64, key: bool }
+
+priv struct Strip {
+    is_video: bool,
+    /// The box that tells the codec.
+    entry: Vec<u8>,
+    /// The parts of one second in `Clip.at`.
+    rate: i64,
+    width: u64 = 0,
+    height: u64 = 0,
+    /// The length of the last packet.
+    last: i64 = 0,
+    size: u64 = 0,
+    runs: Vec<Run> = [],
+    clips: Vec<Clip> = [],
+    /// Each run is a unit of H.264 or HEVC. In the track, its length comes before it.
+    lengths: bool = false,
+    /// Where the bytes of the track are, if the file mixes the tracks in small packets. The runs then count inside it.
+    flow: Option<Flow> = .None,
+    language: str = "",
+}
+
+/// `starts` tells where each strip starts.
+pub struct Reel { path: str, stamp: str, head: Vec<u8>, strips: Vec<Strip>, starts: Vec<u64>, size: u64 }
+
+/// The bytes of a file near one place.
+priv struct Tape { size: u64, base: u64 = 0, window: Vec<u8> = [] }
+
+/// The start of the reason when the drive, and not the file, has the problem.
+priv const NO_READ: str = "the drive did not answer"
+priv const TAPE_WINDOW: u64 = 1_048_576
+
+priv fn bad_reel(reason: str) -> BadMedia { BadMedia { reason: "index: $reason" } }
+
+fn Tape.open() -> Tape needs { remux.Source } fails { BadMedia } {
+    Tape { size: remux.Source.size() catch { e => fail bad_reel(e.message) } }
+}
+
+/// Gives the place in `window` of the byte `at`. The `len` bytes from there on are in the window.
+fn Tape.reach(mut t: Tape, at: u64, len: u64) -> u64 needs { remux.Source } fails { BadMedia } {
+    if at > t.size || len > t.size - at { fail bad_reel("the file is cut short") }
+    if at < t.base || at + len > t.base + t.window.len() {
+        let want = std.num.min(std.num.max(TAPE_WINDOW, len), t.size - at)
+        t.window = remux.Source.read(at, want) catch { e => fail BadMedia { reason: "$NO_READ: ${e.message}" } }
+        if t.window.len() != want { fail bad_reel("the file got shorter") }
+        t.base = at
+    }
+    at - t.base
+}
+
+fn Tape.bytes(mut t: Tape, at: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia } {
+    let from = t.reach(at, len)?
+    t.window[from..from + len].to_vec()
+}
+
+priv fn mp4_box(kind: str, parts: [Vec<u8>]) -> Vec<u8> {
+    let size: u64 = 8
+    for p in parts { size += p.len() }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    out.push_u32_be(size.to_u32())
+    out.push_str(kind)
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+priv fn words(all: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(all.len() * 4)
+    for w in all { out.push_u32_be((w & 0xffff_ffff).to_u32()) }
+    out
+}
+
+/// The entry for pictures. `extra` has the boxes after the usual fields.
+priv fn picture_entry(kind: str, width: u64, height: u64, extra: [Vec<u8>]) -> Vec<u8> {
+    let usual: Vec<u8> = Vec.filled(78, 0)
+    usual[7] = 1
+    for (at, n) in [(24u64, width), (26u64, height), (28u64, 72u64), (32u64, 72u64), (40u64, 1u64), (74u64, 24u64), (76u64, 0xffffu64)] {
+        usual[at] = (n >> 8 & 255).to_u8()
+        usual[at + 1] = (n & 255).to_u8()
+    }
+    let parts: Vec<Vec<u8>> = [usual]
+    for e in extra { parts.push(e.clone()) }
+    mp4_box(kind, parts)
+}
+
+/// The shape of a picture sample.
+priv fn shape_box(across: u64, down: u64) -> Vec<u8> { mp4_box("pasp", [words([across, down])]) }
+
+priv fn sound_entry(kind: str, channels: u64, bits: u64, rate: u64, extra: [Vec<u8>]) -> Vec<u8> {
+    let usual: Vec<u8> = Vec.filled(28, 0)
+    usual[7] = 1
+    for (at, n) in [(16u64, channels), (18u64, bits), (24u64, if rate > 0xffff { 0u64 } else { rate })] {
+        usual[at] = (n >> 8 & 255).to_u8()
+        usual[at + 1] = (n & 255).to_u8()
+    }
+    let parts: Vec<Vec<u8>> = [usual]
+    for e in extra { parts.push(e.clone()) }
+    mp4_box(kind, parts)
+}
+
+/// The box that tells a codec of MPEG: `object` is its number, and `config` is what the decoder needs.
+priv fn mpeg_box(object: u8, is_video: bool, config: [u8]) -> Vec<u8> {
+    let inner: Vec<u8> = [object, if is_video { 0x11 } else { 0x15 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if !config.is_empty() { inner.push_bytes(descriptor(5, config)) }
+    let outer: Vec<u8> = [0, 1, 0]
+    outer.push_bytes(descriptor(4, inner))
+    outer.push_bytes(descriptor(6, [2u8]))
+    mp4_box("esds", [words([0]), descriptor(3, outer)])
+}
+
+priv fn descriptor(tag: u8, body: [u8]) -> Vec<u8> {
+    let n = body.len()
+    let out: Vec<u8> = [tag, (n >> 21 & 127 | 128).to_u8(), (n >> 14 & 127 | 128).to_u8(), (n >> 7 & 127 | 128).to_u8(), (n & 127).to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+/// Rows of a count and a value, for values that often repeat.
+priv fn runs_box(kind: str, version: u64, values: [i64]) -> Vec<u8> {
+    let rows: Vec<u8> = []
+    let count: u64 = 0
+    let n: u64 = 0
+    while n < values.len() {
+        let same: u64 = 1
+        while n + same < values.len() && values[n + same] == values[n] { same += 1 }
+        rows.push_u32_be(same.to_u32())
+        rows.push_u32_be((values[n] & 0xffff_ffff).to_u32())
+        count += 1
+        n += same
+    }
+    mp4_box(kind, [words([version << 24, count]), rows])
+}
+
+/// The description of one track. `start` is where its bytes start in the MP4 file.
+priv fn track_box(s: Strip, number: u64, start: u64) -> Vec<u8> {
+    // A picture that the player shows late is in the file early. The times of decoding are the times of showing in
+    // their order, and all of them a little earlier.
+    let order: Vec<i64> = [c.at for c in s.clips]
+    order.sort()
+    let early: i64 = 0
+    for n in 0..order.len() { early = std.num.max(early, order[n] - s.clips[n].at) }
+    let steps: Vec<i64> = []
+    for n in 0..order.len() { steps.push(if n + 1 < order.len() { order[n + 1] - order[n] } else { std.num.max(s.last, 1) }) }
+    let shifts: Vec<i64> = [s.clips[n].at - order[n] + early for n in 0..order.len()]
+    let keys: Vec<u8> = []
+    let key_count: u64 = 0
+    let sizes: Vec<u8> = Vec.with_capacity(s.clips.len() * 4)
+    let places: Vec<u8> = Vec.with_capacity(s.clips.len() * 8)
+    for n in 0..s.clips.len() {
+        if s.clips[n].key { key_count += 1; keys.push_u32_be((n + 1).to_u32()) }
+        sizes.push_u32_be(s.clips[n].size.to_u32())
+        places.push_u64_be(start + s.clips[n].from)
+    }
+    let first = if order.is_empty() { 0i64 } else { order[0] }
+    let length = if order.is_empty() { 0i64 } else { order[order.len() - 1] + std.num.max(s.last, 1) - first }
+    let wait = first * REEL_CLOCK / s.rate
+    let played = (length * REEL_CLOCK / s.rate).to_u64()
+    let edits = words([0, if wait > 0 { 2 } else { 1 }])
+    if wait > 0 { edits.push_bytes(words([wait.to_u64(), 0xffff_ffff, 0x10000])) }
+    edits.push_bytes(words([played, early.to_u64(), 0x10000]))
+    let table: Vec<Vec<u8>> = [mp4_box("stsd", [words([0, 1]), s.entry.clone()]), runs_box("stts", 0, steps)]
+    if early > 0 { table.push(runs_box("ctts", 0, shifts)) }
+    if s.is_video { table.push(mp4_box("stss", [words([0, key_count]), keys])) }
+    table.push(mp4_box("stsc", [words([0, 1, 1, 1, 1])]))
+    table.push(mp4_box("stsz", [words([0, 0, s.clips.len()]), sizes]))
+    table.push(mp4_box("co64", [words([0, s.clips.len()]), places]))
+    let head: Vec<u8> = words([7, 0, 0, number, 0, played])
+    head.push_bytes(words([0, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000, s.width << 16, s.height << 16]))
+    let handler = words([0, 0])
+    handler.push_str(if s.is_video { "vide" } else { "soun" })
+    handler.push_bytes(words([0, 0, 0, 0]))
+    mp4_box("trak", [
+        mp4_box("tkhd", [head]),
+        mp4_box("edts", [mp4_box("elst", [edits])]),
+        mp4_box("mdia", [
+            mp4_box("mdhd", [words([0, 0, 0, s.rate.to_u64(), std.num.min(length.to_u64(), 0xffff_fffe), language_code(s.language) << 16])]),
+            mp4_box("hdlr", [handler]),
+            mp4_box("minf", [mp4_box("stbl", table)]),
+        ]),
+    ])
+}
+
+/// The three letters of a language in 15 bits.
+priv fn language_code(l: str) -> u64 {
+    let good = l.len() == 3
+    for n in 0..l.len() { if l.byte(n) < 'a' || l.byte(n) > 'z' { good = false } }
+    let name = if good { l } else { "und" }
+    (name.byte(0) - 96).to_u64() << 10 | (name.byte(1) - 96).to_u64() << 5 | (name.byte(2) - 96).to_u64()
+}
+
+priv fn reel_head(strips: [Strip], starts: [u64], data: u64) -> Vec<u8> {
+    let longest: u64 = 0
+    for s in strips {
+        let end: i64 = 0
+        for c in s.clips { end = std.num.max(end, c.at) }
+        longest = std.num.max(longest, ((end + s.last) * REEL_CLOCK / s.rate).to_u64())
+    }
+    let movie = words([0, 0, 0, REEL_CLOCK.to_u64(), longest, 0x10000, 0x0100_0000])
+    movie.push_bytes(words([0, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000, 0, 0, 0, 0, 0, 0, strips.len() + 1]))
+    let parts: Vec<Vec<u8>> = [mp4_box("mvhd", [movie])]
+    for n in 0..strips.len() { parts.push(track_box(strips[n], n + 1, starts[n])) }
+    let out = mp4_box("ftyp", [std.bytes.of_str("isom"), words([0]), std.bytes.of_str("isom")])
+    out.push_bytes(mp4_box("moov", parts))
+    out.push_bytes(words([1]))
+    out.push_str("mdat")
+    out.push_u64_be(data + 16)
+    out
+}
+
+/// Makes the index from the tracks.
+priv fn make_reel(path: str, stamp: str, move all: Vec<Strip>) -> Reel fails { BadMedia } {
+    let strips: Vec<Strip> = []
+    for s in move all { if !s.clips.is_empty() && s.rate > 0 && s.clips.len() <= MAX_CLIPS { strips.push(move s) } }
+    if !strips.any({ s => s.is_video }) { fail bad_reel("no pictures") }
+    let data: u64 = 0
+    for s in strips { data += s.size }
+    let nothing: Vec<u64> = Vec.filled(strips.len(), 0)
+    let at = reel_head(strips, nothing, data).len()
+    let starts: Vec<u64> = []
+    for s in strips { starts.push(at); at += s.size }
+    Reel { path: path.clone(), stamp: stamp.clone(), head: reel_head(strips, starts, data), size: at, starts, strips }
+}
+
+/// Reads some bytes of the MP4 file that does not exist.
+fn Reel.read(r: Reel, at: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { remux.Source.Error } {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    if at < r.head.len() { out.push_bytes(r.head[at..std.num.min(at + len, r.head.len())]) }
+    for n in 0..r.strips.len() {
+        let end = r.starts[n] + r.strips[n].size
+        while out.len() < len && at + out.len() >= r.starts[n] && at + out.len() < end {
+            let from = at + out.len() - r.starts[n]
+            let got = r.strips[n].read(from, std.num.min(len - out.len(), end - r.starts[n] - from))?
+            if got.is_empty() { return out }
+            out.push_bytes(got)
+        }
+    }
+    out
+}
+
+/// The last piece that starts at `from` or before it.
+priv fn run_at(runs: [Run], from: u64) -> u64 {
+    let low: u64 = 0
+    let high = runs.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if runs[mid].from <= from { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// Reads up to `len` bytes of a track. The result can be shorter.
+fn Strip.read(s: Strip, from: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { remux.Source.Error } {
+    let n = run_at(s.runs, from)
+    let p = s.runs[n]
+    if !s.lengths { return s.source(p.at + from - p.from, std.num.min(len, s.end_of(n) - from))? }
+    let last = n
+    while last + 1 < s.runs.len() && s.runs[last + 1].from < from + len && s.runs[last + 1].at < p.at + TAPE_WINDOW { last += 1 }
+    let d = s.source(p.at, s.runs[last].at + s.end_of(last) - s.runs[last].from - 4 - p.at)?
+    let out: Vec<u8> = Vec.with_capacity(d.len() + 4)
+    for k in n..last + 1 {
+        let (at, size) = (s.runs[k].at - p.at, s.end_of(k) - s.runs[k].from - 4)
+        if at + size > d.len() { break }
+        out.push_u32_be(size.to_u32())
+        out.push_bytes(d[at..at + size])
+    }
+    let skip = std.num.min(from - p.from, out.len())
+    out[skip..std.num.min(skip + len, out.len())].to_vec()
+}
+
+fn Strip.end_of(s: Strip, n: u64) -> u64 { if n + 1 < s.runs.len() { s.runs[n + 1].from } else { s.size } }
+
+/// Reads the bytes where a run says that they are. The result is shorter only at the end of the file.
+fn Strip.source(s: Strip, at: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { remux.Source.Error } {
+    let .Some(f) = s.flow else { return remux.Source.read(at, len)? }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    while out.len() < len && at + out.len() < f.size {
+        let got = f.read(at + out.len(), len - out.len())?
+        if got.is_empty() { break }
+        out.push_bytes(got)
+    }
+    out
+}
+
+/// Tells if the server must make an index before it can read the file.
+pub fn needs_reel(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    REELS.any({ end => n.ends_with(end) })
+}
+
+priv const REELS: [str; 14] = [".avi", ".divx", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
+
+/// The first bytes tell the format. The ending of the name is often wrong.
+priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(0, std.num.min(t.size, 16))?
+    if d.len() < 16 { fail bad_reel("the file is too small") }
+    if four(d, 0) == "RIFF" { return index_avi(mut t)? }
+    if d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0xBA { return index_program(mut t)? }
+    if packet_size_of(t.bytes(0, std.num.min(t.size, 4096))?).is_none() {
+        // A part of a disc can start in the middle of a pack.
+        let d = t.bytes(0, std.num.min(t.size, 262_144))?
+        for n in 0..d.len() - 4 { if d[n] == 0 && d[n + 1] == 0 && d[n + 2] == 1 && d[n + 3] == 0xBA { return index_program(mut t)? } }
+    }
+    index_transport(mut t)?
+}
+
+/// Tells if the file is an MKV or MP4 file, whatever its name says.
+priv fn is_modern(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    let d = std.bytes.Bytes.new()
+    let got: Option<u64> = try std.sys.Fs.read_at(fd, 0, 12, mut d)
+    let b = std.bytes.Bytes.into_vec(move d)
+    got == .Some(12) && (std.bytes.load_u32_be(b, 0) == 0x1A45DFA3 || std.bytes.load_u32_be(b, 4) == 0x66747970)
+}
+
+priv fn open_film(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.open(path, .Read)? }
+
+priv fn close_film(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move fd) }
+
+priv fn film_size(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.size(fd)? }
+
+priv fn is_old_film(path: str, fd: std.os.Fd) -> bool needs { std.sys.Fs } { needs_reel(path) && !is_modern(fd) }
+
+priv fn film_length(path: str, old: bool, fd: std.os.Fd) -> u64 needs { std.sys.Fs, Reels } fails { std.sys.IoError } {
+    if !old { return film_size(fd)? }
+    // A damaged file has the size zero here. Then the first read tells the reason.
+    Reels.size(path) ?? 0
+}
+
+/// A film on the disk, as an MKV or MP4 file.
+pub layer Film(path: str): remux.Source needs { std.sys.Fs, Reels } fails { std.sys.IoError } {
+    let fd: std.os.Fd = open_film(path)?
+    defer close_film(move fd)
+    let old: bool = is_old_film(path, fd)
+    // To make an index takes a long time. It is ready before a person waits for a part of the film.
+    let bytes: u64 = film_length(path, old, fd)?
+
+    fn size() -> u64 fails { remux.Source.Error } { bytes }
+
+    fn read(at: u64, len: u64) -> Vec<u8> fails { remux.Source.Error } {
+        if old { return Reels.read(path, at, len)? }
+        let into = std.bytes.Bytes.new()
+        while into.len() < len {
+            let got = std.sys.Fs.read_at(fd, at + into.len(), len - into.len(), mut into) catch { e => fail remux.Source.Error { message: "$e" } }
+            if got == 0 { break }
+        }
+        into.into_vec()
+    }
+}

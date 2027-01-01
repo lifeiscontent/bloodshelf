@@ -1,4 +1,4 @@
-/// Converts AC-3 and E-AC-3 sound to AAC, which each browser can play.
+/// Converts sound to AAC, which each player can play. See `hearing.blood` for the sounds that it can read.
 ///
 /// The server converts only the part that the player asks for. AAC packets overlap, thus each part
 /// starts some packets early on one grid of 1024 samples, and the extra packets are not sent. The
@@ -9,11 +9,9 @@ priv const AAC_FRAME: i64 = 1024
 /// The packets that the encoder needs before the first packet that the server sends.
 priv const AAC_EARLY: i64 = 2
 priv const AAC_BITRATE: u64 = 192_000
-/// The packets that the AC-3 decoder needs before its sound is correct.
-priv const AC3_EARLY: i64 = 2
 const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
-pub fn can_convert(t: remux.Track) -> bool { t.codec is .Ac3 | .Eac3 }
+pub fn can_convert(t: remux.Track) -> bool { sound_codec(t).is_some() && t.sample_rate <= 96_000u32 }
 
 priv fn bad_sound(reason: str) -> BadMedia { BadMedia { reason: "sound: $reason" } }
 
@@ -44,8 +42,8 @@ priv fn aac_muxer(rate: u64) -> remux.Muxer fails { BadMedia } {
 priv fn sound_rate(media: remux.Media, track: u64) -> u64 needs { remux.Source } fails { BadMedia, remux.Error } {
     let packets = media.packets_of([track])?
     let .Some(p) = packets.next(media)? else { fail bad_sound("the track is empty") }
-    let head = ac3.read_head(p.data) catch { ac3.Error { reason } => fail bad_sound(reason) }
-    head.rate
+    let .Some(rate) = rate_of(media.tracks[track], p.data) else { fail bad_sound("the first packet is damaged") }
+    rate
 }
 
 pub fn aac_init(media: remux.Media, track: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
@@ -60,32 +58,37 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
     let out: Vec<u8> = Vec.filled((to - from).to_u64() * 4, 0)
     let begin = first_time(media, track)? ?? 0
     let packets = media.packets_of([track])?
-    let early = from - (AC3_EARLY + 1) * 1536
+    let .Some(codec) = sound_codec(media.tracks[track]) else { fail bad_sound("the server does not know this codec") }
+    let early = from - early_samples(codec)
     if early > 0 { let _ = packets.seek(media, track, NANOSECOND.convert(zero + samples.convert(early, NANOSECOND), base))? }
-    let decoder = ac3.Decoder.new()
+    let ear = open_ear(media.tracks[track], codec)?
+    // Where the packet before ended.
+    let goes_on: Option<i64> = .None
     while packets.next(media)? is .Some(p) {
-        let size = ac3.packet_size(p.data) catch { ac3.Error { .. } => continue }
-        if size > p.data.len() { continue }
-        let head = ac3.read_head(p.data) catch { ac3.Error { .. } => continue }
-        if head.rate != rate { fail bad_sound("the sample rate changes") }
-        // The times in the file are rounded. All packets have the same length, thus count them.
-        let length = head.samples.to_i64()
+        let .Some(length) = packet_samples(media.tracks[track], codec, p.data) else { continue }
+        if length == 0 { continue }
+        // The times in the file are rounded, but a packet can start only at some samples.
+        let grid = grid_of(codec, length)
         let since = NANOSECOND.convert(base.convert(p.pts, NANOSECOND) - begin, samples)
-        let at = NANOSECOND.convert(begin - zero, samples) + (since + length / 2).div_floor(length) * length
+        let place_of_packet = (since + grid / 2).div_floor(grid) * grid
+        if codec is .Pcm && base.den.to_u64() < rate {
+            // Most files have packets of one length. Without this, each packet starts up to half a millisecond wrong.
+            let whole = (since + length / 2).div_floor(length) * length
+            if length > rate.to_i64() / 100 && (whole - since).abs() <= rate.to_i64() / 1000 { place_of_packet = whole }
+            if goes_on is .Some(end) && (end - since).abs() <= rate.to_i64() / 500 { place_of_packet = end }
+            goes_on = .Some(place_of_packet + length)
+        }
+        let at = NANOSECOND.convert(begin - zero, samples) + place_of_packet
         if at >= to { break }
         // One damaged packet is silent. The decoder must start again after it.
-        let sound = decoder.decode(p.data) catch {
-            ac3.Error { .. } => {
-                decoder = ac3.Decoder.new()
-                continue
-            },
-        }
-        let pair = if head.channels == 2 { move sound } else { decoder.levels.mix(sound, head.mask, head.channels, 2, true) }
-        for n in 0..head.samples {
+        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data)
+        let .Some((next, sound)) = heard else { ear = open_ear(media.tracks[track], codec)?; continue }
+        ear = move next
+        for n in 0..sound.len() / 2 {
             let place = at + n.to_i64() - from
             if place < 0 || place >= to - from { continue }
             for side in 0..2u64 {
-                let level = std.f64.clamp(pair[n * 2 + side].to_f64() * 32767.0, -32768.0, 32767.0)
+                let level = std.f64.clamp(sound[n * 2 + side].to_f64() * 32767.0, -32768.0, 32767.0)
                 let bits = (level.to_i64() & 0xFFFF).to_u64()
                 let spot = place.to_u64() * 4 + side * 2
                 out[spot] = (bits & 0xFF).to_u8()

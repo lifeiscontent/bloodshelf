@@ -6,8 +6,8 @@ priv fn lines_for(hevc: bool, decode: f64) -> Vec<u64> {
         Quality { lines: 360, width: 640, height: 360, bitrate: 900_000, mime: "" },
     ]
     let paces = Paces {}
-    if decode > 0.0 { paces.learn(false, Pace { decode, encode: 20.0 }) }
-    let load = Load { hevc, pixels: 1920 * 1080, rate: 24.0, needed: hevc }
+    if decode > 0.0 { paces.learn(.Avc, Pace { decode, encode: 20.0 }) }
+    let load = Load { codec: if hevc { .Hevc } else { .Avc }, pixels: 1920 * 1080, rate: 24.0, needed: hevc }
     [q.lines for q in useful_qualities(all, load, paces)]
 }
 

@@ -1,0 +1,238 @@
+/// Opens the pictures that Apple devices and browsers cannot play, or that only new ones can: MPEG-1, MPEG-2,
+/// MPEG-4 (DivX and Xvid), Motion JPEG, VP8, VP9 and AV1. `convert.blood` makes H.264 from them.
+namespace bloodshelf
+
+@derive(Copy, Eq, Show)
+pub enum PictureCodec { Avc, Hevc, Mpeg2, Mpeg4, Mjpeg, Vp8, Vp9, Av1 }
+
+/// What a decoder needs before the first picture. `tag` is the name of the codec in an AVI file.
+priv struct OldConfig { tag: str, data: Vec<u8> }
+
+/// The entry for a codec that only this server reads.
+priv fn old_picture_entry(codec: str, tag: str, config: [u8], width: u64, height: u64, extra: [Vec<u8>] = []) -> Vec<u8> {
+    let boxes: Vec<Vec<u8>> = [mp4_box("bcfg", [std.bytes.of_str(tag), config.to_vec()])]
+    for e in extra { boxes.push(e.clone()) }
+    picture_entry(match codec { "mpeg2" => "m2v1", "mjpeg" => "jpeg", _ => "mp4v" }, width, height, boxes)
+}
+
+/// An MKV file can have the description of an AVI file.
+priv fn is_avi_style(t: remux.Track) -> bool { t.codec_id == "V_MS/VFW/FOURCC" && t.codec_private.len() >= 40 }
+
+/// The codec of the pictures. The result is `None` for one that the server cannot decode.
+pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
+    match t.codec {
+        .H264 => return .Some(.Avc),
+        .Hevc => return .Some(.Hevc),
+        .Vp8 => return .Some(.Vp8),
+        .Vp9 => return .Some(.Vp9),
+        .Av1 => return .Some(.Av1),
+        .Mpeg4 => return .Some(.Mpeg4),
+        _ => {},
+    }
+    let name = if is_avi_style(t) { avi_picture_codec(four(t.codec_private, 16)) } else {
+        match t.codec_id {
+            // `mp4v` with a different number of its codec.
+            "V_MPEG1" | "V_MPEG2" | "m2v1" | "mp2v" | "mpg1" | "mpg2" | "mp4v" => "mpeg2",
+            "V_MJPEG" | "jpeg" | "mjpa" => "mjpeg",
+            _ => "",
+        }
+    }
+    match name { "mpeg2" => .Some(.Mpeg2), "mpeg4" => .Some(.Mpeg4), "mjpeg" => .Some(.Mjpeg), _ => .None }
+}
+
+/// The name of the codec for the catalogue.
+pub fn picture_codec_name(t: remux.Track) -> str {
+    match picture_codec(t) { .Some(.Mpeg2) => "mpeg2", .Some(.Mpeg4) => "mpeg4", .Some(.Mjpeg) => "mjpeg", _ => codec_label(t) }
+}
+
+/// Tells if a player can get the pictures as they are. The names of the other ones mean nothing to a player.
+priv fn plays_somewhere(t: remux.Track) -> bool { t.codec is .H264 | .Hevc | .Vp9 | .Av1 }
+
+priv fn old_config(t: remux.Track) -> OldConfig {
+    if is_avi_style(t) { return OldConfig { tag: four(t.codec_private, 16), data: t.codec_private[40..].to_vec() } }
+    if t.sample_entry is .Some(entry) && entry.len() > 86 {
+        let found: Option<Option<Mp4Box>> = try find_box(entry, 86, entry.len(), 0x62636667)
+        if (found ?? .None) is .Some(b) && b.end - b.body >= 4 { return OldConfig { tag: four(entry, b.body), data: entry[b.body + 4..b.end].to_vec() } }
+    }
+    OldConfig { tag: "", data: t.codec_private.clone() }
+}
+
+/// `times` has the times of the pictures that did not come out yet. An AVI file tells only the order of decoding,
+/// but the pictures come out in the order of showing.
+priv enum OldDecoder {
+    Mpeg2 { decoder: mpeg2.Decoder, times: Vec<i64>, sorts: bool },
+    Mpeg4 { decoder: mpeg4.Decoder, unpacker: mpeg4.Unpacker, times: Vec<i64> },
+    Mjpeg,
+    Vp8(vp8dec.Decoder),
+    Vp9(vp9dec.Decoder),
+    Av1(av1dec.Decoder),
+}
+
+priv fn open_old(t: remux.Track, codec: PictureCodec) -> OldDecoder needs { std.tasks.Tasks } fails { avc.Error } {
+    let c = old_config(t)
+    let out: Vec<mpeg4.Frame> = []
+    match codec {
+        .Mpeg2 => {
+            let d = mpeg2.Decoder.new()
+            let early: Vec<mpeg2.Frame> = []
+            if c.data.len() > 4 { d.decode(c.data, .None, mut early) catch { mpeg2.Error { reason } => fail avc.Error { reason: reason.clone() } } }
+            .Mpeg2 { decoder: move d, times: [], sorts: c.tag.len() > 0 }
+        },
+        .Mpeg4 => {
+            let d = mpeg4.Decoder.new(c.tag)
+            if c.data.len() > 4 { d.decode(c.data, 0, mut out) catch { mpeg2.Error { reason } => fail avc.Error { reason: reason.clone() } } }
+            .Mpeg4 { decoder: move d, unpacker: mpeg4.Unpacker.new(), times: [] }
+        },
+        .Vp8 => .Vp8(vp8dec.Decoder.new()),
+        .Vp9 => .Vp9(vp9dec.Decoder.new()),
+        .Av1 => {
+            let d = av1dec.Decoder.new()
+            // The first four bytes are not for the decoder. A damaged header comes again in the film.
+            if c.data.len() > 4 { let _: Option<()> = try d.unit(c.data[4..], 0) }
+            .Av1(move d)
+        },
+        _ => .Mjpeg,
+    }
+}
+
+/// Takes the sizes of a picture with four times less colour, and makes them even. `wide` is the bytes of a sample.
+priv fn even_planes(move planes: Vec<u8>, w: u64, h: u64, wide: u64) -> Vec<u8> {
+    if w % 2 == 0 && h % 2 == 0 { return planes }
+    let out: Vec<u8> = Vec.with_capacity(planes.len())
+    let at: u64 = 0
+    for plane in 0..3u64 {
+        let (pw, ph) = if plane == 0 { (w, h) } else { ((w + 1) / 2, (h + 1) / 2) }
+        let (keep_w, keep_h) = if plane == 0 { (w / 2 * 2, h / 2 * 2) } else { (w / 2, h / 2) }
+        for y in 0..keep_h { out.push_bytes(planes[(at + y * pw) * wide..(at + y * pw + keep_w) * wide]) }
+        at += pw * ph
+    }
+    out
+}
+
+/// Takes each second line of the colour planes away.
+priv fn halve_colour(planes: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out = planes[0..w * h].to_vec()
+    for plane in 0..2u64 {
+        for y in 0..h / 2 {
+            let a = w * h + plane * (w / 2 * h) + y * 2 * (w / 2)
+            for x in 0..w / 2 { out.push(((planes[a + x].to_u32() + planes[a + w / 2 + x].to_u32() + 1) / 2).to_u8()) }
+        }
+    }
+    out
+}
+
+/// A JPEG picture with the usual light of a video. JPEG uses all levels from 0 to 255.
+priv fn jpeg_shot(data: [u8], at: i64, tall: u64) -> Shot fails { avc.Error } {
+    let p = jpeg.decode_planar(data, tall, 33_554_432) catch { jpeg.Error { reason } => fail avc.Error { reason: reason.clone() } }
+    let (w, h) = (p.width / 2 * 2, p.height / 2 * 2)
+    let planes: Vec<u8> = Vec.with_capacity(w * h * 3 / 2)
+    for y in 0..h { for x in 0..w { planes.push((16 + (p.y[y * p.width + x].to_u32() * 219 + 127) / 255).to_u8()) } }
+    let across = (p.width + p.hsub - 1) / p.hsub
+    for side in 0..2u64 {
+        let plane = if side == 0 { p.cb } else { p.cr }
+        for y in 0..h / 2 { for x in 0..w / 2 {
+            let level = if plane.is_empty() { 128u32 } else { plane[y * 2 / p.vsub * across + x * 2 / p.hsub].to_u32() }
+            planes.push((16 + (level * 224 + 127) / 255).to_u8())
+        } }
+    }
+    Shot { at, planes, w, h }
+}
+
+/// Decodes one packet. The pictures that are complete then go to `raw`. Damaged data gives no picture, and the
+/// film goes on.
+fn OldDecoder.packet(move d: OldDecoder, data: [u8], at: i64, size: (u64, u64), hdr: bool, mut raw: Vec<Shot>) -> OldDecoder needs { std.tasks.Tasks } {
+    match move d {
+        .Mpeg2 { decoder: m, times, sorts } => {
+            let out: Vec<mpeg2.Frame> = []
+            if sorts { times.push(at) }
+            let _: Option<()> = try m.decode(data, .Some(at), mut out)
+            take_mpeg2(move out, mut times, size, mut raw)
+            .Mpeg2 { decoder: move m, times, sorts }
+        },
+        .Mpeg4 { decoder: m, unpacker: u, times } => {
+            let out: Vec<mpeg4.Frame> = []
+            times.push(at)
+            let whole = u.next(data)
+            let _: Option<()> = try m.decode(whole, at, mut out)
+            take_mpeg4(move out, mut times, size, mut raw)
+            .Mpeg4 { decoder: move m, unpacker: move u, times }
+        },
+        .Mjpeg => {
+            let shot: Option<Shot> = try jpeg_shot(data, at, size.1)
+            if move shot is .Some(s) { raw.push(move s) }
+            .Mjpeg
+        },
+        .Vp8(v) => {
+            let got: Option<Option<vp8dec.Image>> = try v.packet(data)
+            if (move got ?? .None) is .Some(i) { raw.push(Shot { at, planes: even_planes(i.data.clone(), i.width, i.height, 1), w: i.width / 2 * 2, h: i.height / 2 * 2 }) }
+            .Vp8(move v)
+        },
+        .Vp9(v) => {
+            let got: Option<Vec<vp9dec.Image>> = try v.packet(data)
+            let images = move got ?? []
+            for i in move images {
+                if i.format.sx != 1 || i.format.sy != 1 { continue }
+                let made = move i
+                if !hdr { let _: Option<()> = try made.to_8bit() }
+                let (w, h, bits) = (made.width, made.height, made.format.bits)
+                raw.push(Shot { at, planes: even_planes(made.data.clone(), w, h, if bits > 8 { 2 } else { 1 }), bits, w: w / 2 * 2, h: h / 2 * 2 })
+            }
+            .Vp9(move v)
+        },
+        .Av1(v) => {
+            let _: Option<()> = try v.unit(data, std.num.max(at, 0).to_u64())
+            while v.take() is .Some(p) {
+                let (w, h) = (p.width, p.height)
+                let planes: Vec<u8> = []
+                if hdr { p.write(mut planes) } else { planes = p.take_8bit() }
+                let bits = if hdr { p.bits } else { 8 }
+                raw.push(Shot { at: p.tag.to_i64(), planes: even_planes(move planes, w, h, if bits > 8 { 2 } else { 1 }), bits, w: w / 2 * 2, h: h / 2 * 2 })
+            }
+            .Av1(move v)
+        },
+    }
+}
+
+/// Gives the pictures that wait for the end of the film.
+fn OldDecoder.finish(move d: OldDecoder, size: (u64, u64), mut raw: Vec<Shot>) -> OldDecoder needs { std.tasks.Tasks } {
+    match move d {
+        .Mpeg2 { decoder: m, times, sorts } => {
+            let out: Vec<mpeg2.Frame> = []
+            let _: Option<()> = try m.flush(mut out)
+            take_mpeg2(move out, mut times, size, mut raw)
+            .Mpeg2 { decoder: move m, times, sorts }
+        },
+        .Mpeg4 { decoder: m, unpacker: u, times } => {
+            let out: Vec<mpeg4.Frame> = []
+            m.flush(mut out)
+            take_mpeg4(move out, mut times, size, mut raw)
+            .Mpeg4 { decoder: move m, unpacker: move u, times }
+        },
+        other => move other,
+    }
+}
+
+/// Takes the smallest time away.
+priv fn least_time(mut times: Vec<i64>) -> Option<i64> {
+    let least: u64 = 0
+    for n in 0..times.len() { if times[n] < times[least] { least = n } }
+    try times.remove(least)
+}
+
+priv fn take_mpeg2(move out: Vec<mpeg2.Frame>, mut times: Vec<i64>, size: (u64, u64), mut raw: Vec<Shot>) {
+    for f in move out {
+        let at = least_time(mut times) ?? f.time ?? 0
+        let light = size.0 * size.1
+        if f.pixels.len() != (if f.tall { light * 2 } else { light * 3 / 2 }) { continue }
+        let planes = if f.tall { halve_colour(f.pixels, size.0, size.1) } else { f.pixels.clone() }
+        raw.push(Shot { at, planes, w: size.0, h: size.1, woven: f.interlaced, top_first: f.top_first })
+    }
+}
+
+priv fn take_mpeg4(move out: Vec<mpeg4.Frame>, mut times: Vec<i64>, size: (u64, u64), mut raw: Vec<Shot>) {
+    for f in move out {
+        let at = least_time(mut times)
+        if f.pixels.len() != size.0 * size.1 * 3 / 2 { continue }
+        raw.push(Shot { at: at ?? f.time, planes: f.pixels.clone(), w: size.0, h: size.1 })
+    }
+}

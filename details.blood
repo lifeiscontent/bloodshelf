@@ -127,7 +127,7 @@ pub fn item_poster(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sq
 
 /// Gets the backdrop of the item `id`. The files next to the video come before TMDB, and a frame of
 /// the video is last.
-pub fn item_backdrop(id: i64, path: str) -> Option<Vec<u8>> needs { std.tasks.Tasks, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+pub fn item_backdrop(id: i64, path: str) -> Option<Vec<u8>> needs { Reels, std.tasks.Tasks, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     if backdrop_name(names_beside(path)?, std.path.file_name(path) ?? "") is .Some(name) {
         return .Some(std.sys.Fs.read_regular_bounded_nofollow(beside(path, name), MAX_POSTER_BYTES)?.into_vec())
     }

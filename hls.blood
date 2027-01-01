@@ -55,7 +55,7 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: boo
     let out = ""
     let sounds = if group is .Some(g) { ",${std.text.join(g.codecs, ",")}" } else { "" }
     let groups = "${if group is .Some(g) { ",AUDIO=\"${g.id}\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
-    out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n")
+    if info.mime.len() > 0 { out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n") }
     if only_usual && info.range != "SDR" && info.qualities.len() > 0 { out.clear() }
     for q in info.qualities {
         out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + SOUND_BITRATE},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height},VIDEO-RANGE=SDR$groups\nconverted/${q.lines}/list.m3u8\n")
@@ -82,7 +82,7 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool) -> s
             count += 1
             // Two tracks can have the same language and title, but each name must be different.
             let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
-            let as_aac = s.mime.len() == 0 || everywhere && is_dolby(s) && s.converts
+            let as_aac = s.mime.len() == 0 || s.converts && (everywhere || !is_dolby(s))
             out.push(sound_line(s, "$count. $title", group.id, count == 1, as_aac))
             let codec = if as_aac { "mp4a.40.2" } else { codecs_of(s.mime) }
             if !group.codecs.contains(codec) { group.codecs.push(codec) }

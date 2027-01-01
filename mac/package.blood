@@ -13,8 +13,8 @@ Package {
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // The same TLS library as in the server.
         Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
-        Dep { name: "jpeg", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "jpeg" }, caps: [] }
-        Dep { name: "png", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "png" }, caps: [] }
+        Dep { name: "jpeg", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "jpeg" }, caps: [] }
+        Dep { name: "png", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "png" }, caps: [] }
     ]
     ffi: Ffi {
         symbols: [

@@ -1,7 +1,7 @@
 namespace bloodshelf
 
 test "each person has their own position, and an old catalogue gives its positions to the first person" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(catalogue_versions()[0..3])?
         let _ = sql"INSERT INTO items(id, path, title, duration_ms, width, height, video_codec, audio_codec, position_ms, watched_at) VALUES(7, '/a.mp4', 'A', 3600000, 1, 1, 'h264', 'aac', 60000, 5)".exec()?
         open_library()?

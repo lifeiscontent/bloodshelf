@@ -1,0 +1,39 @@
+/// Repairs interlaced pictures. In old TV recordings, each picture has two halves from different moments: one has the
+/// even lines and the other has the odd lines. Things that move then have edges like a comb.
+namespace bloodshelf
+
+/// How different two lines must be before they look like a comb. It is for levels from 0 to 255.
+priv const COMB: i32 = 9
+
+/// Makes new lines for the second half where the two halves do not agree. A part that does not move stays sharp.
+/// `top_first` tells that the even lines are the first moment.
+fn without_combs(planes: [u8], w: u64, h: u64, top_first: bool) -> Vec<u8> {
+    let out = planes.to_vec()
+    let light = w * h
+    mend_plane(planes, 0, w, h, top_first, mut out)
+    mend_plane(planes, light, w / 2, h / 2, top_first, mut out)
+    mend_plane(planes, light + light / 4, w / 2, h / 2, top_first, mut out)
+    out
+}
+
+priv fn mend_plane(d: [u8], from: u64, w: u64, h: u64, top_first: bool, mut out: Vec<u8>) {
+    let y: u64 = if top_first { 1 } else { 2 }
+    while y + 1 < h {
+        let row = from + y * w
+        let above = d[row - w..row]
+        let own = d[row..row + w]
+        let below = d[row + w..row + w * 2]
+        // The nearest lines from the same moment.
+        let high = if y >= 2 { d[row - w * 2..row - w] } else { own }
+        let low = if y + 2 < h { d[row + w * 2..row + w * 3] } else { own }
+        for x in 0..w {
+            let (a, b, c) = (above[x].to_i32(), below[x].to_i32(), own[x].to_i32())
+            let (up, down) = (c - a, c - b)
+            if !(up > COMB && down > COMB || up < -COMB && down < -COMB) { continue }
+            // A thin line that does not move is different from its neighbours too, but not equal to the lines after them.
+            let comb = high[x].to_i32() + 4 * c + low[x].to_i32() - 3 * (a + b)
+            if comb.abs() > 6 * COMB { out[row + x] = ((a + b + 1) / 2).to_u8() }
+        }
+        y += 2
+    }
+}

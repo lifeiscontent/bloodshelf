@@ -110,8 +110,10 @@ pub struct Item {
     pub age: i64 = -1,
 }
 
-@derive(Eq, Show, Copy)
+@derive(Eq, Show)
 pub struct ScanReport {
+    /// The names of the first files that the library cannot play, each with the reason.
+    pub problems: Vec<str> = [],
     /// Videos that the library can play.
     pub found: u64 = 0,
     /// Videos that are new or different, or that are gone.
@@ -147,6 +149,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 13, name: "hdr", up: "ALTER TABLE items ADD COLUMN hdr INTEGER NOT NULL DEFAULT 0; UPDATE items SET stamp = ''; DELETE FROM stills" },
         sql.Migration { version: 14, name: "music", up: MUSIC.clone() },
         sql.Migration { version: 15, name: "photos", up: PHOTOS.clone() },
+        sql.Migration { version: 16, name: "reels", up: "CREATE TABLE reels(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, reason TEXT NOT NULL)" },
     ]
 }
 
@@ -160,9 +163,9 @@ priv enum FileClass { Direct, Segmented, Unsupported, Other }
 
 priv fn classify(name: str) -> FileClass {
     let n = std.text.ascii_lower_str(name)
-    if n.ends_with(".mp4") || n.ends_with(".m4v") || n.ends_with(".mov") { return .Direct }
-    if n.ends_with(".mkv") || n.ends_with(".webm") { return .Segmented }
-    if n.ends_with(".avi") || n.ends_with(".ts") { return .Unsupported }
+    if n.ends_with(".mp4") || n.ends_with(".m4v") || n.ends_with(".mov") || n.ends_with(".3gp") { return .Direct }
+    if n.ends_with(".mkv") || n.ends_with(".webm") || needs_reel(n) { return .Segmented }
+    if n.ends_with(".wmv") || n.ends_with(".asf") { return .Unsupported }
     .Other
 }
 
@@ -179,6 +182,16 @@ priv fn probe_path(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadMedia
     defer std.sys.Fs.close_quiet(move fd)
     let stat = std.sys.Fs.stat_fd(fd)?
     probe_mp4(fd, stat.len)?
+}
+
+/// Reads an MP4 file. Most have usual codecs, and then the header is enough.
+priv fn probe_direct(path: str) -> MediaInfo needs { Reels, std.sys.Fs } fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+    let info = probe_path(path)?
+    if (info.video_codec == "h264" || info.video_codec == "hevc") && (info.audio_codec.is_empty() || info.audio_codec == "aac") { return info }
+    let more = probe_segmented(path)?
+    info.video_codec = more.video_codec
+    info.audio_codec = more.audio_codec
+    info
 }
 
 priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str, folder: str) needs { sql.Db } fails { sql.Error } {
@@ -213,11 +226,17 @@ priv fn find_known(known: [KnownFile], path: str) -> Option<u64> {
     if low < known.len() && known[low].path == path { .Some(low) } else { .None }
 }
 
+priv const MOST_PROBLEMS: u64 = 20
+
+priv fn ScanReport.note(mut r: ScanReport, path: str, reason: str) {
+    if r.problems.len() < MOST_PROBLEMS { r.problems.push("$path: $reason") }
+}
+
 /// Scans `root` and its subdirectories. The scan ignores symbolic links and names that start
 /// with a dot. It reads only the files that are new or different. It marks files that are gone as
 /// missing, but it does not delete them: a drive that is not connected must not erase the watch
 /// history. Files in a directory that the server cannot read stay in the library.
-pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     let report = ScanReport {}
     // Read the root first. If this fails, the catalogue does not change.
     let _ = std.sys.Fs.list(root)?
@@ -253,6 +272,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
             films.push(path.clone())
             if class is .Unsupported {
                 report.unsupported += 1
+                report.note(path, "the server does not know this kind of file")
                 continue
             }
             let at = find_known(known, path)
@@ -267,17 +287,20 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
                 }
                 continue
             }
-            let info = try { if class is .Segmented { probe_segmented(path)? } else { probe_path(path)? } } catch {
-                UnsupportedMedia { .. } => {
+            let info = try { if class is .Segmented { probe_segmented(path)? } else { probe_direct(path)? } } catch {
+                UnsupportedMedia { codec } => {
                     report.unsupported += 1
+                    report.note(path, "the server does not know the codec $codec")
                     continue
                 },
-                BadMedia { .. } => {
+                BadMedia { reason } => {
                     report.damaged += 1
+                    report.note(path, reason)
                     continue
                 },
-                std.sys.IoError { .. } => {
+                std.sys.IoError { kind, .. } => {
                     report.damaged += 1
+                    report.note(path, std.text.show(kind))
                     continue
                 },
             }
@@ -302,7 +325,7 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
     let items = sql"""
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
-        (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
+        NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
         COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,
         COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age
         FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person

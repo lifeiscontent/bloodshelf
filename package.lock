@@ -2,9 +2,9 @@ Lock {
   deps: [
     LockedDep {
       name: "aacenc"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:21216ce5f889cc8b7af2393367d24309310e440542f1b6266a8bda5366b0e341"
       path: "aacenc"
       deps: ["aacfilter", "aacvlc", "mp4read"]
@@ -12,17 +12,17 @@ Lock {
     }
     LockedDep {
       name: "aacfilter"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:72084259bc26e7125939ee06fd82ef1faed604bafc860a3cd2f747bc0b4c302c"
       path: "aacfilter"
     }
     LockedDep {
       name: "aacvlc"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:cf5e697d34cc1d6b726442cda8db47e93357ece740052cde9698c18785b8af4a"
       path: "aacvlc"
     }
@@ -36,36 +36,45 @@ Lock {
     }
     LockedDep {
       name: "ac3"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:4e604a2b6256f32e50d467120710e2cb66a00faae07db641ffdc1e1f30821513"
       path: "ac3"
       deps: ["aacfilter"]
     }
     LockedDep {
-      name: "avc"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      name: "av1dec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
-      hash: "blake3:c2e46fc7b52ca2d88336e4784cc9cc927e5396419ca8dbbbcff11ac1124de5b8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:9421a715f0f913326ed204aac7b1fdb2a3f65dbc4e2190a83caf87ccf7b2549e"
+      path: "av1dec"
+      caps: [.Scheduler]
+    }
+    LockedDep {
+      name: "avc"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:48fb5ae69569c3253dfe5305dd90fee9792c5573df478b3d7ba529ead49f6a37"
       path: "avc"
       deps: ["avchead", "cabac", "cavlc", "deblock", "high8", "interpred", "intrapred"]
       caps: [.Scheduler]
     }
     LockedDep {
       name: "avchead"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:09ec180ba60719cc1090a5b581b01d5f16574d75b74182e5bd49f21d10a003ce"
       path: "avchead"
     }
     LockedDep {
       name: "avcquant"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:7cfca7b39d022e81e7e361e882cfeecc49d291eaeb0d2043de920376c43a2d06"
       path: "avcquant"
       deps: ["cavlc", "deblock", "interpred", "intrapred"]
@@ -90,17 +99,17 @@ Lock {
     }
     LockedDep {
       name: "cabac"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:9343de7878049aa35f562cb76e953caccf9f5e59115b27f9d336da8e6bd94be6"
       path: "cabac"
     }
     LockedDep {
       name: "cavlc"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:fcf228c7a5bdb8087b10142ae22e66ca3a0580eca11e9c6dcaf4a50b2e0ade67"
       path: "cavlc"
     }
@@ -144,9 +153,9 @@ Lock {
     }
     LockedDep {
       name: "deblock"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:123693241bfde8eb0400aeac8c4927402731664ab27195a97922f4163169aa25"
       path: "deblock"
     }
@@ -160,18 +169,18 @@ Lock {
     }
     LockedDep {
       name: "hevcdec"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "70e958eb7b37323658f998b5ef0a5a3a73a311cc"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:c2bd91568d1e1e6eae51a7a8b913c8512d285ce0499b30a7b15c6aafebb4935f"
       path: "hevcdec"
       caps: [.Scheduler]
     }
     LockedDep {
       name: "high8"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:de2f0e8623008b84052c276c34b8713b1ea0252b21dee7a853816d789d4a1c1c"
       path: "high8"
     }
@@ -205,25 +214,25 @@ Lock {
     }
     LockedDep {
       name: "interpred"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:2ff0618ff1052e09937438ee68d000934ebd2a95da22a52a32994e99b72b0582"
       path: "interpred"
     }
     LockedDep {
       name: "intrapred"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:eb40e41516f8943b3b01f424229db81b769fac54256170da25eff4fdf8d56458"
       path: "intrapred"
     }
     LockedDep {
       name: "jpeg"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:1e78015ee6806bd0cb3bc2a75484253af3e64c44dcd64eada6c989056bf34be8"
       path: "jpeg"
     }
@@ -237,12 +246,49 @@ Lock {
       path: "pkg/motion"
     }
     LockedDep {
-      name: "mp4read"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      name: "mp2dec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:ca7522e00ec2907de0101190243ba3e36d9578700b44258033e3a26139ca86d4"
+      path: "mp2dec"
+    }
+    LockedDep {
+      name: "mp3dec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:ae1c0839a3551526c79600e8828e4a63498a0140622826aafd6ab367068ae4af"
+      path: "mp3dec"
+      deps: ["mp2dec"]
+    }
+    LockedDep {
+      name: "mp4read"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:a46d24b1d5cc09c1be14f32c0dccfba0a035213db7c4f9a543f584c31ef63be2"
       path: "mp4read"
+    }
+    LockedDep {
+      name: "mpeg2"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:109a01f0e56a02b8afad5ea1d9491fb1356e69e0146e56104ef8405eab60b334"
+      path: "mpeg2"
+      deps: ["jpeg"]
+      caps: [.Scheduler]
+    }
+    LockedDep {
+      name: "mpeg4"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:3db48ff0a710642201ca4e4d76143094ece387268f983c9bd17bdbafb1500e90"
+      path: "mpeg4"
+      deps: ["jpeg", "mpeg2"]
+      caps: [.Scheduler]
     }
     LockedDep {
       name: "objc"
@@ -255,10 +301,18 @@ Lock {
       allow_ffi: true
     }
     LockedDep {
-      name: "png"
-      url: "https://github.com/HarjjotSinghh/bloodmpeg.git"
+      name: "opusdec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
-      commit: "3921a51d828e435ba210f714602b449baa9624d8"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:54d2ff19a0aee0b7751dcc64e1766cf3f0dbd5f9450764a2a4529aca7fa652dc"
+      path: "opusdec"
+    }
+    LockedDep {
+      name: "png"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
       hash: "blake3:d467a49d316a6a9e81dc0c725fd84fce47a7ed4dcdd786ec0db15cc30108829f"
       path: "png"
     }
@@ -405,6 +459,32 @@ Lock {
       commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
       hash: "blake3:af5bfe939b4dddacb9a910e3bdeb1a7caf8ab304218b64d25d1350fd54d75646"
       path: "pkg/ui/tokens"
+    }
+    LockedDep {
+      name: "vorbis"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:e907ce95e63d7b671005e5b5edaab4463a7e7048d7649fb69acb0bbb5bbed7ad"
+      path: "vorbis"
+      deps: ["aacfilter"]
+    }
+    LockedDep {
+      name: "vp8dec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:768cfb1317e4e950467dce869de96ab2beafa24b5eca84ad0963ff7835ffd38c"
+      path: "vp8dec"
+    }
+    LockedDep {
+      name: "vp9dec"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:ef98ad0d13af0c7a6192033092aee1fbf08f276d4a08224392cf9624b6878a18"
+      path: "vp9dec"
+      caps: [.Scheduler]
     }
     LockedDep {
       name: "web"

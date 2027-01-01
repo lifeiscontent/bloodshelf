@@ -80,7 +80,7 @@ pub fn begin_file(name: str, size: u64) -> Put needs { Shelf, std.sys.Fs } fails
 }
 
 /// Writes one piece. A piece that is not the next one changes nothing, and the answer tells which one is.
-pub fn put_piece(name: str, size: u64, at: u64, piece: [u8]) -> Put needs { Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+pub fn put_piece(name: str, size: u64, at: u64, piece: [u8]) -> Put needs { Reels, Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     let first = begin_file(name, size)?
     let .Next { progress: now } = first else { return first }
     if at != now.at || piece.is_empty() || piece.len() > size - at { return .Next { progress: now } }
@@ -139,7 +139,7 @@ priv fn put_response(p: Put) -> http.Response {
 }
 
 /// Answers a request with a file from the owner. The first route tells where to start, and the second one has a piece.
-priv fn answer_upload(req: http.Request, v: Visitor) -> http.Response needs { Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+priv fn answer_upload(req: http.Request, v: Visitor) -> http.Response needs { Reels, Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
     if v.role != "owner" { return only_owner() }
     if req.route_id() == UPLOAD_ROUTE {
         let f = std.json.decode_bytes<NewFile>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
