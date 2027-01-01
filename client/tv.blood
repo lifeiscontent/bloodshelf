@@ -1,0 +1,413 @@
+/// Live TV: what the app knows about the channels, and what each message changes. `tv_pages.blood` draws it.
+namespace bloodshelf_client
+
+/// A program on a channel. The times are seconds.
+@derive(std.Json, Eq, Show)
+pub struct TvProgram {
+    pub id: i64, pub channel: i64, pub from_at: i64, pub to_at: i64, pub title: str, pub part: str = "", pub plot: str = "", pub season: Option<i64> = .None, pub episode: Option<i64> = .None,
+    pub year: Option<i64> = .None, pub has_picture: bool = false, pub genre: str = "", pub is_new: bool = true, pub film: bool = false,
+}
+
+/// `programs` has the program of now and the next one.
+@derive(std.Json, Eq, Show)
+pub struct TvChannel {
+    pub id: i64, pub number: str, pub name: str, pub has_logo: bool = false, pub group: str = "", pub hd: bool = false, pub hidden: bool = false, pub loved: bool = false, pub programs: Vec<TvProgram> = [],
+}
+
+/// `state` is `waiting`, `now`, `stop`, `done` or `failed`. With `clash`, other recordings need all tuners at that time.
+@derive(std.Json, Eq, Show)
+pub struct Recording {
+    pub id: i64, pub channel: i64, pub channel_name: str = "", pub from_at: i64, pub to_at: i64, pub title: str, pub part: str = "", pub plot: str = "", pub season: Option<i64> = .None, pub episode: Option<i64> = .None,
+    pub film: bool = false, pub state: str, pub size: i64 = 0, pub trouble: str = "", pub rule: i64 = 0, pub clash: bool = false, pub item: Option<i64> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TvRule { pub id: i64, pub title: str, pub channel: i64 = 0, pub only_new: bool = true }
+
+@derive(std.Json, Eq, Show)
+pub struct TvSource {
+    pub id: i64, pub kind: str, pub name: str, pub address: str, pub guide: str = "", pub most: i64 = 0, pub channels: i64 = 0, pub programs: i64 = 0, pub guide_at: i64 = 0, pub trouble: str = "", pub guide_trouble: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TvHome { pub allowed: bool = false, pub channels: Vec<TvChannel> = [], pub recordings: Vec<Recording> = [], pub rules: Vec<TvRule> = [], pub sources: Vec<TvSource> = [] }
+
+/// The answer about a channel that opens. `busy` has the channels that use all tuners.
+@derive(std.Json, Eq, Show)
+pub struct Tuning { pub ready: bool, pub trouble: str = "", pub busy: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct NewSource { address: str, guide: str }
+@derive(std.Json)
+priv struct Loved { loved: bool }
+@derive(std.Json)
+priv struct Hidden { hidden: bool }
+@derive(std.Json)
+priv struct NewRecording { program: i64, channel: i64, minutes: i64 }
+@derive(std.Json)
+priv struct NewRule { program: i64, everywhere: bool, only_new: bool }
+
+/// The parts of the page for TV.
+@derive(Copy, Eq, Show)
+pub enum TvPart { Now, Guide, Recordings }
+
+pub struct Tv {
+    pub home: TvHome = TvHome {},
+    pub part: TvPart = .Now,
+    /// The numbers of the channels on the page, the loved ones first.
+    pub shown: Vec<u64> = [],
+    /// The group that the person chose, or nothing. `HIDDEN` shows the channels that are not on the page.
+    pub group: str = "",
+    pub groups: Vec<str> = [],
+    pub text: str = "",
+    pub found: Vec<TvProgram> = [],
+    /// The other times of the program whose page is open.
+    pub others: Vec<TvProgram> = [],
+    /// The programs of the guide by their channel, and the times that the app asked for.
+    pub guide: std.Map<i64, Vec<TvProgram>> = std.Map.new(),
+    /// The time at the left edge of the guide, in seconds. 0 is now.
+    pub from: f64 = 0.0,
+    /// A finger moves the guide to the side.
+    pub held: bool = false,
+    /// The programs whose pages are open.
+    pub opened: Vec<TvProgram> = [],
+    /// The time of the day less the clock of the app, and the seconds between the local time and UTC.
+    pub apart: f64 = 0.0,
+    pub zone: i64 = 0,
+    /// The time of the next question about the channels, and about the channel that plays.
+    pub next_at: f64 = 0.0,
+    pub air_at: f64 = 0.0,
+}
+
+/// The name of the group with the channels that the owner hid.
+priv const HIDDEN: str = "Hidden channels"
+/// The seconds between two questions.
+priv const TV_EVERY: f64 = 60.0
+priv const AIR_EVERY: f64 = 20.0
+/// The guide comes in parts of this many seconds and this many channels.
+priv const GUIDE_BLOCK: i64 = 4 * 3600
+priv const GUIDE_ROWS: u64 = 24
+/// The guide starts this many seconds before now, and ends this many seconds after it.
+priv const GUIDE_BEFORE: f64 = 900.0
+priv const GUIDE_DAYS: f64 = 1_209_600.0
+
+pub fn logo_key(id: i64) -> str { "/tv/logo/$id" }
+pub fn program_key(id: i64) -> str { "/tv/picture/$id?scene" }
+priv fn program_glow(id: i64) -> str { "/tv/picture/$id?glow" }
+pub fn tv_place() -> ui.Id { ui.key("root").child("tv") }
+
+/// The time of the day, in seconds.
+pub fn wall_now(s: State) -> i64 { (s.now + s.tv.apart).to_i64() }
+
+priv fn at_tv(s: State) -> bool {
+    if s.pages.len() > 0 { s.pages[s.pages.len() - 1] == .Tv } else { s.shelves.is_empty() && s.music.is_empty() && s.albums.is_empty() && s.tv.home.channels.len() > 0 }
+}
+
+pub fn find_channel(s: State, id: i64) -> Option<TvChannel> {
+    for c in s.tv.home.channels { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+/// The program of the channel at a time.
+priv fn program_at(s: State, channel: i64, at: i64) -> Option<TvProgram> {
+    if find_channel(s, channel) is .Some(c) { for p in c.programs { if p.from_at <= at && p.to_at > at { return .Some(p.clone()) } } }
+    for p in s.tv.guide.get_cloned(channel) ?? [] { if p.from_at <= at && p.to_at > at { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn program_opened(s: State, id: i64) -> Option<TvProgram> { s.tv.opened.find({ p => p.id == id }) }
+
+/// The recording of this program, if the server records it or did.
+priv fn recording_of(s: State, p: TvProgram) -> Option<Recording> { s.tv.home.recordings.find({ r => r.channel == p.channel && r.from_at == p.from_at && r.state != "failed" }) }
+
+/// The server records this program now, or it will.
+priv fn is_marked(s: State, p: TvProgram) -> bool { if recording_of(s, p) is .Some(r) { r.state != "done" } else { false } }
+
+priv fn rule_of(s: State, title: str) -> Option<TvRule> { s.tv.home.rules.find({ r => std.text.ascii_lower_str(r.title) == std.text.ascii_lower_str(title) }) }
+
+/// The recording that runs now on a channel.
+priv fn records_now(s: State, channel: i64) -> Option<Recording> {
+    let now = wall_now(s)
+    s.tv.home.recordings.find({ r => r.channel == channel && (r.state == "now" || r.state == "waiting" && r.from_at <= now) })
+}
+
+pub fn take_tv(mut s: State, mut l: Line, move home: TvHome, wall: f64, zone: i64) {
+    let soon = false
+    for r in home.recordings {
+        let known = false
+        for old in s.tv.home.recordings { if old.id == r.id && old.item == r.item { known = true } }
+        // The library has a new video.
+        if r.item is .Some(id) { if !known && find_item(s.home, id).is_none() { l.ask(.Home) } }
+        // A recording that stopped some moments ago is not in the library yet.
+        if r.item.is_none() && (r.state == "stop" || r.state == "done" && (wall.to_i64() - r.to_at) < 120) { soon = true }
+    }
+    s.tv.home = move home
+    s.tv.apart = wall - s.now
+    s.tv.zone = zone
+    s.tv.next_at = s.now + (if soon { 4.0 } else { TV_EVERY })
+    fill_tv(mut s)
+}
+
+/// Finds again which channels the page shows.
+pub fn fill_tv(mut s: State) {
+    let text = s.tv.text.trim()
+    let all = s.tv.home.channels
+    s.tv.groups = []
+    let hidden = false
+    for c in all {
+        if c.hidden { hidden = true; continue }
+        if c.group.len() > 0 && !has(s.tv.groups, c.group) { s.tv.groups.push(c.group.clone()) }
+    }
+    if hidden { s.tv.groups.push(HIDDEN.clone()) }
+    if !has(s.tv.groups, s.tv.group) { s.tv.group = "" }
+    let (loved, others): (Vec<u64>, Vec<u64>) = ([], [])
+    for n in 0..all.len() {
+        let c = all[n]
+        if c.hidden != (s.tv.group == HIDDEN) { continue }
+        if s.tv.group.len() > 0 && s.tv.group != HIDDEN && c.group != s.tv.group { continue }
+        if text.len() > 0 && !contains_fold(c.name, text) && !c.number.starts_with(text) { continue }
+        if c.loved { loved.push(n) } else { others.push(n) }
+    }
+    for n in others { loved.push(n) }
+    s.tv.shown = move loved
+}
+
+/// Puts a part of the guide with the other parts.
+pub fn take_guide(mut s: State, ids: [i64], programs: [TvProgram]) {
+    for id in ids {
+        let all = s.tv.guide.get_cloned(id) ?? []
+        for p in programs { if p.channel == id && !all.any({ o => o.from_at == p.from_at }) { all.push(p.clone()) } }
+        all.sort_by({ a, b => a.from_at.cmp(b.from_at) })
+        let _ = s.tv.guide.insert(id, move all)
+    }
+}
+
+/// The time at the left edge of the guide.
+priv fn guide_from(s: State) -> f64 {
+    let now = s.now + s.tv.apart
+    // It starts at a full or a half hour.
+    let least = std.f64.floor((now - GUIDE_BEFORE) / 1800.0) * 1800.0
+    if s.tv.from == 0.0 { least } else { std.f64.clamp(s.tv.from, least, least + GUIDE_DAYS) }
+}
+
+/// Moves the guide to the side by this many points.
+pub fn roll_guide(mut s: State, by: f32) -> bool {
+    if !at_tv(s) || s.tv.part != .Guide || s.tv.text.len() > 0 { return false }
+    s.tv.held = true
+    s.tv.from = guide_from(s) + by.to_f64() * 3600.0 / hour_wide(s.size).to_f64()
+    true
+}
+
+/// The width of one hour in the guide.
+priv fn hour_wide(size: ui.Size) -> f32 { if is_phone(size) { 240.0 } else { 300.0 } }
+/// The width of the names of the channels beside the guide.
+priv fn names_wide(size: ui.Size) -> f32 { if is_phone(size) { 76.0 } else { 240.0 } }
+
+/// Asks for the parts of the guide that the page shows.
+priv fn ask_guide(s: State, mut l: Line) {
+    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Channel { id } {
+        let block = wall_now(s) / GUIDE_BLOCK
+        let name = "guide $block of $id"
+        if l.asked.insert(name) { l.ask(.Guide { from: block * GUIDE_BLOCK, to: block * GUIDE_BLOCK + 2 * 86_400, ids: [id] }) }
+        return
+    }
+    if !at_tv(s) || s.tv.part != .Guide || s.tv.text.len() > 0 { return }
+    let from = guide_from(s)
+    let seconds = ((s.size.w - names_wide(s.size)) / hour_wide(s.size) * 3600.0).to_f64()
+    let (first, last) = tv_rows_near(s, s.tv.shown.len(), GUIDE_ROW)
+    let block = from.to_i64() / GUIDE_BLOCK
+    while block * GUIDE_BLOCK < (from + seconds).to_i64() {
+        let n = first / GUIDE_ROWS * GUIDE_ROWS
+        while n < last {
+            let ids: Vec<i64> = [s.tv.home.channels[s.tv.shown[at]].id for at in n..std.num.min(n + GUIDE_ROWS, s.tv.shown.len())]
+            let name = "guide $block ${std.text.join([std.text.show(id) for id in ids], ",")}"
+            if !l.asked.contains(name) {
+                let _ = l.asked.insert(name)
+                l.ask(.Guide { from: block * GUIDE_BLOCK, to: (block + 1) * GUIDE_BLOCK, ids })
+            }
+            n += GUIDE_ROWS
+        }
+        block += 1
+    }
+}
+
+/// The rows of a height that are close to the screen.
+priv fn tv_rows_near(s: State, count: u64, high: f32) -> (u64, u64) {
+    let from = std.num.min((std.f32.max(s.wall_at - HEAD - s.size.h * 0.6, 0.0) / high).to_u64(), count)
+    (from, std.num.min((std.f32.max(s.wall_at + s.size.h * 1.6, 0.0) / high).to_u64() + 1, count))
+}
+
+/// Asks what changes while time passes. Each app calls it again and again. The result is true when the page looks
+/// different now.
+pub fn watch_tv(mut s: State, mut l: Line) -> bool {
+    if !s.loaded { return false }
+    ask_guide(s, mut l)
+    let airs = s.film.len() > 0 && s.film[0].channel != 0
+    let sees = airs || s.pages.len() > 0 && (s.pages[s.pages.len() - 1] == .Tv || s.pages[s.pages.len() - 1] is .Program { .. } || s.pages[s.pages.len() - 1] is .Channel { .. }) || at_tv(s)
+    let new = false
+    if sees && s.now >= s.tv.next_at {
+        s.tv.next_at = s.now + TV_EVERY
+        l.ask(.Tv)
+        new = true
+    }
+    // The server closes a channel that nobody wants. The list of a paused player does not tell that somebody does.
+    if airs && s.film[0].trouble.is_empty() && s.tv.air_at > 0.0 && s.now >= s.tv.air_at {
+        s.tv.air_at = s.now + AIR_EVERY
+        l.ask(.Air { id: s.film[0].channel, pause: false })
+    }
+    new
+}
+
+/// Starts to open a channel. The player comes when the server has the first pictures.
+pub fn watch_channel(mut s: State, id: i64) {
+    if find_channel(s, id).is_none() { return }
+    silence(mut s)
+    s.queue = []
+    if s.film.len() > 0 { s.orders.push(.Close) }
+    s.orders.push(.Air { id })
+    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
+    s.tv.air_at = 0.0
+}
+
+/// The open player gets a channel in place of a film.
+priv fn put_channel(mut s: State, id: i64) {
+    let title = if find_channel(s, id) is .Some(c) { c.name.clone() } else { "" }
+    s.film = [Playing { item: Item { id: 0, title, year: .None, season: .None, episode: .None, duration_ms: 0, height: 0, position_ms: 0, resume_ms: 0, finished: false, episode_name: "", episode_plot: "", genres: "", collection: "", rating: 0.0 }, channel: id, woke: s.now }]
+}
+
+pub fn take_tuning(mut s: State, mut l: Line, id: i64, t: Tuning) {
+    if s.film.is_empty() || s.film[0].channel != id { return }
+    let opens = s.tv.air_at == 0.0
+    if t.ready {
+        if opens {
+            s.tv.air_at = s.now + AIR_EVERY
+            s.orders.push(.OpenAir { id })
+        }
+        return
+    }
+    if t.busy.len() > 0 {
+        s.film[0].trouble = "All tuners are in use"
+        s.film[0].busy = t.busy.clone()
+        return
+    }
+    if t.trouble.len() > 0 {
+        s.film[0].trouble = "This channel does not play: ${t.trouble}"
+        return
+    }
+    if opens { l.ask(.Air { id, pause: true }) }
+}
+
+/// The next channel of the page, or the one before it.
+priv fn change_channel(mut s: State, by: i64) {
+    if s.film.is_empty() || s.film[0].channel == 0 || s.tv.shown.is_empty() { return }
+    let at: Option<u64> = s.tv.shown.find_index({ n => s.tv.home.channels[n].id == s.film[0].channel })
+    let count = s.tv.shown.len().to_i64()
+    let to = ((at ?? 0).to_i64() + by + count) % count
+    watch_channel(mut s, s.tv.home.channels[s.tv.shown[to.to_u64()]].id)
+}
+
+/// Where the player of a channel is. The times are seconds of the day. `early` and `late` are the ends of what it can
+/// play, in its own seconds.
+pub fn air_place(mut s: State, position: f64, at: f64, early: f64, late: f64) {
+    if s.film.is_empty() || s.film[0].channel == 0 { return }
+    s.film[0].position = position
+    s.film[0].early = early
+    s.film[0].late = late
+    // Before the player knows the time, the newest picture is from now.
+    s.film[0].at = if at > 0.0 { at } else { s.now + s.tv.apart - std.f64.max(late - position, 0.0) }
+}
+
+/// The seconds between the newest picture and the one on the screen.
+priv fn behind(f: Playing) -> f64 { std.f64.max(f.late - f.position, 0.0) }
+/// A player always waits some seconds before the newest picture.
+priv const AT_ONCE: f64 = 14.0
+priv fn is_live(f: Playing) -> bool { f.playing && behind(f) < AT_ONCE }
+
+/// What the line of the player shows: the program on the screen, or what the player can play.
+priv fn air_span(s: State, f: Playing) -> (f64, f64) {
+    if program_at(s, f.channel, f.at.to_i64()) is .Some(p) { return (p.from_at.to_f64(), p.to_at.to_f64()) }
+    let (from, to) = (f.at - (f.position - f.early), f.at + behind(f))
+    (from, std.f64.max(to, from + 60.0))
+}
+
+/// Goes to a place of the player, and not further than its ends.
+priv fn seek_air(mut s: State, to: f64) {
+    if s.film.is_empty() { return }
+    let place = std.f64.clamp(to, s.film[0].early + 1.0, std.f64.max(s.film[0].late - 7.0, s.film[0].early + 1.0))
+    s.film[0].at += place - s.film[0].position
+    s.film[0].position = place
+    s.orders.push(.Seek { seconds: place })
+}
+
+priv fn open_program(mut s: State, p: TvProgram) {
+    s.tv.opened.retain({ o => o.id != p.id })
+    s.tv.opened.push(p.clone())
+    s.tv.others = []
+    s.pages.push(.Program { id: p.id })
+    s.orders.push(.Others { id: p.id })
+}
+
+/// Finds a program on one of the pages.
+priv fn find_program(s: State, id: i64) -> Option<TvProgram> {
+    for c in s.tv.home.channels { for p in c.programs { if p.id == id { return .Some(p.clone()) } } }
+    for p in s.tv.found { if p.id == id { return .Some(p.clone()) } }
+    for p in s.tv.others { if p.id == id { return .Some(p.clone()) } }
+    for c in s.tv.home.channels { for p in s.tv.guide.get_cloned(c.id) ?? [] { if p.id == id { return .Some(p.clone()) } } }
+    program_opened(s, id)
+}
+
+/// Starts or stops to record what the channel sends now.
+priv fn record_now(mut s: State, channel: i64) {
+    if records_now(s, channel) is .Some(r) { send_deed(mut s, .NoRecord { id: r.id, now: true }); return }
+    let .Some(c) = find_channel(s, channel) else { return }
+    match program_at(s, channel, wall_now(s)) {
+        .Some(p) => send_deed(mut s, .Record { program: p.id, channel, minutes: 0, title: p.title.clone() }),
+        .None => send_deed(mut s, .Record { program: 0, channel, minutes: 60, title: c.name.clone() }),
+    }
+}
+
+/// A day and a time on the clock of the person, such as `Tomorrow, 19:30`.
+priv fn when_text(s: State, at: i64) -> str {
+    let now = wall_now(s)
+    let apart = local_day(s, at) - local_day(s, now)
+    let time = clock_of(s, at)
+    if apart == 0 { time } else if apart == 1 { "Tomorrow, $time" } else if apart == -1 { "Yesterday, $time" } else { "${day_name(s, at)}, $time" }
+}
+
+priv fn local_day(s: State, at: i64) -> i64 { (at + s.tv.zone) / 86_400 }
+priv fn clock_of(s: State, at: i64) -> str { hour_text(at + s.tv.zone) }
+
+/// The name of the day in the next days, and then its date.
+priv fn day_name(s: State, at: i64) -> str {
+    let day = local_day(s, at)
+    let apart = day - local_day(s, wall_now(s))
+    let names = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+    if apart == 0 { "Today" } else if apart == 1 { "Tomorrow" } else if apart > 1 && apart < 7 { names[(day % 7).to_u64()].clone() } else { let d = civil(at + s.tv.zone); "${d.day.to_i64()} ${std.time.month_long(d.month)}" }
+}
+
+priv fn episode_text(season: Option<i64>, episode: Option<i64>, part: str) -> str {
+    let out: Vec<str> = []
+    if episode is .Some(e) { out.push(if season is .Some(n) { "Season $n, episode $e" } else { "Episode $e" }) }
+    if part.len() > 0 { out.push(part.clone()) }
+    std.text.join(out, ", ")
+}
+
+/// The pictures that the pages for TV need now.
+priv fn want_tv(mut out: Vec<(str, Shape)>, s: State) {
+    for p in s.pages {
+        if p is .Program { id } && program_opened(s, id) is .Some(x) {
+            if x.has_picture { out.push((program_glow(id), .Glow)); out.push((program_key(id), .Scene)) }
+            out.push((logo_key(x.channel), .Logo))
+        }
+        if p is .Channel { id } { out.push((logo_key(id), .Logo)) }
+    }
+    if s.film.len() > 0 && s.film[0].channel != 0 { out.push((logo_key(s.film[0].channel), .Logo)) }
+    if !at_tv(s) { return }
+    let all = s.tv.home.channels
+    let want = if s.tv.part == .Now || s.tv.text.len() > 0 {
+        let g = tv_grid(s, s.size)
+        (g.first * g.columns, std.num.min(g.end * g.columns, s.tv.shown.len()))
+    } else if s.tv.part == .Guide { tv_rows_near(s, s.tv.shown.len(), GUIDE_ROW) } else { (0u64, 0u64) }
+    for n in want.0..want.1 { if all[s.tv.shown[n]].has_logo { out.push((logo_key(all[s.tv.shown[n]].id), .Logo)) } }
+    if s.tv.part == .Recordings { for r in s.tv.home.recordings { if out.len() < 80 { out.push((logo_key(r.channel), .Logo)) } } }
+}

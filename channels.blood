@@ -1,0 +1,144 @@
+/// The channels of the household: those of a tuner in the home, and those of a list on the internet.
+namespace bloodshelf
+
+/// A tuner from HDHomeRun has this name in the home network.
+priv const USUAL_TUNER: str = "http://hdhomerun.local/discover.json"
+priv const MAX_CHANNEL_LIST: u64 = 33_554_432
+priv const MOST_CHANNELS: u64 = 5000
+
+/// A channel, as the tuner or the list names it. `key` stays the same when the address changes.
+@derive(Eq, Show)
+pub struct Aerial { pub key: str, pub number: str, pub name: str, pub logo: str = "", pub guide: str = "", pub address: str, pub group: str = "", pub hd: bool = false }
+
+/// What is at an address. `kind` is `tuner` or `list`. `most` is the number of channels at one time, and 0 when the
+/// source does not tell. `guide` is the address of the guide that the source names.
+@derive(Eq, Show)
+pub struct Mast { pub kind: str, pub name: str, pub address: str, pub guide: str = "", pub most: i64 = 0, pub channels: Vec<Aerial> = [] }
+
+@derive(std.Json)
+priv struct Discovery { FriendlyName: str = "", ModelNumber: str = "", DeviceAuth: str = "", LineupURL: str = "", TunerCount: i64 = 0 }
+
+@derive(std.Json)
+priv struct LineupPart { GuideNumber: str = "", GuideName: str = "", URL: str = "", HD: i64 = 0, DRM: i64 = 0 }
+
+/// The value of `name="value"` in a line of a list.
+priv fn list_value(line: str, name: str) -> str {
+    let at: Option<u64> = try line.find("$name=\"")
+    let .Some(n) = at else { return "" }
+    let rest = line[n + name.len() + 2..line.len()]
+    rest[0..rest.find("\"") ?? rest.len()].trim().clone()
+}
+
+priv fn first_full(all: [str]) -> str { for s in all { if s.len() > 0 { return s.clone() } }; "" }
+
+/// The name of a channel is after the first comma that is not in quotes.
+priv fn list_name(line: str) -> str {
+    let inside = false
+    for n in 0..line.len() {
+        if line.byte(n) == '"' { inside = !inside }
+        if line.byte(n) == ',' && !inside { return line[n + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+/// Reads a list of channels in the format M3U. The first result is the address of the guide.
+pub fn read_channel_list(text: str, base: str) -> (str, Vec<Aerial>) {
+    let guide = ""
+    let out: Vec<Aerial> = []
+    let keys: std.Set<str> = std.Set.new()
+    let about = ""
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("#EXTM3U") { guide = first_full([list_value(line, "url-tvg"), list_value(line, "x-tvg-url")]) }
+        if line.starts_with("#EXTINF:") { about = line.clone() }
+        if line.is_empty() || line.starts_with("#") || about.is_empty() { continue }
+        if out.len() >= MOST_CHANNELS { break }
+        let (id, name) = (list_value(about, "tvg-id"), list_name(about))
+        if name.is_empty() { name = list_value(about, "tvg-name") }
+        if name.is_empty() { name = "Channel ${out.len() + 1}" }
+        // Two channels can have the same place in the guide, for example in HD and not in HD.
+        let key = if id.is_empty() { name.clone() } else { "$id $name" }
+        let count: u64 = 1
+        while !keys.insert(if count == 1 { key.clone() } else { "$key $count" }) { count += 1 }
+        let number = list_value(about, "tvg-chno")
+        out.push(Aerial {
+            key: if count == 1 { key } else { "$key $count" }, number: if number.is_empty() { "${out.len() + 1}" } else { number }, name: name.clone(),
+            logo: list_value(about, "tvg-logo"), guide: id, address: join_address(base, line), group: list_value(about, "group-title"),
+            hd: std.text.ascii_lower_str(name).split(" ").any({ w => w is "hd" | "fhd" | "uhd" | "4k" }),
+        })
+        about = ""
+    }
+    (if guide.is_empty() { guide } else { join_address(base, guide.split(",")[0]) }, out)
+}
+
+/// Reads the channels of a tuner. Those with a lock do not play.
+pub fn read_lineup(d: [u8]) -> Vec<Aerial> fails { BadMedia } {
+    let all = std.json.decode_bytes<Vec<LineupPart>>(d) catch { std.json.Bad { .. } => fail BadMedia { reason: "its list of channels is not correct" } }
+    [Aerial { key: c.GuideNumber.clone(), number: c.GuideNumber.clone(), name: c.GuideName.clone(), address: c.URL.clone(), hd: c.HD == 1 } for c in all if c.DRM != 1 && c.URL.len() > 0]
+}
+
+/// The address in the form that the server uses. A person can write only `192.168.1.20`.
+pub fn clean_address(typed: str) -> str {
+    let t = typed.trim()
+    if t.is_empty() { return USUAL_TUNER.clone() }
+    let full = if t.contains("://") { t.clone() } else { "http://$t" }
+    let host = (full.find("://") ?? 0) + 3
+    let rest = full[host..full.len()].clone()
+    if !rest.contains("/") { "$full/discover.json" } else if rest.ends_with("/") && rest.split("/").len() == 2 { "${full}discover.json" } else { full }
+}
+
+/// Finds out what is at an address, and its channels.
+pub fn look_at_source(address: str) -> Mast needs { http.Client } fails { BadMedia } {
+    if !address.starts_with("http://") && !address.starts_with("https://") { fail BadMedia { reason: "an address starts with http:// or https://" } }
+    let (at, d) = get_all(address, MAX_CHANNEL_LIST)?
+    let text = std.text.from_utf8_lossy(d)
+    if text.trim().starts_with("{") {
+        let found: Option<Discovery> = try std.json.decode_bytes<Discovery>(d)
+        let .Some(t) = found else { fail BadMedia { reason: "there is no tuner at this address" } }
+        if t.LineupURL.is_empty() { fail BadMedia { reason: "there is no tuner at this address" } }
+        let (_, lineup) = get_all(join_address(at, t.LineupURL), MAX_CHANNEL_LIST)?
+        return Mast {
+            kind: "tuner", name: first_full([t.FriendlyName, t.ModelNumber, "Tuner"]), address: address.clone(), most: t.TunerCount,
+            guide: if t.DeviceAuth.is_empty() { "" } else { "$HOME_GUIDE${t.DeviceAuth}" }, channels: read_lineup(lineup)?,
+        }
+    }
+    let (guide, channels) = read_channel_list(text, at)
+    if channels.is_empty() { fail BadMedia { reason: "there is no list of channels at this address" } }
+    let host = at.split("/")
+    Mast { kind: "list", name: if host.len() > 2 { host[2].split("@")[host[2].split("@").len() - 1].clone() } else { "List" }, address: address.clone(), guide, channels }
+}
+
+@derive(sql.Row)
+priv struct SourceRow { id: i64, kind: str, name: str, address: str, guide: str, own_guide: str, most: i64, seen_at: i64, guide_at: i64, trouble: str, guide_trouble: str }
+
+priv fn sources() -> Vec<SourceRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, kind, name, address, guide, own_guide, most, seen_at, guide_at, trouble, guide_trouble FROM tv_sources ORDER BY id".query_as<SourceRow>()?
+}
+
+/// Keeps what the source has now. A channel that is gone keeps its row, because a recording or a rule can name it.
+priv fn keep_source(m: Mast, guide: str, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let id = sql"""
+        INSERT INTO tv_sources(kind, name, address, guide, own_guide, most, seen_at) VALUES(${m.kind}, ${m.name}, ${m.address}, $guide, ${m.guide}, ${m.most}, $now)
+        ON CONFLICT(address) DO UPDATE SET kind = excluded.kind, guide = CASE WHEN excluded.guide = '' THEN guide ELSE excluded.guide END, own_guide = excluded.own_guide, most = excluded.most, seen_at = $now, trouble = ''
+        RETURNING id
+        """.scalar_opt<i64>()? ?? 0
+    let _ = sql"UPDATE channels SET gone = 1 WHERE source = $id".exec()?
+    for n in 0..m.channels.len() {
+        let c = m.channels[n]
+        let _ = sql"""
+            INSERT INTO channels(source, key, number, name, logo, guide, address, grp, hd, at) VALUES($id, ${c.key}, ${c.number}, ${c.name}, ${c.logo}, ${c.guide}, ${c.address}, ${c.group}, ${c.hd}, ${n.to_i64()})
+            ON CONFLICT(source, key) DO UPDATE SET number = excluded.number, name = excluded.name, logo = CASE WHEN excluded.logo = '' THEN logo ELSE excluded.logo END,
+            guide = CASE WHEN excluded.guide = '' THEN guide ELSE excluded.guide END, address = excluded.address, grp = excluded.grp, hd = excluded.hd, at = excluded.at, gone = 0
+            """.exec()?
+    }
+    id
+}
+
+priv fn drop_source(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM recordings WHERE state = 'waiting' AND channel IN (SELECT id FROM channels WHERE source = $id)".exec()?
+    let _ = sql"DELETE FROM tv_rules WHERE channel IN (SELECT id FROM channels WHERE source = $id)".exec()?
+    let _ = sql"DELETE FROM tv_loved WHERE channel IN (SELECT id FROM channels WHERE source = $id)".exec()?
+    let _ = sql"DELETE FROM channels WHERE source = $id".exec()?
+    let _ = sql"DELETE FROM programs WHERE source = $id".exec()?
+    sql"DELETE FROM tv_sources WHERE id = $id".exec()? > 0
+}

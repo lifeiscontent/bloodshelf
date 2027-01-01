@@ -1,0 +1,298 @@
+/// The guide: what each channel sends, and when. It comes as XMLTV from most places, and as JSON from the maker of the
+/// tuner.
+namespace bloodshelf
+
+/// The maker of the tuner gives the next hours of each channel to those who have the code of a tuner.
+priv const HOME_GUIDE: str = "https://api.hdhomerun.com/api/guide?DeviceAuth="
+priv const DAY: i64 = 86_400
+/// The server keeps the programs from one day back to two weeks ahead.
+priv const DAYS_AHEAD: i64 = 14
+priv const MOST_PROGRAMS: u64 = 400_000
+/// The bytes of a guide, without compression.
+priv const MAX_GUIDE: u64 = 2_000_000_000
+priv const GUIDE_STEP: u64 = 1_048_576
+
+/// A program in the guide. The times are seconds.
+@derive(Eq, Show)
+pub struct Program {
+    pub guide: str, pub from_at: i64, pub to_at: i64, pub title: str, pub part: str = "", pub plot: str = "", pub season: Option<i64> = .None,
+    pub episode: Option<i64> = .None, pub year: Option<i64> = .None, pub picture: str = "", pub genre: str = "", pub is_new: bool = true, pub film: bool = false,
+}
+
+/// The number in some digits of `t`. Digits that are absent are zero.
+priv fn digits_in(t: str, from: u64, count: u64, end: u64) -> i64 {
+    if from + count > end { return 0 }
+    let n: Option<i64> = try std.num.parse_i64(t[from..from + count])
+    n ?? 0
+}
+
+/// Reads a time such as `20270101183000 +0100`.
+pub fn guide_time(text: str) -> Option<i64> {
+    let t = text.trim()
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) >= '0' && t.byte(end) <= '9' { end += 1 }
+    if end < 8 { return .None }
+    let at = seconds_of_day(digits_in(t, 0, 4, end), digits_in(t, 4, 2, end), digits_in(t, 6, 2, end), digits_in(t, 8, 2, end), digits_in(t, 10, 2, end), digits_in(t, 12, 2, end))?
+    let zone = t[end..t.len()].trim()
+    if zone.len() < 5 || zone.byte(0) != '+' && zone.byte(0) != '-' { return .Some(at) }
+    let apart = digits_in(zone, 1, 2, zone.len()) * 3600 + digits_in(zone, 3, 2, zone.len()) * 60
+    .Some(if zone.byte(0) == '+' { at - apart } else { at + apart })
+}
+
+/// Reads `0.4.0/1`, which starts to count at zero, or `S01E05`.
+priv fn guide_episode(system: str, text: str) -> (Option<i64>, Option<i64>) {
+    if system == "xmltv_ns" {
+        let parts = text.split(".")
+        if parts.len() < 2 { return (.None, .None) }
+        let s: Option<i64> = try std.num.parse_i64(parts[0].split("/")[0].trim())
+        let e: Option<i64> = try std.num.parse_i64(parts[1].split("/")[0].trim())
+        return (s.map({ move n => n + 1 }), e.map({ move n => n + 1 }))
+    }
+    for w in text.replace(" ", "").split(",") { if episode_of(w) is .Some((s, e)) { return (.Some(s), .Some(e)) } }
+    (.None, .None)
+}
+
+/// A channel of the household. `guide` is its name in the guide. It is empty until the guide tells it.
+@derive(Eq, Show, sql.Row)
+pub struct KnownChannel { pub id: i64, pub number: str, pub name: str, pub guide: str, pub logo: str }
+
+/// The name of a channel in the guide, and what people call it.
+priv struct GuideName { guide: str, name: str }
+
+/// Reads a guide in the format XMLTV, in parts of any size.
+pub struct GuideReader {
+    wanted: Vec<KnownChannel>,
+    from: i64,
+    until: i64,
+    scan: xml.Scanner,
+    names: Vec<GuideName> = [],
+    pictures: std.Map<str, str>,
+    channel: str = "",
+    matched: bool = false,
+    kept: std.Set<str>,
+    now: Option<Program> = .None,
+    system: str = "",
+    text: str = "",
+    repeat: bool = false,
+    fresh: bool = false,
+    programs: Vec<Program> = [],
+}
+
+pub fn GuideReader.new(wanted: [KnownChannel], from: i64, until: i64) -> GuideReader {
+    GuideReader { wanted: wanted.to_vec(), from, until, scan: xml.Scanner.new(), pictures: std.Map.new<str, str>(), kept: std.Set.new() }
+}
+
+/// The name of a channel without `HD` and without spaces.
+priv fn plain_name(name: str) -> str {
+    let out = ""
+    for w in std.text.ascii_lower_str(name).split(" ") { if !(w is "hd" | "fhd" | "uhd" | "4k" | "sd" | "-") { out.push(w) } }
+    out
+}
+
+/// Finds the channels of the household in the guide: by the name that the list gives, then by the number, then by what
+/// people call them.
+fn GuideReader.find_channels(mut g: GuideReader) {
+    g.matched = true
+    let (known, by_name, by_plain): (std.Set<str>, std.Map<str, str>, std.Map<str, str>) = (std.Set.new(), std.Map.new<str, str>(), std.Map.new<str, str>())
+    for p in g.names {
+        let _ = known.insert(p.guide.clone())
+        if !by_name.contains(p.name) { by_name.insert(p.name.clone(), p.guide.clone()) }
+        let plain = plain_name(p.name)
+        if !by_plain.contains(plain) { by_plain.insert(plain, p.guide.clone()) }
+    }
+    for n in 0..g.wanted.len() {
+        let c = g.wanted[n]
+        if c.guide.is_empty() || !known.contains(c.guide) {
+            let found = by_name.get_cloned("${c.number} ${c.name}") ?? by_name.get_cloned(c.number) ?? by_plain.get_cloned(plain_name(c.name)) ?? ""
+            if found.is_empty() { continue }
+            g.wanted[n].guide = found
+        }
+        if g.pictures.get_cloned(g.wanted[n].guide) is .Some(p) { g.wanted[n].logo = p.clone() }
+        let _ = g.kept.insert(g.wanted[n].guide.clone())
+    }
+}
+
+pub fn GuideReader.take(mut g: GuideReader, d: [u8]) fails { BadMedia } {
+    g.scan.push(d)
+    loop {
+        let step = g.scan.next() catch { _ => fail BadMedia { reason: "the guide is not correct" } }
+        let .Token { token } = step else { return }
+        let own = token
+        match own.kind {
+            .StartTag | .EmptyTag => {
+                let buf = g.scan.buffer()
+                let tag = std.text.from_utf8_lossy(own.local(buf))
+                let values = GuideTag { id: tag_value(own, buf, "id"), system: tag_value(own, buf, "system"), src: tag_value(own, buf, "src"), start: tag_value(own, buf, "start"), stop: tag_value(own, buf, "stop"), channel: tag_value(own, buf, "channel") }
+                g.text = ""
+                g.begin(tag, values)
+                if own.kind is .EmptyTag { g.end(tag) }
+            },
+            .Text => g.text.push(xml.decode(own.content(g.scan.buffer()))),
+            .Cdata => g.text.push(std.text.from_utf8_lossy(own.content(g.scan.buffer()))),
+            .EndTag => { let tag = std.text.from_utf8_lossy(own.local(g.scan.buffer())); g.end(tag) },
+            _ => {},
+        }
+    }
+}
+
+priv fn tag_value(t: xml.Token, buf: [u8], name: str) -> str { if t.attr(buf, name) is .Some(a) { a.value(buf) } else { "" } }
+
+/// The values of a tag that the server uses.
+priv struct GuideTag { id: str, system: str, src: str, start: str, stop: str, channel: str }
+
+fn GuideReader.begin(mut g: GuideReader, tag: str, t: GuideTag) {
+    match tag {
+        "channel" => g.channel = t.id.clone(),
+        "icon" => {
+            if g.now is .Some(p) { let own = p.clone(); if own.picture.is_empty() { own.picture = t.src.clone(); g.now = .Some(own) } } else if g.channel.len() > 0 && !g.pictures.contains(g.channel) { g.pictures.insert(g.channel.clone(), t.src.clone()) }
+        },
+        "programme" => {
+            if !g.matched { g.find_channels() }
+            g.now = .None
+            g.repeat = false
+            g.fresh = false
+            if !g.kept.contains(t.channel) || g.programs.len() >= MOST_PROGRAMS { return }
+            let .Some(from) = guide_time(t.start) else { return }
+            let to = guide_time(t.stop) ?? 0
+            if from >= g.until || to > 0 && to <= g.from { return }
+            g.now = .Some(Program { guide: t.channel.clone(), from_at: from, to_at: to, title: "" })
+        },
+        "episode-num" => g.system = t.system.clone(),
+        "previously-shown" => g.repeat = true,
+        "new" | "premiere" => g.fresh = true,
+        _ => {},
+    }
+}
+
+fn GuideReader.end(mut g: GuideReader, tag: str) {
+    let text = g.text.trim().clone()
+    if tag == "channel" { g.channel = ""; return }
+    if g.channel.len() > 0 { if tag == "display-name" && text.len() > 0 { g.names.push(GuideName { guide: g.channel.clone(), name: text }) }; return }
+    let .Some(now) = g.now else { return }
+    let p = now.clone()
+    match tag {
+        // Each text can be there in some languages. The first one is that of the channel.
+        "title" => if p.title.is_empty() { p.title = text },
+        "sub-title" => if p.part.is_empty() { p.part = text },
+        "desc" => if p.plot.is_empty() { p.plot = text },
+        "date" => { let n: Option<i64> = if text.len() >= 4 { try std.num.parse_i64(text[0..4]) } else { .None }; p.year = n },
+        "category" => {
+            let low = std.text.ascii_lower_str(text)
+            if low is "movie" | "movies" | "film" | "feature film" || low.starts_with("movie /") { p.film = true } else if p.genre.is_empty() && !(low is "series" | "episode") { p.genre = text }
+        },
+        "episode-num" => { let (s, e) = guide_episode(g.system, text); if e.is_some() { p.season = .Some(s ?? 1); p.episode = e } },
+        "programme" => {
+            p.is_new = g.fresh || !g.repeat
+            g.now = .None
+            if p.title.len() > 0 { g.programs.push(p) }
+            return
+        },
+        _ => return,
+    }
+    g.now = .Some(p)
+}
+
+/// A program without an end goes on until the next one.
+priv fn close_programs(mut all: Vec<Program>) {
+    all.sort_by({ a, b => let c = a.guide.cmp(b.guide); if c == .Equal { a.from_at.cmp(b.from_at) } else { c } })
+    for n in 0..all.len() {
+        let next = if n + 1 < all.len() && all[n + 1].guide == all[n].guide { all[n + 1].from_at } else { 0 }
+        if all[n].to_at <= all[n].from_at { all[n].to_at = if next > all[n].from_at { next } else { all[n].from_at + 3600 } }
+    }
+}
+
+@derive(std.Json)
+priv struct HomeProgram { StartTime: i64 = 0, EndTime: i64 = 0, Title: str = "", EpisodeNumber: str = "", EpisodeTitle: str = "", Synopsis: str = "", OriginalAirdate: i64 = 0, ImageURL: str = "", Filter: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct HomeChannel { GuideNumber: str = "", ImageURL: str = "", Guide: Vec<HomeProgram> = [] }
+
+/// Reads the guide of the maker of the tuner.
+pub fn read_home_guide(d: [u8], mut wanted: Vec<KnownChannel>) -> Vec<Program> fails { BadMedia } {
+    let all = std.json.decode_bytes<Vec<HomeChannel>>(d) catch { std.json.Bad { .. } => fail BadMedia { reason: "the guide is not correct" } }
+    let out: Vec<Program> = []
+    for c in all {
+        let at: Option<u64> = wanted.find_index({ w => w.number == c.GuideNumber })
+        let .Some(n) = at else { continue }
+        wanted[n].guide = c.GuideNumber.clone()
+        if c.ImageURL.len() > 0 { wanted[n].logo = c.ImageURL.clone() }
+        for p in c.Guide {
+            let (season, episode) = guide_episode("onscreen", p.EpisodeNumber)
+            let film = p.Filter.any({ f => f is "Movie" | "Movies" })
+            out.push(Program {
+                guide: c.GuideNumber.clone(), from_at: p.StartTime, to_at: p.EndTime, title: p.Title.clone(), part: p.EpisodeTitle.clone(), plot: p.Synopsis.clone(), season, episode,
+                year: if film && p.OriginalAirdate > 0 { .Some(std.time.utc(std.time.Timestamp { ns: p.OriginalAirdate * 1_000_000_000 }).date.year.to_i64()) } else { .None },
+                picture: p.ImageURL.clone(), genre: if p.Filter.is_empty() || film { "" } else { p.Filter[0].clone() }, film,
+                // A program of the last two days is new.
+                is_new: p.OriginalAirdate == 0 || p.StartTime - p.OriginalAirdate < 2 * DAY,
+            })
+        }
+    }
+    out
+}
+
+/// Gets the guide at an address, which can have compression. `wanted` gets the names of the channels in it.
+priv fn get_guide(address: str, mut wanted: Vec<KnownChannel>, now: i64) -> Vec<Program> needs { http.Client } fails { BadMedia } {
+    if address.starts_with(HOME_GUIDE) {
+        let (_, d) = get_all(address, MAX_CHANNEL_LIST)?
+        let out = read_home_guide(d, mut wanted)?
+        close_programs(mut out)
+        return out
+    }
+    let reader = GuideReader.new(wanted, now - DAY, now + DAYS_AHEAD * DAY)
+    let (_, res) = open_address(address)?
+    let (_, _, body) = res.into_parts()
+    let trouble = ""
+    let (packed, first) = (false, true)
+    let open = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: MAX_GUIDE })
+    loop {
+        let chunk: Option<http.ClientBodyChunk> = try http.Client.read_body(mut body, GUIDE_STEP)
+        let .Some(c) = move chunk else { trouble = "the connection stopped"; break }
+        if first && c.data.len() > 1 { packed = c.data[0] == 0x1f && c.data[1] == 0x8b; first = false }
+        try { if packed { unpack_guide(mut open, c.data, mut reader)? } else { reader.take(c.data)? } } catch { BadMedia { reason } => { trouble = reason.clone() } }
+        if c.done || trouble.len() > 0 { break }
+    }
+    body.close_quiet()
+    if trouble.len() > 0 { fail BadMedia { reason: trouble } }
+    if reader.names.is_empty() && reader.programs.is_empty() { fail BadMedia { reason: "there is no guide at this address" } }
+    wanted = reader.wanted.clone()
+    let out = std.mem.replace(mut reader.programs, [])
+    close_programs(mut out)
+    out
+}
+
+priv fn unpack_guide(mut open: std.compress.gzip.Decoder, d: [u8], mut reader: GuideReader) fails { BadMedia } {
+    let at: u64 = 0
+    loop {
+        let out: Vec<u8> = []
+        let (used, made) = open.push_bounded(d[at..d.len()], GUIDE_STEP, mut out) catch { _ => fail BadMedia { reason: "the guide is not correct" } }
+        reader.take(out)?
+        at += used
+        if made == 0 && (at >= d.len() || used == 0) { return }
+    }
+}
+
+/// Puts a new guide in the place of the old one.
+priv fn keep_guide(source: i64, wanted: [KnownChannel], programs: [Program], now: i64) needs { sql.Db } fails { sql.Error } {
+    for c in wanted { let _ = sql"UPDATE channels SET guide = ${c.guide}, logo = CASE WHEN ${c.logo} = '' THEN logo ELSE ${c.logo} END WHERE id = ${c.id}".exec()? }
+    // The new programs come before the old ones go, thus the guide is never empty.
+    let last = sql"SELECT COALESCE(MAX(id), 0) FROM programs".scalar<i64>()?
+    let _ = sql.insert_many_chunked<Program>("programs", ["source", "guide", "from_at", "to_at", "title", "part", "plot", "season", "episode", "year", "picture", "genre", "is_new", "film"], programs, 7000, { p, mut row =>
+        row.push(sql.ToVal.to_val(source)?)
+        row.push(sql.ToVal.to_val(p.guide)?)
+        row.push(sql.ToVal.to_val(p.from_at)?)
+        row.push(sql.ToVal.to_val(p.to_at)?)
+        row.push(sql.ToVal.to_val(p.title)?)
+        row.push(sql.ToVal.to_val(p.part)?)
+        row.push(sql.ToVal.to_val(p.plot)?)
+        row.push(sql.ToVal.to_val(p.season)?)
+        row.push(sql.ToVal.to_val(p.episode)?)
+        row.push(sql.ToVal.to_val(p.year)?)
+        row.push(sql.ToVal.to_val(p.picture)?)
+        row.push(sql.ToVal.to_val(p.genre)?)
+        row.push(sql.ToVal.to_val(p.is_new)?)
+        row.push(sql.ToVal.to_val(p.film)?)
+    })?
+    let _ = sql"DELETE FROM programs WHERE source = $source AND id <= $last AND (from_at >= ${if programs.is_empty() { 0 } else { programs.fold(programs[0].from_at, { a, p => std.num.min(a, p.from_at) }) }} OR to_at < ${now - DAY})".exec()?
+    let _ = sql"UPDATE tv_sources SET guide_at = $now, guide_trouble = '' WHERE id = $source".exec()?
+}

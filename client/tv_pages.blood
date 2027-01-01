@@ -1,0 +1,514 @@
+/// The pages for live TV: the channels, the guide, the recordings, one program and one channel, and what the player
+/// shows for a channel.
+namespace bloodshelf_client
+
+priv const GUIDE_ROW: f32 = 62.0
+priv const AXIS: f32 = 30.0
+/// The height of a channel in the list, with the space below it.
+priv const TILE_ROW: f32 = 96.0
+
+/// The place of the field for a search on a phone.
+priv fn tv_field() -> ui.Id { ui.key("root").child("tv-top").child("search").child("field") }
+
+/// The height of what stays at the top of the page.
+priv fn tv_top(s: State, size: ui.Size) -> f32 { s.over + BAR + (if is_phone(size) { 112.0 } else { 66.0 }) }
+
+priv fn tv_grid(s: State, size: ui.Size) -> Grid {
+    let gap = gap_of(size.w)
+    let room = size.w - side_of(size) * 2.0
+    let columns = std.num.max(((room + gap) / (330.0 + gap)).to_u64(), 1)
+    let rows = (s.tv.shown.len() + columns - 1) / columns
+    let (first, end) = tv_rows_near(s, rows, TILE_ROW)
+    Grid { columns, card: (room - gap * (columns - 1).to_f32()) / columns.to_f32(), rows, first, end }
+}
+
+priv fn draw_tv(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let (top, side) = (tv_top(s, size), side_of(size))
+    let guide = s.tv.part == .Guide && s.tv.text.is_empty()
+    v.scroll("tv", ui.Box.fill()) { mut v =>
+        v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: top + (if guide { AXIS } else { 4.0 }) })
+        if guide { guide_rows(mut v, s, size) } else if s.tv.part == .Recordings && s.tv.text.is_empty() { recording_rows(mut v, s, size) } else { channel_cards(mut v, s, size) }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 30.0 + foot(s) })
+    }
+    if guide { guide_over(mut v, s, size, top) }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND) })
+    v.col("tv-top", ui.Box { h: .Fixed { pt: top }, gap: 12.0, pad: insets(side, s.over + BAR + (if is_phone(size) { 6.0 } else { 14.0 }), side, 0.0), style: st }) { mut v =>
+        if is_phone(size) { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
+        v.row("head", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 12.0 }) { mut v =>
+            if !is_phone(size) { write(mut v, "title", "TV", face(BOLD, 28.0), INK); v.spacer("space", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
+            tv_parts(mut v, s, size)
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            if guide {
+                if s.tv.from != 0.0 { button(mut v, "now", "Now", .Small, .GuideNow) }
+                if !is_phone(size) {
+                    icon_button(mut v, "earlier", "Earlier", "chevron.left", 32.0, VEIL, .GuideBy { seconds: -7200.0 })
+                    icon_button(mut v, "later", "Later", "chevron.right", 32.0, VEIL, .GuideBy { seconds: 7200.0 })
+                }
+            }
+            if s.tv.groups.len() > 0 && s.tv.part != .Recordings && !is_phone(size) { menu_button(mut v, "group", "Group", group_name(s), .Hug, .Genre) }
+            if s.tv.groups.len() > 0 && s.tv.part != .Recordings && is_phone(size) { icon_button(mut v, "group", "Group, ${group_name(s)}", "line.3.horizontal.decrease", 36.0, if s.tv.group.is_empty() { VEIL } else { VEIL2 }, .Menu { open: .Genre }) }
+        }
+    }
+}
+
+priv fn group_name(s: State) -> str { if s.tv.group.is_empty() { "All channels" } else { s.tv.group.clone() } }
+
+priv fn tv_parts(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let high: f32 = if is_phone(size) || s.touch { 38.0 } else { 32.0 }
+    v.row("parts", ui.Box { w: .Hug, h: .Fixed { pt: high }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: 9.0 }) }) { mut v =>
+        for k in [(TvPart.Now, "On now"), (TvPart.Guide, "Guide"), (TvPart.Recordings, "Recordings")] {
+            let on = s.tv.part == k.0
+            let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
+            v.row(k.1, ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+                v.on_click(.TvPart { part: k.0 })
+                v.describe_label(k.1)
+                write(mut v, "text", k.1, face(MEDIUM, 14.0), if on { INK } else { QUIET })
+            }
+        }
+    }
+}
+
+/// The tile of a channel. Without a sign, it has the name of the channel.
+priv fn logo(mut v: ui.View<Msg>, s: State, key: str, id: i64, name: str, w: f32, radius: f32) {
+    let h = w * LOGO_H.to_f32() / LOGO_W.to_f32()
+    let picture = picture_of(s, logo_key(id))
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(name), 0.55)), radius, clip_children: true }) }) { mut v =>
+        if !picture.is_none() { v.image_styled("picture", ui.Size { w, h }, picture, v.style(ui.Style { radius })); return }
+        let words = [x.clone() for x in name.split(" ") if x.len() > 0 && !(x is "HD" | "TV")]
+        let size = std.f32.clamp(w * 0.17, 10.0, 26.0)
+        v.col("words", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => for n in 0..std.num.min(words.len(), 2) { let part = "word-$n"; write(mut v, part, shorten_hard(words[n], (w / (size * 0.62)).to_u64() + 2), face(BOLD, size), INK) } }
+    }
+}
+
+/// How much of a program is over, as a line.
+priv fn program_line(mut v: ui.View<Msg>, w: f32, level: f32) {
+    v.row("track", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(LIFT3), radius: 1.5 }) }) { mut v =>
+        v.rect("part", ui.Box { w: .Fixed { pt: std.f32.max(w * std.f32.clamp(level, 0.0, 1.0), 3.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(PINK), radius: 1.5 }) })
+    }
+}
+
+priv fn level_of(p: TvProgram, now: i64) -> f32 { (now - p.from_at).to_f32() / std.num.max(p.to_at - p.from_at, 1).to_f32() }
+
+priv fn channel_cards(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let side = side_of(size)
+    let g = tv_grid(s, size)
+    let text = s.tv.text.trim()
+    if s.tv.shown.is_empty() && (text.is_empty() || s.tv.found.is_empty()) {
+        v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", if text.is_empty() { "There are no channels here." } else { "No channel and no program has that name." }, face(REGULAR, 15.0), QUIET) }
+    }
+    v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: TILE_ROW * g.first.to_f32() })
+    for y in g.first..g.end {
+        v.row_ix(y, ui.Box { h: .Fixed { pt: TILE_ROW }, gap: gap_of(size.w), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            for x in 0..g.columns { if y * g.columns + x < s.tv.shown.len() { channel_card(mut v, s, x, s.tv.home.channels[s.tv.shown[y * g.columns + x]], g.card) } }
+        }
+    }
+    v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: TILE_ROW * (g.rows - g.end).to_f32() })
+    if text.len() > 0 && s.tv.found.len() > 0 {
+        v.row("found-name", ui.Box { pad: insets(side, 14.0, side, 6.0) }) { mut v => write(mut v, "text", "In the guide", face(BOLD, 16.0), INK) }
+        for n in 0..s.tv.found.len() { program_row(mut v, s, n, s.tv.found[n], size, true) }
+    }
+}
+
+priv fn channel_card(mut v: ui.View<Msg>, s: State, n: u64, c: TvChannel, w: f32) {
+    let now = wall_now(s)
+    let p = program_at(s, c.id, now)
+    let st = v.style(ui.Style { radius: 14.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    v.row_at("channel", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TILE_ROW - 10.0 }, align: .Center, gap: 14.0, pad: insets(13.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Watching { channel: c.id })
+        v.describe_label("Watch ${c.name}${if p is .Some(x) { ", ${x.title}" } else { "" }}")
+        logo(mut v, s, "logo", c.id, c.name, 96.0, 8.0)
+        let wide = w - 96.0 - 14.0 * 2.0 - 13.0 - 6.0 - 38.0
+        v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 2.0 }) { mut v =>
+            match p {
+                .Some(x) => {
+                    line_of(mut v, "title", x.title, wide, face(BOLD, 15.0), INK)
+                    line_of(mut v, "name", c.name, wide, face(REGULAR, 13.0), QUIET)
+                    v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
+                    v.row("time", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                        let records = records_now(s, c.id).is_some()
+                        program_line(mut v, std.f32.min(wide - 64.0 - (if records { 21.0 } else { 0.0 }), 120.0), level_of(x, now))
+                        if records { icon(mut v, "record.circle.fill", 12.0, PINK) }
+                        write(mut v, "end", clock_of(s, x.to_at), face(MEDIUM, 12.5), QUIET)
+                    }
+                },
+                .None => {
+                    line_of(mut v, "title", c.name, wide, face(BOLD, 15.0), INK)
+                    line_of(mut v, "name", if c.number.is_empty() { "No guide" } else { "Channel ${c.number}" }, wide, face(REGULAR, 13.0), QUIET)
+                },
+            }
+        }
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        small_icon(mut v, "more", "More about ${c.name}", if c.loved { "heart.fill" } else { "ellipsis" }, .Channel { id: c.id })
+    }
+}
+
+/// A program in a list. With `channel`, it tells on which channel it comes.
+priv fn program_row(mut v: ui.View<Msg>, s: State, n: u64, p: TvProgram, size: ui.Size, channel: bool) {
+    let side = side_of(size)
+    let w = std.f32.min(size.w - side * 2.0, 760.0) + 24.0
+    let now = wall_now(s)
+    v.col_at("program", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+        v.row("line", ui.Box { w: .Fixed { pt: w }, min_h: 56.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 8.0), style: st }) { mut v =>
+            v.on_click(.Program { id: p.id })
+            v.describe_label("${p.title}, ${when_text(s, p.from_at)}")
+            let first: f32 = if channel { 118.0 } else { 54.0 }
+            v.col("when", ui.Box { w: .Fixed { pt: first } }) { mut v => write(mut v, "time", if p.from_at <= now && p.to_at > now { "Now" } else if channel { when_text(s, p.from_at) } else { clock_of(s, p.from_at) }, face(MEDIUM, 13.5), if p.from_at <= now && p.to_at > now { PINK } else { QUIET }) }
+            let wide = w - first - 24.0 - 14.0 * 2.0 - 16.0
+            v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 1.0 }) { mut v =>
+                line_of(mut v, "title", p.title, wide, face(BOLD, 15.0), INK)
+                let under: Vec<str> = []
+                if channel && find_channel(s, p.channel) is .Some(c) { under.push(c.name.clone()) }
+                let part = episode_text(p.season, p.episode, p.part)
+                if part.len() > 0 { under.push(part) }
+                if under.len() > 0 { line_of(mut v, "under", std.text.join(under, ", "), wide, face(REGULAR, 13.0), QUIET) }
+            }
+            if is_marked(s, p) { icon(mut v, "record.circle.fill", 14.0, PINK) }
+        }
+    }
+}
+
+priv fn guide_rows(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let (names, hour) = (names_wide(size), hour_wide(size))
+    let from = v.spring("guide-roll", ((guide_from(s) - s.now - s.tv.apart) / 3600.0).to_f32(), if s.tv.held { motion.INSTANT } else { motion.REFLOW }).to_f64() * 3600.0 + s.now + s.tv.apart
+    let seconds = ((size.w - names) / hour * 3600.0).to_f64()
+    let (first, end) = tv_rows_near(s, s.tv.shown.len(), GUIDE_ROW)
+    let now = wall_now(s)
+    v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: GUIDE_ROW * first.to_f32() })
+    v.col("rows", ui.Box { w: .Fill }) { mut v =>
+        for y in first..end {
+            let c = s.tv.home.channels[s.tv.shown[y]]
+            v.row_ix(y, ui.Box { h: .Fixed { pt: GUIDE_ROW }, pad: insets(0.0, 0.0, 0.0, 3.0) }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed { pt: names }, h: .Fill, align: .Center, gap: 10.0, pad: insets(if is_phone(size) { 8.0 } else { side_of(size) }, 0.0, 6.0, 0.0), style: v.style(ui.Style { bg: .Some(GROUND), hover_bg: .Some(LIFT) }) }) { mut v =>
+                    v.on_click(.Watching { channel: c.id })
+                    v.describe_label("Watch ${c.name}")
+                    logo(mut v, s, "logo", c.id, c.name, 60.0, 6.0)
+                    if !is_phone(size) { line_of(mut v, "text", c.name, names - side_of(size) - 76.0, face(MEDIUM, 13.0), TEXT) }
+                }
+                let clip = v.style(ui.Style { clip_children: true })
+                v.row("line", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+                    let at = from
+                    for p in s.tv.guide.get_cloned(c.id) ?? c.programs.clone() {
+                        if p.to_at.to_f64() <= from + 30.0 || p.from_at.to_f64() >= from + seconds { continue }
+                        let begin = std.f64.max(p.from_at.to_f64(), at)
+                        if p.to_at.to_f64() <= begin { continue }
+                        // The title stays in view while the program goes out of the page on the left.
+                        let (gap, w) = (((begin - at) / 3600.0).to_f32() * hour, ((p.to_at.to_f64() - begin) / 3600.0).to_f32() * hour)
+                        at = p.to_at.to_f64()
+                        if gap > 0.5 { let space = "space-${p.id}"; v.spacer(space, .Fixed { pt: gap }, .Fixed { pt: 1.0 }) }
+                        guide_cell(mut v, s, p, w, now)
+                    }
+                }
+            }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dx, dy, .. } => if std.f32.abs(dx) > std.f32.abs(dy) { .Send(.RollGuide { by: dx }) } else { .Pass },
+            _ => .Pass,
+        } })
+    }
+    v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: GUIDE_ROW * (s.tv.shown.len() - end).to_f32() })
+    v.key(.Left, ui.Mods {}, .GuideBy { seconds: -1800.0 })
+    v.key(.Right, ui.Mods {}, .GuideBy { seconds: 1800.0 })
+}
+
+priv fn guide_cell(mut v: ui.View<Msg>, s: State, p: TvProgram, w: f32, now: i64) {
+    let on = p.from_at <= now && p.to_at > now
+    let key = "cell-${p.id}"
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: insets(0.0, 0.0, std.f32.min(3.0, w * 0.5), 0.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if on { LIFT2 } else { LIFT }), hover_bg: .Some(LIFT3), pressed_bg: .Some(LIFT3), radius: 8.0, clip_children: true })
+        v.col("box", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 1.0, pad: ui.Insets.xy(if w > 40.0 { 11.0 } else { 2.0 }, 0.0), style: st }) { mut v =>
+            v.on_click(.Program { id: p.id })
+            v.describe_label("${p.title}, ${when_text(s, p.from_at)}")
+            if w < 46.0 { return }
+            let wide = w - 25.0
+            v.row("name", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let marked = is_marked(s, p) && wide > 60.0
+                if marked { icon(mut v, "record.circle.fill", 11.0, PINK) }
+                line_of(mut v, "title", p.title, if marked { wide - 24.0 } else { wide }, face(BOLD, 13.5), if p.to_at > now { INK } else { QUIET })
+            }
+            let under = if p.part.len() > 0 { p.part.clone() } else { clock_of(s, p.from_at) }
+            line_of(mut v, "under", under, wide, face(REGULAR, 12.0), QUIET)
+        }
+    }
+}
+
+/// The times above the guide, and the line that shows now.
+priv fn guide_over(mut v: ui.View<Msg>, s: State, size: ui.Size, top: f32) {
+    let (names, hour) = (names_wide(size), hour_wide(size))
+    let wall = s.now + s.tv.apart
+    let from = v.spring("axis-roll", ((guide_from(s) - wall) / 3600.0).to_f32(), if s.tv.held { motion.INSTANT } else { motion.REFLOW }).to_f64() * 3600.0 + wall
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND) })
+    v.col("axis-place", ui.Box { pad: insets(0.0, top, 0.0, 0.0), ..ui.Box.fill() }) { mut v => v.row("axis", ui.Box { h: .Fixed { pt: AXIS }, style: st }) { mut v =>
+        v.row("day", ui.Box { w: .Fixed { pt: names }, h: .Fill, align: .Center, pad: insets(if is_phone(size) { 8.0 } else { side_of(size) }, 0.0, 0.0, 0.0) }) { mut v => line_of(mut v, "text", day_name(s, from.to_i64() + 1800), names - 8.0, face(BOLD, if is_phone(size) { 12.0 } else { 14.0 }), INK) }
+        v.row("times", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let next = (from.to_i64() + 1799) / 1800 * 1800
+            v.spacer("space", .Fixed { pt: ((next.to_f64() - from) / 3600.0).to_f32() * hour }, .Fixed { pt: 1.0 })
+            let count = ((size.w - names) / hour * 2.0).to_i64() + 2
+            for n in 0..count { v.row_ix(n.to_u64(), ui.Box { w: .Fixed { pt: hour / 2.0 }, pad: insets(2.0, 0.0, 0.0, 0.0) }) { mut v => write(mut v, "time", clock_of(s, next + n * 1800), face(MEDIUM, 12.5), QUIET) } }
+        }
+    } }
+    let x = ((wall - from) / 3600.0).to_f32() * hour
+    if x < 0.0 || x > size.w - names { return }
+    // The line stops at the last channel, also after the page scrolled.
+    let long = std.f32.min(5.0 + GUIDE_ROW * s.tv.shown.len().to_f32() - s.wall_at, size.h - top - AXIS + 5.0 - foot(s))
+    if long < 6.0 { return }
+    v.row("line-place", ui.Box { pad: insets(names + x - 1.0, top + AXIS - 5.0, 0.0, 0.0), ..ui.Box.fill() }) { mut v =>
+        v.rect("line", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: long }, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(PINK), radius: 1.0 }) })
+    }
+}
+
+priv fn facts_of_recording(s: State, r: Recording) -> str {
+    let out: Vec<str> = []
+    let part = episode_text(r.season, r.episode, r.part)
+    if part.len() > 0 { out.push(part) }
+    if r.channel_name.len() > 0 { out.push(r.channel_name.clone()) }
+    out.push(if r.state is "now" | "stop" || r.state == "waiting" && r.from_at <= wall_now(s) { "until ${clock_of(s, r.to_at)}" } else { when_text(s, r.from_at) })
+    if r.state == "done" && r.size > 0 { out.push(size_text(r.size.to_u64())) }
+    let text = std.text.join(out, ", ")
+    if r.trouble.len() > 0 { "$text\n${r.trouble}" } else if r.clash { "$text\nOther recordings need all tuners at this time. Stop one of them." } else { text }
+}
+
+priv fn recording_rows(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let wide = std.f32.min(size.w - side_of(size) * 2.0, 760.0)
+    let phone = is_phone(size)
+    let now = wall_now(s)
+    let all = s.tv.home.recordings
+    v.col("recordings", ui.Box { w: .Fill, gap: 8.0, pad: insets(side_of(size), 0.0, side_of(size), 0.0) }) { mut v =>
+        if all.is_empty() && s.tv.home.rules.is_empty() {
+            prose(mut v, "none", "Nothing is recorded yet. Choose a program in the guide to record it. It goes in your library.", 15.0, QUIET)
+            return
+        }
+        let running: Vec<Row> = [Row { name: r.title.clone(), facts: facts_of_recording(s, r), part: std.f32.clamp((now - r.from_at).to_f32() / std.num.max(r.to_at - r.from_at, 1).to_f32(), 0.0, 1.0), all: if r.state == "stop" { [] } else { [Button { text: "Watch", msg: .Watching { channel: r.channel } }, Button { text: "Stop", msg: .Change1 { deed: .NoRecord { id: r.id, now: true } } }] } } for r in all if r.state is "now" | "stop" || r.state == "waiting" && r.from_at <= now]
+        if running.len() > 0 { panel(mut v, "Recording now", running, wide, phone) }
+        let coming: Vec<Row> = [Row { name: r.title.clone(), facts: facts_of_recording(s, r), all: [Button { text: "Do not record", msg: .Change1 { deed: .NoRecord { id: r.id, now: false } } }] } for r in all if r.state == "waiting" && r.from_at > now]
+        if coming.len() > 0 { panel(mut v, "Coming", coming, wide, phone) }
+        let done: Vec<Row> = []
+        for n in 0..all.len() {
+            let r = all[all.len() - 1 - n]
+            if !(r.state is "done" | "failed") { continue }
+            let buttons: Vec<Button> = []
+            if r.item is .Some(id) { if find_item(s.home, id).is_some() { buttons.push(Button { text: "Play", msg: .Play { id, fresh: false } }) } }
+            buttons.push(Button { text: "Hide", msg: .Change1 { deed: .NoRecord { id: r.id, now: false } } })
+            done.push(Row { name: r.title.clone(), facts: facts_of_recording(s, r), all: move buttons })
+        }
+        if done.len() > 0 { panel(mut v, "Recorded", done, wide, phone) }
+        let rules: Vec<Row> = [Row { name: r.title.clone(), facts: "${if r.only_new { "New episodes" } else { "All episodes" }}, ${if find_channel(s, r.channel) is .Some(c) { c.name.clone() } else { "each channel" }}", all: [Button { text: "Stop", msg: .Change1 { deed: .NoFollow { id: r.id, title: r.title.clone() } } }] } for r in s.tv.home.rules]
+        if rules.len() > 0 { panel(mut v, "Series", rules, wide, phone) }
+    }
+}
+
+/// The page of one program.
+priv fn draw_program(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(p) = program_opened(s, id) else { return }
+    let phone = is_phone(size)
+    let (side, now) = (side_of(size), wall_now(s))
+    let (glow, picture) = (picture_of(s, program_glow(id)), picture_of(s, program_key(id)))
+    let fade = v.style(ui.Style { fade_enter: true })
+    if !glow.is_none() { v.image_styled("glow", size, glow, fade) }
+    let key = "program-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        let high = if phone { size.w * 0.9 } else { std.f32.max(size.h * 0.66, 380.0) }
+        v.stack("lead", ui.Box { w: .Fill, h: .Fixed { pt: high } }) { mut v =>
+            if !picture.is_none() {
+                let w = std.f32.max(high * 16.0 / 9.0, if phone { size.w } else { 0.0 })
+                v.row("scene", ui.Box { w: .Fill, h: .Fixed { pt: high }, justify: .End }) { mut v => v.image_styled("picture", ui.Size { w, h: w * 9.0 / 16.0 }, picture, fade) }
+            }
+            v.col("front", ui.Box { justify: .End, pad: ui.Insets.xy(side, 0.0), ..ui.Box.fill() }) { mut v =>
+                if find_channel(s, p.channel) is .Some(c) { logo(mut v, s, "logo", c.id, c.name, 84.0, 8.0); v.spacer("space-logo", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 }) }
+                stage_words(mut v, p.title, if phone { [std.text.join(facts_of_program(s, p), ", ")] } else { facts_of_program(s, p) }, if phone { "" } else { shorten(one_line(p.plot), 480) }, size)
+                if !phone { program_buttons(mut v, s, p, size) }
+            }
+        }
+        if phone {
+            v.col("more", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                program_buttons(mut v, s, p, size)
+                v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 18.0 })
+                if p.plot.len() > 0 { prose(mut v, "plot", one_line(p.plot), 15.5, TEXT) }
+            }
+        }
+        if recording_of(s, p) is .Some(r) && (r.clash || r.trouble.len() > 0) {
+            v.row("trouble", ui.Box { pad: insets(side, 16.0, side, 0.0) }) { mut v => prose(mut v, "text", if r.trouble.len() > 0 { r.trouble.clone() } else { "Other recordings need all tuners at this time. Stop one of them." }, 14.5, INK) }
+        }
+        let others: Vec<TvProgram> = [o.clone() for o in s.tv.others if o.to_at > now]
+        if others.len() > 0 {
+            v.row("others-name", ui.Box { pad: insets(side, 32.0, side, 4.0) }) { mut v => write(mut v, "text", "More times", face(BOLD, 16.0), INK) }
+            for n in 0..std.num.min(others.len(), 20) { program_row(mut v, s, n, others[n], size, true) }
+        }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
+    }
+}
+
+priv fn facts_of_program(s: State, p: TvProgram) -> Vec<str> {
+    let out: Vec<str> = ["${when_text(s, p.from_at)} to ${clock_of(s, p.to_at)}"]
+    let part = episode_text(p.season, p.episode, p.part)
+    if part.len() > 0 { out.push(shorten(part, 44)) }
+    if p.film && p.year is .Some(y) { out.push("$y") }
+    if p.genre.len() > 0 && !is_phone(s.size) { out.push(p.genre.clone()) }
+    if !p.is_new { out.push("Repeat") }
+    out
+}
+
+priv fn program_buttons(mut v: ui.View<Msg>, s: State, p: TvProgram, size: ui.Size) {
+    let now = wall_now(s)
+    let phone = is_phone(size)
+    let high = button_height(s, size)
+    let (on, over) = (p.from_at <= now && p.to_at > now, p.to_at <= now)
+    let has = recording_of(s, p)
+    let w: ui.Sizing = if phone { .Fill } else { .Hug }
+    let record: Msg = match has {
+        .Some(r) => .Change1 { deed: .NoRecord { id: r.id, now: r.state == "now" } },
+        .None => .Change1 { deed: .Record { program: p.id, channel: p.channel, minutes: 0, title: p.title.clone() } },
+    }
+    let word = match has { .Some(r) => if r.state == "now" { "Stop recording" } else if r.state == "stop" { "Stopping" } else if r.state == "done" { "" } else { "Do not record" }, .None => "Record" }
+    let item = if has is .Some(r) { r.item ?? 0 } else { 0 }
+    let plays = item != 0 && find_item(s.home, item).is_some()
+    v.col("actions", ui.Box { gap: 8.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v => v.row("row", ui.Box { gap: 8.0 }) { mut v =>
+        if on { button_as(mut v, "watch", "play.fill", "Watch", .Main, w, high, .Watching { channel: p.channel }) } else if plays { button_as(mut v, "play", "play.fill", "Play", .Main, w, high, .Play { id: item, fresh: false }) }
+        if !over && word.len() > 0 { button_as(mut v, "record", if has.is_some() { "stop.circle" } else { "record.circle" }, word, if on { .Other } else { .Main }, w, high, move record) }
+        if phone || p.film { return }
+        series_button(mut v, s, p, .Hug, high)
+    }
+        if phone && !p.film { series_button(mut v, s, p, .Fill, high) }
+    }
+}
+
+priv fn series_button(mut v: ui.View<Msg>, s: State, p: TvProgram, w: ui.Sizing, high: f32) {
+    match rule_of(s, p.title) {
+        .Some(r) => button_as(mut v, "series", "", "Stop recording the series", .Other, w, high, .Change1 { deed: .NoFollow { id: r.id, title: r.title.clone() } }),
+        .None => button_as(mut v, "series", "", "Record the series", .Other, w, high, .Ask { ask: .Follow { id: p.id } }),
+    }
+}
+
+/// The choices of the page that follows a show.
+priv fn draw_follow(mut v: ui.View<Msg>, s: State, id: i64, wide: f32) {
+    let (all, every) = (s.form.part & 1, s.form.part & 2)
+    label(mut v, "which-label", "Which episodes")
+    buttons(mut v, "which", [Button { text: "Only new ones", msg: .Part { n: every }, on: all == 0 }, Button { text: "Repeats too", msg: .Part { n: every | 1 }, on: all == 1 }], wide)
+    label(mut v, "where-label", "Where")
+    let name = if find_program(s, id) is .Some(p) { if find_channel(s, p.channel) is .Some(c) { c.name.clone() } else { "This channel" } } else { "This channel" }
+    buttons(mut v, "where", [Button { text: name, msg: .Part { n: all }, on: every == 0 }, Button { text: "Each channel", msg: .Part { n: all | 2 }, on: every == 2 }], wide)
+}
+
+/// The page of one channel: what it sends in the next days.
+priv fn draw_channel(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(c) = find_channel(s, id) else { return }
+    let phone = is_phone(size)
+    let (side, now, high) = (side_of(size), wall_now(s), button_height(s, size))
+    let key = "channel-page-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 14.0, pad: insets(side, s.over + BAR + 20.0, side, 14.0) }) { mut v =>
+            v.row("head", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+                logo(mut v, s, "logo", c.id, c.name, if phone { 104.0 } else { 136.0 }, 12.0)
+                v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                    write(mut v, "name", shorten(c.name, if phone { 22 } else { 50 }), face(BOLD, if phone { 21.0 } else { 28.0 }), INK)
+                    let facts: Vec<str> = []
+                    if c.number.len() > 0 { facts.push("Channel ${c.number}") }
+                    if c.group.len() > 0 { facts.push(shorten(c.group, 24)) }
+                    facts_line(mut v, facts, 14.0, QUIET)
+                }
+            }
+            let recording = records_now(s, id)
+            v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                button_as(mut v, "watch", "play.fill", "Watch", .Main, if phone { .Fill } else { .Hug }, high, .Watching { channel: id })
+                button_as(mut v, "record", if recording.is_some() { "stop.circle" } else { "record.circle" }, if recording.is_some() { "Stop recording" } else { "Record now" }, .Other, if phone { .Fill } else { .Hug }, high, .RecordNow { channel: id })
+                if !phone { love_buttons(mut v, s, c) }
+            }
+            if phone { v.row("more-actions", ui.Box { gap: 8.0 }) { mut v => love_buttons(mut v, s, c) } }
+        }
+        let day = ""
+        let n: u64 = 0
+        for p in s.tv.guide.get_cloned(id) ?? c.programs.clone() {
+            if p.to_at <= now { continue }
+            let own = day_name(s, std.num.max(p.from_at, now))
+            if own != day {
+                day = own
+                v.row_at("day", n, ui.Box { pad: insets(side, 16.0, side, 4.0) }) { mut v => write(mut v, "text", day, face(BOLD, 16.0), INK) }
+            }
+            program_row(mut v, s, n, p, size, false)
+            n += 1
+        }
+        if n == 0 { v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", "The guide does not have this channel.", face(REGULAR, 15.0), QUIET) } }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
+    }
+}
+
+priv fn love_buttons(mut v: ui.View<Msg>, s: State, c: TvChannel) {
+    let high = button_height(s, s.size)
+    button_as(mut v, "love", if c.loved { "heart.fill" } else { "heart" }, if c.loved { "Favourite" } else { "Add to favourites" }, .Other, .Hug, high, .Change1 { deed: .Love { id: c.id, yes: !c.loved } })
+    if is_owner(s) { button_as(mut v, "hide", "", if c.hidden { "Show channel" } else { "Hide channel" }, .Other, .Hug, high, .Change1 { deed: .Hide { id: c.id, yes: !c.hidden } }) }
+}
+
+/// The part of the account page with the tuners and the lists of channels.
+priv fn tv_settings(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
+    let rows: Vec<Row> = []
+    for x in s.tv.home.sources {
+        let facts: Vec<str> = [if x.channels == 1 { "1 channel" } else { "${x.channels} channels" }]
+        if x.most > 0 { facts.push(if x.most == 1 { "1 at one time" } else { "${x.most} at one time" }) }
+        let text = std.text.join(facts, ", ")
+        let note = if x.trouble.len() > 0 { "It does not answer: ${x.trouble}." } else if x.guide_trouble.len() > 0 { "The guide does not come: ${x.guide_trouble}." } else if x.programs > 0 { "The guide has ${x.programs} programs." } else if x.guide_at == 0 { "The guide comes soon." } else { "It has no guide." }
+        rows.push(Row { name: x.name.clone(), facts: "$text. $note", all: [Button { text: "Remove", msg: .Change1 { deed: .DropTv { id: x.id } } }] })
+    }
+    if rows.is_empty() { rows.push(Row { name: "No channels", facts: "Watch and record TV from a tuner in your home, or from the list of a provider.", all: [Button { text: "Add channels", msg: .Ask { ask: .AddTv } }] }) }
+    let first = s.tv.home.sources.is_empty()
+    panel(mut v, "TV", rows, wide, phone)
+    if !first { buttons(mut v, "more-tv", [Button { text: "Add more channels", msg: .Ask { ask: .AddTv } }], wide) }
+}
+
+/// What the player shows before the channel has pictures, or when it has none.
+priv fn draw_tuning(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
+    v.col("tuning", ui.Box { align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.xy(24.0, 0.0), ..ui.Box.fill() }) { mut v =>
+        logo(mut v, s, "logo", f.channel, f.item.title, 148.0, 14.0)
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+        let now = program_at(s, f.channel, wall_now(s))
+        write(mut v, "name", shorten(if now is .Some(p) { p.title.clone() } else { f.item.title.clone() }, if is_phone(size) { 30 } else { 60 }), face(BOLD, 20.0), INK)
+        if f.trouble.is_empty() { write(mut v, "wait", "Tuning in", face(MEDIUM, 15.0), QUIET); return }
+        v.col("trouble", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 48.0, 420.0) }, align: .Center }) { mut v => prose(mut v, "text", "${f.trouble}.", 15.0, TEXT) }
+        for n in 0..std.num.min(f.busy.len(), 4) { let key = "busy-$n"; write(mut v, key, f.busy[n], face(MEDIUM, 14.0), QUIET) }
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0, pad: insets(0.0, 12.0, 0.0, 0.0) }) { mut v =>
+            button(mut v, "again", "Try again", .Main, .Watching { channel: f.channel })
+            button(mut v, "close", "Close", .Other, .Back)
+        }
+    }
+    if f.trouble.is_empty() {
+        let over = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.row("leave", ui.Box { w: .Hug, h: .Hug, pad: insets(if is_phone(size) { 12.0 } else { PLAYER_SIDE - 10.0 }, s.over + 22.0, 0.0, 0.0), style: over }) { mut v => key_button(mut v, "back", "Close the player", "chevron.left", .Back) }
+    }
+}
+
+/// The place of a time between two others, from 0 to 1.
+priv fn part_at(at: f64, from: f64, to: f64) -> f32 { std.f64.clamp((at - from) / std.f64.max(to - from, 1.0), 0.0, 1.0).to_f32() }
+
+/// The line, the time and the buttons of the player for a channel.
+priv fn air_controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
+    let long = size.w - PLAYER_SIDE * 2.0
+    let (from, to) = air_span(s, f)
+    let (here, oldest, newest) = (part_at(f.at, from, to), part_at(f.at - (f.position - f.early), from, to), part_at(f.at + behind(f), from, to))
+    let (x0, x1, x2) = (3.0 + (long - 6.0) * here, 3.0 + (long - 6.0) * oldest, 3.0 + (long - 6.0) * newest)
+    v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+        v.canvas("line", ui.Size { w: long, h: 22.0 }, { mut c, _t =>
+            c.line(.{ x: 3.0, y: 11.0 }, .{ x: long - 3.0, y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.16), width: 5.0 })
+            c.line(.{ x: x1, y: 11.0 }, .{ x: std.f32.max(x2, x1 + 0.5), y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.42), width: 5.0 })
+            if here > oldest { c.line(.{ x: x1, y: 11.0 }, .{ x: x0, y: 11.0 }, ui.canvas.StrokeStyle { ink: PINK, width: 5.0 }) }
+            c.arc(.{ x: 7.0 + (long - 14.0) * here, y: 11.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 7.0 })
+        })
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Left, .. } => .Send(.Seek { part: std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0) }),
+            .Move => .Send(.Wake),
+            _ => .Pass,
+        } })
+    }
+    let recording = records_now(s, f.channel).is_some()
+    v.row("keys", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        key_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
+        key_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", .Jump { by: -10.0 })
+        key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
+        key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
+        if is_live(f) { write(mut v, "clock", "Live", face(BOLD, 14.0), INK) } else {
+            write(mut v, "clock", "${clock_text(behind(f))} behind", face(BOLD, 14.0), INK)
+            button(mut v, "live", "Go to live", .Small, .GoLive)
+        }
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        button_as(mut v, "record", if recording { "stop.circle" } else { "record.circle" }, if recording { "Stop recording" } else { "Record" }, .Small, .Hug, 32.0, .RecordNow { channel: f.channel })
+        key_button(mut v, "before", "Channel before", "chevron.up", .Zap { by: -1 })
+        key_button(mut v, "next", "Next channel", "chevron.down", .Zap { by: 1 })
+        key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)
+    }
+}

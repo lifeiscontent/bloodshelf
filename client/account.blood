@@ -36,9 +36,14 @@ pub enum Question {
     Keep { what: Kept }
     NameList { id: i64 }
     DropList { id: i64 }
+    /// Adds the channels of a tuner or of a list.
+    AddTv
+    /// Records a show each time that it comes. `id` is one of its programs.
+    Follow { id: i64 }
 }
 
-/// `part` is the number of the choice on the page that removes a show.
+/// `part` is the number of the choice on the page that removes a show. On the page that follows a show, 1 is for all
+/// episodes, 2 is for all channels, and 3 is for both.
 pub struct Form { pub one: str = "", pub two: str = "", pub note: str = "", pub busy: bool = false, pub part: u64 = 0 }
 
 /// What the server knows about the person who watches, and about their devices.
@@ -99,6 +104,16 @@ pub enum Deed {
     SetList { id: i64, parts: Vec<i64> }
     NameList { id: i64, name: str }
     DropList { id: i64 }
+    AddTv { address: str, guide: str }
+    DropTv { id: i64 }
+    Love { id: i64, yes: bool }
+    Hide { id: i64, yes: bool }
+    /// A program, or a channel for some minutes.
+    Record { program: i64, channel: i64, minutes: i64, title: str }
+    /// `now` is true when the server records it now.
+    NoRecord { id: i64, now: bool }
+    Follow { program: i64, everywhere: bool, only_new: bool, title: str }
+    NoFollow { id: i64, title: str }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -110,10 +125,13 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Age { id } | .Discard { id } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
         .Keep { what } => name_of_kept(s, what),
+        .Follow { id } => if find_program(s, id) is .Some(p) { p.title.clone() } else { "" },
         _ => "",
     }
     match q {
         .Keep { .. } => Asks { title: "Add $name", lead: "", button: "Make playlist", labels: ["New playlist"], hidden: false },
+        .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
+        .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
         .NameList { .. } => Asks { title: "Rename $name", lead: "", button: "Save", labels: ["Name"], hidden: false },
         .DropList { .. } => Asks { title: "Delete $name?", lead: "The songs and videos in it stay in the library.", button: "Delete", labels: [], hidden: false },
         .Unlock { id } => {
@@ -150,6 +168,8 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
         .NameList { id } => .Some(.NameList { id, name: one }),
         .DropList { id } => .Some(.DropList { id }),
+        .AddTv => .Some(.AddTv { address: one.trim(), guide: s.form.two.trim().clone() }),
+        .Follow { id } => .Some(.Follow { program: id, everywhere: s.form.part & 2 != 0, only_new: s.form.part & 1 == 0, title: if find_program(s, id) is .Some(p) { p.title.clone() } else { "" } }),
         .Second => .Some(.StartSecond { password: one }),
         .ConfirmSecond => .Some(.FinishSecond { code: one }),
         .NoSecond => .Some(.NoSecond { password: one }),
@@ -230,7 +250,13 @@ pub fn note_of(d: Deed) -> str {
         .AddDevice { .. } => "The new device is signed in.",
         .NewList { name, .. } | .MoreInList { name, .. } => "Added to $name.",
         .HomeVideo { yes, .. } => if yes { "It is now in Photos." } else { "It is now in the library." },
-        .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .AddTv { .. } => "The channels are in TV.",
+        .DropTv { .. } => "The channels are removed.",
+        .Record { program, title, .. } => if program == 0 { "Recording $title for an hour." } else { "$title goes in your library." },
+        .NoRecord { now, .. } => if now { "The recording stops." } else { "" },
+        .Follow { title, .. } => "Recording the series $title.",
+        .NoFollow { title, .. } => "$title is not recorded any more.",
+        .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -255,7 +281,7 @@ priv fn submit(mut s: State) {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
     let count = asks_of(s, ask).labels.len()
     // The Enter key in the first field goes to the second one.
-    if (count > 0 && s.form.one.trim().is_empty()) || (count > 1 && s.form.two.is_empty()) {
+    if ask != .AddTv && ((count > 0 && s.form.one.trim().is_empty()) || (count > 1 && s.form.two.is_empty())) {
         s.orders.push(.Focus)
         return
     }
@@ -299,6 +325,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                 label(mut v, "libraries-label", "Libraries")
                 draw_libraries(mut v, s.account.limits.libraries)
             }
+            if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }
             for n in 0..a.labels.len() {
                 let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
@@ -552,6 +579,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 if devices.len() > 0 { panel(mut v, "Devices", devices, wide, phone) }
                 buttons(mut v, "more-devices", [Button { text: "Add a device", msg: .Ask { ask: .AddDevice } }], wide)
             }
+            if is_owner(s) && (signed || s.account.state == "open") { tv_settings(mut v, s, wide, phone) }
             if s.account.role == "owner" && s.account.removed.len() > 0 {
                 let removed = s.account.removed
                 panel(mut v, "Removed", [Row { name: name_of_removed(removed[n]), facts: facts_of_removed(removed[n]), all: [Button { text: "Put back", msg: .Do { order: .PutBack { n } } }, Button { text: "Delete now", msg: .Ask { ask: .Drop { n } } }] } for n in 0..removed.len()], wide, phone)

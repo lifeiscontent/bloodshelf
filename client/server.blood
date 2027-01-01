@@ -195,6 +195,8 @@ pub enum Shape {
     Square, Cover
     /// A photo in a list, and a photo on the full window. They keep their shape.
     Small, Whole
+    /// The sign of a channel, on its own tile.
+    Logo
 }
 
 /// A film or episodes that the owner removed. See the server for the meaning of 0.
@@ -249,6 +251,15 @@ pub enum Ask {
     Albums
     /// The photos of an album. The album 0 is all photos.
     Photos { id: i64 }
+    /// The channels, and what they send now.
+    Tv
+    Guide { from: i64, to: i64, ids: Vec<i64> }
+    /// The programs with these words in their titles.
+    Programs { words: str }
+    /// The other times of the program `id`.
+    Others { id: i64, title: str }
+    /// Opens a channel, or tells how far it is. `pause` is for a question that comes again.
+    Air { id: i64, pause: bool }
 }
 
 pub enum Answer {
@@ -297,6 +308,12 @@ pub enum Answer {
     Playlists { playlists: Vec<Playlist> }
     Albums { albums: Vec<PhotoAlbum> }
     Photos { id: i64, photos: Vec<Photo> }
+    /// `wall` is the time of the day, and `zone` is the local time less UTC. Both are seconds.
+    Tv { home: TvHome, wall: f64, zone: i64 }
+    Guide { ids: Vec<i64>, programs: Vec<TvProgram> }
+    Programs { words: str, found: Vec<TvProgram> }
+    Others { id: i64, found: Vec<TvProgram> }
+    Air { id: i64, tuning: Tuning }
     Trouble { text: str }
 }
 
@@ -355,6 +372,14 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .SetList { id, parts } => http.ClientRequest.put("$at/api/playlists/$id").with_json_body(std.json.encode(Parts { parts: parts.clone() })),
         .NameList { id, name } => http.ClientRequest.put("$at/api/playlists/$id").with_json_body(std.json.encode(NewName { name: name.clone() })),
         .DropList { id } => http.ClientRequest.delete("$at/api/playlists/$id"),
+        .AddTv { address, guide } => http.ClientRequest.post("$at/api/tv/sources").with_json_body(std.json.encode(NewSource { address: address.clone(), guide: guide.clone() })),
+        .DropTv { id } => http.ClientRequest.delete("$at/api/tv/sources/$id"),
+        .Love { id, yes } => http.ClientRequest.put("$at/api/tv/channels/$id").with_json_body(std.json.encode(Loved { loved: yes })),
+        .Hide { id, yes } => http.ClientRequest.put("$at/api/tv/channels/$id").with_json_body(std.json.encode(Hidden { hidden: yes })),
+        .Record { program, channel, minutes, .. } => http.ClientRequest.post("$at/api/tv/recordings").with_json_body(std.json.encode(NewRecording { program, channel, minutes })),
+        .NoRecord { id, .. } => http.ClientRequest.delete("$at/api/tv/recordings/$id"),
+        .Follow { program, everywhere, only_new, .. } => http.ClientRequest.post("$at/api/tv/rules").with_json_body(std.json.encode(NewRule { program, everywhere, only_new })),
+        .NoFollow { id, .. } => http.ClientRequest.delete("$at/api/tv/rules/$id"),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
     }
     let res = send(to, move req)?
@@ -424,7 +449,7 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
         for n in 0..w * h { same.push_bytes([rgb[n * 3], rgb[n * 3 + 1], rgb[n * 3 + 2], 255u8]) }
         return (w, h, same)
     }
-    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64), .Glow => (96u64, 60u64), .Square => (360u64, 360u64), .Cover | .Small | .Whole => (900u64, 900u64) }
+    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64), .Glow => (96u64, 60u64), .Square => (360u64, 360u64), .Logo | .Cover | .Small | .Whole => (900u64, 900u64) }
     // The largest part of the picture with the new shape.
     let cut_w = std.num.min(w, h * to_w / to_h)
     let cut_h = std.num.min(h, w * to_h / to_w)
@@ -443,7 +468,7 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
             let keep = match shape {
                 .Tall => 1.0 - smooth(down, 0.42, 0.97),
                 .Scene => smooth(across, 0.02, 0.72) * smooth(1.0 - down, 0.05, 0.55),
-                .Poster | .Wide | .Glow | .Square | .Cover | .Small | .Whole => 1.0f32,
+                .Poster | .Wide | .Glow | .Square | .Cover | .Small | .Whole | .Logo => 1.0f32,
             }
             for c in 0..3u64 {
                 let sum: u64 = 0
@@ -552,6 +577,10 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         },
         .Picture { key, shape } => {
             let data = get(to, key)?.body
+            if shape is .Logo {
+                let (width, height, pixels) = make_logo(data)
+                return .Some(.Picture { key: key.clone(), width, height, pixels })
+            }
             let .Some((w, h, rgb)) = decode_picture(data) else { return .Some(.Picture { key: key.clone(), width: 0, height: 0, pixels: [] }) }
             let (width, height, pixels) = make_pixels(rgb, w, h, shape)
             .Some(.Picture { key: key.clone(), width, height, pixels })
@@ -614,6 +643,20 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         .Playlists => .Some(.Playlists { playlists: get(to, "/api/playlists")?.json<Vec<Playlist>>()? }),
         .Albums => .Some(.Albums { albums: get(to, "/api/photos")?.json<Vec<PhotoAlbum>>()? }),
         .Photos { id } => .Some(.Photos { id, photos: get(to, "/api/photos/$id")?.json<Vec<Photo>>()? }),
+        .Tv => {
+            let home = get(to, "/api/tv")?.json<TvHome>()?
+            let wall = std.sys.Clock.wall()
+            let zone: Option<i64> = try std.sys.Clock.zone_offset(wall)
+            .Some(.Tv { home, wall: wall.ns.to_f64() / 1_000_000_000.0, zone: zone ?? 0 })
+        },
+        .Guide { from, to: end, ids } => .Some(.Guide { ids: ids.clone(), programs: get(to, "/api/tv/guide?from=$from&to=$end&channels=${std.text.join([std.text.show(id) for id in ids], ",")}")?.json<Vec<TvProgram>>()? }),
+        .Programs { words } => .Some(.Programs { words: words.clone(), found: programs_with(to, words)? }),
+        .Others { id, title } => .Some(.Others { id, found: [p.clone() for p in programs_with(to, title)? if p.title == title && p.id != id] }),
+        .Air { id, pause } => {
+            if pause { std.sys.Clock.sleep(std.time.millis(AIR_PAUSE)) }
+            let res = send(to, http.ClientRequest.post("${to.address}/api/tv/channels/$id/tune"))?
+            .Some(.Air { id, tuning: if res.status == 200 { res.json<Tuning>()? } else { Tuning { ready: false, trouble: problem_of(res) } } })
+        },
         .Save { id, position_ms } => {
             let _ = send(to, http.ClientRequest.put("${to.address}/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
             // The first page shows the new position.
@@ -622,13 +665,73 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
     }
 }
 
+/// The milliseconds between two questions about a channel that opens.
+priv const AIR_PAUSE: i64 = 350
+
+priv fn programs_with(to: Server, words: str) -> Vec<TvProgram> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let path = "/api/tv/programs/"
+    // A path cannot have a slash in one of its parts.
+    std.url.encode_component(mut path, words.split("/")[0])
+    get(to, path)?.json<Vec<TvProgram>>()?
+}
+
+/// The size of the tile of a channel, and the space around its sign.
+pub const LOGO_W: u64 = 256
+pub const LOGO_H: u64 = 160
+priv const LOGO_EDGE: u64 = 26
+
+/// Puts the sign of a channel on a tile. A dark sign gets a light tile.
+@overflow(wrap)
+priv fn make_logo(data: [u8]) -> (u64, u64, Vec<u8>) {
+    let .Some((w, h, rgb)) = decode_picture(data) else { return (0, 0, []) }
+    if w == 0 || h == 0 { return (0, 0, []) }
+    let found: Option<Vec<u8>> = if data[0] == 0xff { .None } else { try png.decode_alpha(data, MAX_PIXELS) }
+    let clear: Vec<u8> = found ?? []
+    let solid = clear.is_empty() || clear.all({ a => a > 250 })
+    let (sum, weight): (u64, u64) = (0, 0)
+    for n in 0..w * h {
+        let a = if solid { 255u64 } else { clear[n].to_u64() }
+        sum += (rgb[n * 3].to_u64() * 21 + rgb[n * 3 + 1].to_u64() * 72 + rgb[n * 3 + 2].to_u64() * 7) / 100 * a
+        weight += a
+    }
+    if weight == 0 { return (0, 0, []) }
+    // A sign with its own ground gives the tile the colour of its corner.
+    let ground: [u64; 3] = if solid { [rgb[0].to_u64(), rgb[1].to_u64(), rgb[2].to_u64()] } else if sum / weight < 70 { [0xf5, 0xf3, 0xf4] } else { [0x2a, 0x28, 0x2c] }
+    let (room_w, room_h) = (LOGO_W - LOGO_EDGE * 2, LOGO_H - LOGO_EDGE * 2)
+    let to_w = std.num.max(std.num.min(room_w, room_h * w / h), 1)
+    let to_h = std.num.max(std.num.min(room_h, room_w * h / w), 1)
+    let (left, top) = ((LOGO_W - to_w) / 2, (LOGO_H - to_h) / 2)
+    let out: Vec<u8> = Vec.with_capacity(LOGO_W * LOGO_H * 4)
+    for y in 0..LOGO_H {
+        for x in 0..LOGO_W {
+            if x < left || y < top || x >= left + to_w || y >= top + to_h { out.push_bytes([ground[0].to_u8(), ground[1].to_u8(), ground[2].to_u8(), 255u8]); continue }
+            let (x0, y0) = ((x - left) * w / to_w, (y - top) * h / to_h)
+            let (x1, y1) = (std.num.max((x - left + 1) * w / to_w, x0 + 1), std.num.max((y - top + 1) * h / to_h, y0 + 1))
+            for c in 0..3u64 {
+                let total: u64 = 0
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let n = sy * w + sx
+                        let a = if solid { 255u64 } else { clear[n].to_u64() }
+                        total += rgb[n * 3 + c].to_u64() * a + ground[c] * (255 - a)
+                    }
+                }
+                out.push((total / ((y1 - y0) * (x1 - x0) * 255)).to_u8())
+            }
+            out.push(255u8)
+        }
+    }
+    (LOGO_W, LOGO_H, out)
+}
+
 /// Asks the server one question. There is no answer when its absence does not matter.
 pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, std.sys.Clock } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
+    let airs = if ask is .Air { id, .. } { id } else { 0i64 }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }
     let waits = if ask is .Claim { token } { token.clone() } else { "" }
     if waits.len() > 0 { std.sys.Clock.sleep(std.time.seconds(CLAIM_PAUSE)) }
@@ -646,6 +749,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
             else if together { .Some(.Missed) }
+            else if airs != 0 { .Some(.Air { id: airs, tuning: Tuning { ready: false, trouble: "the server does not answer" } }) }
             // The server can come back while the person looks for their other device.
             else if sends.len() > 0 { .Some(.Sent { sent: Sent { path: sends, away: true } }) }
             else if waits.len() > 0 { .Some(.Unclaimed { token: waits }) }

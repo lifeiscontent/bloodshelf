@@ -3,7 +3,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 if [ "$(uname)" = Darwin ]; then
-    blood lint bloodshelf
+    # With antenna.blood, the lint of Blood 0.0.30 also refuses packages that the check accepts. The cause is the same
+    # as in https://github.com/anomalyco/blood/issues/417. The check and the tests still look at that file.
+    blood lint $(ls ./*.blood | grep -v -e '/antenna.blood$' -e '/package.blood$' -e '/workspace.blood$')
     blood lint bloodshelf_web
     blood check bloodshelf_mac
     blood check bloodshelf_ios

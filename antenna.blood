@@ -1,0 +1,199 @@
+/// Cuts a broadcast into pieces. A broadcast is MPEG-TS without an end. Each piece starts with a key picture, thus a
+/// player can start at any piece, and the server can forget the old ones.
+///
+/// A piece is a small MPEG-TS file. The pieces one after the other are a recording.
+namespace bloodshelf
+
+/// The parts of one second in the times of a broadcast.
+priv const TICKS_A_SECOND: i64 = REEL_CLOCK
+/// A piece is at least this long. A short one starts the picture early after a change of the channel. Key pictures are
+/// seldom exactly one second apart.
+priv const LEAST_PIECE: i64 = TICKS_A_SECOND * 9 / 10
+/// The first picture of a broadcast is at this time. The pictures that a decoder needs before it have space.
+priv const LIVE_LEAD: i64 = 10 * TICKS_A_SECOND
+/// The sound of a picture comes later than the picture, but not later than this.
+priv const LATE_SOUND: i64 = 2 * TICKS_A_SECOND
+/// The pictures after a piece that can belong before its end.
+priv const LATE_PICTURES: i64 = TICKS_A_SECOND * 3 / 10
+/// Without a key picture for this number of bytes, the broadcast has nothing that the server can show.
+priv const MOST_OPEN: u64 = 100_000_000
+priv const NULL_PID: u64 = 8191
+
+/// A track of the broadcast. `heard` is the last time in it.
+priv struct Flavor { pid: u64, pictures: Option<PictureCodec>, heard: i64 = 0, alive: bool = false }
+
+/// A complete piece. `tail` has the first bytes of the next one. `clock` is the clock before its first picture, and
+/// `start` is the time of that picture. Pieces with the same `look` need the same header.
+pub struct Fresh { bytes: Vec<u8>, tail: Vec<u8>, clock: Timeline, zero: i64, start: i64, end: i64, look: Vec<u8> }
+
+/// Takes the bytes from the tuner.
+pub struct Antenna {
+    carry: Vec<u8> = [],
+    tables: Vec<u64> = [],
+    /// The packets of the table of programs and the table of tracks.
+    first_table: Vec<u8> = [],
+    second_table: Vec<u8> = [],
+    flavors: Vec<Flavor> = [],
+    clock: Timeline = Timeline {},
+    zero: Option<i64> = .None,
+    /// Where the times start.
+    lead: i64 = LIVE_LEAD,
+    /// The piece that has no end yet.
+    open: Vec<u8> = [],
+    open_clock: Timeline = Timeline {},
+    open_at: i64 = 0,
+    open_look: Vec<u8> = [],
+    started: bool = false,
+    least: i64 = LEAST_PIECE,
+    /// The piece that waits for its sound.
+    waiting: Option<Fresh> = .None,
+    /// The broadcast has a lock, thus the tuner gives nothing useful.
+    locked: u64 = 0,
+    clear: u64 = 0,
+}
+
+/// Finds the unit that a decoder needs to start: the description of the pictures. The result is empty when there is none.
+priv fn start_unit(codec: PictureCodec, d: [u8]) -> [u8] {
+    let at: u64 = 0
+    while at + 4 < d.len() {
+        if d[at] != 0 || d[at + 1] != 0 || d[at + 2] != 1 { at += 1; continue }
+        let head = d[at + 3]
+        let good = match codec { .Avc => head & 31 == 7, .Hevc => head >> 1 & 63 == 33, _ => head == 0xB3 }
+        if good {
+            let end = at + 4
+            while end + 3 < d.len() && !(d[end] == 0 && d[end + 1] == 0 && d[end + 2] <= 1) { end += 1 }
+            return d[at..if end + 3 >= d.len() { d.len() } else { end }]
+        }
+        at += 3
+    }
+    []
+}
+
+/// Tells if all packets of `d` can have a lock. A tuner gives them when a channel needs a subscription.
+pub fn Antenna.is_locked(a: Antenna) -> bool { a.locked > 2000 && a.clear < a.locked / 50 }
+
+/// The server knows which tracks the channel has.
+pub fn Antenna.has_tracks(a: Antenna) -> bool { a.flavors.any({ f => f.pictures.is_some() }) }
+
+/// Takes the next bytes, and gives the pieces that are complete now.
+pub fn Antenna.take(mut a: Antenna, d: [u8]) -> Vec<Fresh> fails { BadMedia } {
+    let out: Vec<Fresh> = []
+    a.carry.push_bytes(d)
+    if a.carry.len() < 188 * 6 { return out }
+    let .Some((pack, shift)) = packet_size_of(a.carry) else {
+        if a.carry.len() > 65_536 { fail BadMedia { reason: "broadcast: this is not MPEG-TS" } }
+        return out
+    }
+    let held = std.mem.replace(mut a.carry, [])
+    let at = shift
+    while at + 188 <= held.len() {
+        if held[at] != 0x47 {
+            at += 1
+            while at + pack < held.len() && !(held[at] == 0x47 && held[at + pack] == 0x47) { at += 1 }
+            if at + pack >= held.len() { break }
+        }
+        a.packet(held[at..at + 188], mut out)
+        at += pack
+    }
+    if at < held.len() { a.carry = held[at..].to_vec() }
+    if a.open.len() > MOST_OPEN { fail BadMedia { reason: "broadcast: no key picture comes" } }
+    out
+}
+
+fn Antenna.packet(mut a: Antenna, d: [u8], mut out: Vec<Fresh>) {
+    let pid = packet_pid(d)
+    if pid == NULL_PID { return }
+    if d[3] & 0xC0 != 0 { a.locked += 1; return }
+    let .Some((body, starts)) = packet_body(d) else { if a.started { a.open.push_bytes(d) }; return }
+    if pid == 0 || a.tables.contains(pid) {
+        if starts { a.table(pid, d, body) }
+        if a.started { a.open.push_bytes(d) }
+        return
+    }
+    let found: Option<u64> = a.flavors.find_index({ f => f.pid == pid })
+    let .Some(n) = found else { return }
+    a.clear += 1
+    if starts {
+        let (skip, raw) = part_head(d[body..188])
+        if raw is .Some(r) {
+            let before = a.clock
+            let time = a.clock.place(r)
+            if a.zero.is_none() { a.zero = .Some(time - a.lead) }
+            a.flavors[n].heard = time
+            a.flavors[n].alive = true
+            if a.flavors[n].pictures is .Some(codec) {
+                let unit = start_unit(codec, d[std.num.min(body + skip, 188)..188])
+                let marked = d[3] & 0x20 != 0 && d[4] > 0 && d[5] & 0x40 != 0
+                if unit.len() > 0 || marked { a.key(before, time, unit, mut out) }
+            }
+        }
+    }
+    if a.started { a.open.push_bytes(d) }
+    if a.waiting.is_some() && starts && a.has_all_sound() { a.close_waiting(mut out) }
+}
+
+fn Antenna.table(mut a: Antenna, pid: u64, d: [u8], body: u64) {
+    let rows = table_of(d, body)
+    if rows.len() < 12 { return }
+    if pid == 0 {
+        a.first_table = d.to_vec()
+        if a.tables.len() > 0 { return }
+        for n in 0..(rows.len() - 8) / 4 {
+            let row = rows[8 + n * 4..12 + n * 4]
+            if row[0] == 0 && row[1] == 0 { continue }
+            a.tables.push((row[2] & 31).to_u64() << 8 | row[3].to_u64())
+        }
+        return
+    }
+    if a.flavors.len() > 0 && !a.second_table.is_empty() && packet_pid(a.second_table) != pid { return }
+    a.second_table = d.to_vec()
+    let n = 12 + ((rows[10] & 15).to_u64() << 8 | rows[11].to_u64())
+    while n + 5 <= rows.len() && a.flavors.len() < MAX_FLOWS {
+        let own = (rows[n + 1] & 31).to_u64() << 8 | rows[n + 2].to_u64()
+        let size = (rows[n + 3] & 15).to_u64() << 8 | rows[n + 4].to_u64()
+        let made = stream_of(rows[n], own, rows[n + 5..std.num.min(n + 5 + size, rows.len())], false)
+        n += 5 + size
+        if made.maker is .Nothing || a.flavors.any({ f => f.pid == own }) { continue }
+        a.flavors.push(Flavor { pid: own, pictures: if made.maker is .Pictures { .Some(made.units.codec) } else { .None } })
+    }
+}
+
+/// A picture starts where a decoder can start.
+fn Antenna.key(mut a: Antenna, before: Timeline, time: i64, unit: [u8], mut out: Vec<Fresh>) {
+    if a.started && (time - a.open_at).abs() < a.least { return }
+    if a.waiting.is_some() { a.close_waiting(mut out) }
+    let fresh: Vec<u8> = a.first_table.clone()
+    fresh.push_bytes(a.second_table)
+    let done = std.mem.replace(mut a.open, move fresh)
+    let look = std.mem.replace(mut a.open_look, [])
+    if a.started { a.waiting = .Some(Fresh { bytes: move done, tail: [], clock: a.open_clock, zero: a.zero ?? 0, start: a.open_at, end: time, look: look.clone() }) }
+    // A key picture with only a mark has the description of the one before it.
+    a.open_look = if unit.is_empty() { move look } else { a.look_of(unit) }
+    a.open_clock = before
+    a.open_at = time
+    a.started = true
+}
+
+/// What tells if a player needs a new header: the tracks, and the description of the pictures.
+fn Antenna.look_of(a: Antenna, unit: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if a.second_table.len() == 188 && packet_body(a.second_table) is .Some((body, _)) { out.push_bytes(table_of(a.second_table, body)) }
+    out.push_bytes(unit)
+    out
+}
+
+/// True when the next piece has all sound and all pictures that belong before its start.
+fn Antenna.has_all_sound(a: Antenna) -> bool {
+    let pictures = i64.MIN
+    for f in a.flavors { if f.pictures.is_some() && f.alive { pictures = std.num.max(pictures, f.heard) } }
+    if pictures < a.open_at + LATE_PICTURES { return false }
+    pictures > a.open_at + LATE_SOUND || a.flavors.all({ f => f.pictures.is_some() || !f.alive || f.heard >= a.open_at + LATE_PICTURES })
+}
+
+fn Antenna.close_waiting(mut a: Antenna, mut out: Vec<Fresh>) {
+    let done = std.mem.replace(mut a.waiting, .None)
+    if move done is .Some(f) {
+        f.tail = a.open.clone()
+        out.push(move f)
+    }
+}

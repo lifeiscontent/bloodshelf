@@ -1,0 +1,347 @@
+/// The part of the HTTP API that is for TV: the channels, the guide, the recordings and the live streams.
+///
+/// The library of a person with limits has only what the owner chose. A live channel sends what it wants, thus it is for
+/// the household without those who have limits.
+namespace bloodshelf
+
+priv const TV_ROUTE: u32 = 96
+priv const GUIDE_ROUTE: u32 = 97
+priv const PROGRAMS_ROUTE: u32 = 98
+priv const NEW_SOURCE_ROUTE: u32 = 99
+priv const NO_SOURCE_ROUTE: u32 = 100
+priv const CHANNEL_ROUTE: u32 = 101
+priv const TUNE_ROUTE: u32 = 102
+priv const RECORD_ROUTE: u32 = 103
+priv const NO_RECORDING_ROUTE: u32 = 104
+priv const RULE_ROUTE: u32 = 105
+priv const NO_RULE_ROUTE: u32 = 106
+priv const LOGO_ROUTE: u32 = 107
+priv const PROGRAM_PICTURE_ROUTE: u32 = 108
+priv const LIVE_ROUTE: u32 = 109
+priv const LIVE_PICTURE_ROUTE: u32 = 110
+priv const LIVE_CONVERTED_ROUTE: u32 = 111
+priv const LIVE_SOUND_ROUTE: u32 = 112
+priv const LIVE_AAC_ROUTE: u32 = 113
+
+/// The times are seconds. `own_guide` is the address that the source names, and `guide` is the one that the owner chose.
+/// `hidden` is for channels that nobody wants to see. A recording is `waiting`, `now`, `stop`, `done`, `failed` or `no`:
+/// a person refused it.
+priv const TV: str = """
+CREATE TABLE tv_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, guide TEXT NOT NULL DEFAULT '', own_guide TEXT NOT NULL DEFAULT '', most INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL DEFAULT 0, guide_at INTEGER NOT NULL DEFAULT 0, trouble TEXT NOT NULL DEFAULT '', guide_trouble TEXT NOT NULL DEFAULT '');
+CREATE TABLE channels(id INTEGER PRIMARY KEY AUTOINCREMENT, source INTEGER NOT NULL, key TEXT NOT NULL, number TEXT NOT NULL, name TEXT NOT NULL, logo TEXT NOT NULL DEFAULT '', guide TEXT NOT NULL DEFAULT '', address TEXT NOT NULL, grp TEXT NOT NULL DEFAULT '', hd INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0, UNIQUE(source, key));
+CREATE TABLE programs(id INTEGER PRIMARY KEY AUTOINCREMENT, source INTEGER NOT NULL, guide TEXT NOT NULL, from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, title TEXT NOT NULL, part TEXT NOT NULL, plot TEXT NOT NULL, season INTEGER, episode INTEGER, year INTEGER, picture TEXT NOT NULL, genre TEXT NOT NULL, is_new INTEGER NOT NULL, film INTEGER NOT NULL);
+CREATE INDEX programs_at ON programs(source, guide, to_at);
+CREATE INDEX programs_named ON programs(title COLLATE NOCASE, to_at);
+CREATE TABLE recordings(id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL, title TEXT NOT NULL, part TEXT NOT NULL, from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, season INTEGER, episode INTEGER, year INTEGER, plot TEXT NOT NULL, film INTEGER NOT NULL, state TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, trouble TEXT NOT NULL DEFAULT '', rule INTEGER NOT NULL DEFAULT 0, person INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, UNIQUE(channel, from_at));
+CREATE TABLE tv_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL COLLATE NOCASE, channel INTEGER NOT NULL DEFAULT 0, only_new INTEGER NOT NULL DEFAULT 1, person INTEGER NOT NULL DEFAULT 0, UNIQUE(title, channel));
+CREATE TABLE tv_loved(person INTEGER NOT NULL, channel INTEGER NOT NULL, PRIMARY KEY(person, channel));
+CREATE TABLE tv_pictures(address TEXT PRIMARY KEY, at INTEGER NOT NULL, picture BLOB NOT NULL)
+"""
+
+priv const LONGEST_SPAN: i64 = 2 * DAY
+priv const MAX_LOGO: u64 = 4_194_304
+/// The server asks for the channels and the guide again after this number of seconds, or after a problem.
+priv const GUIDE_AGE: i64 = 12 * 3600
+priv const GUIDE_RETRY: i64 = 900
+
+/// A program on a channel. The times are seconds.
+@derive(std.Json, Eq, Show, sql.Row)
+pub struct TvProgram {
+    pub id: i64, pub channel: i64, pub from_at: i64, pub to_at: i64, pub title: str, pub part: str, pub plot: str, pub season: Option<i64>, pub episode: Option<i64>,
+    pub year: Option<i64>, pub has_picture: bool, pub genre: str, pub is_new: bool, pub film: bool,
+}
+
+/// `programs` has the program of now and the next one.
+@derive(std.Json, Eq, Show)
+pub struct TvChannel { pub id: i64, pub number: str, pub name: str, pub has_logo: bool, pub group: str, pub hd: bool, pub hidden: bool, pub loved: bool, pub programs: Vec<TvProgram> = [] }
+
+@derive(sql.Row)
+priv struct ChannelRow { id: i64, number: str, name: str, has_logo: bool, grp: str, hd: bool, hidden: bool, loved: bool }
+
+/// `clash` is true when other recordings need all tuners at that time. `item` is the video in the library.
+@derive(std.Json, Eq, Show, sql.Row)
+pub struct Recording {
+    pub id: i64, pub channel: i64, pub channel_name: str, pub from_at: i64, pub to_at: i64, pub title: str, pub part: str, pub plot: str, pub season: Option<i64>, pub episode: Option<i64>,
+    pub film: bool, pub state: str, pub size: i64, pub trouble: str, pub rule: i64, pub clash: bool, pub item: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show, sql.Row)
+pub struct TvRule { pub id: i64, pub title: str, pub channel: i64, pub only_new: bool }
+
+@derive(std.Json, Eq, Show, sql.Row)
+pub struct TvSource { pub id: i64, pub kind: str, pub name: str, pub address: str, pub guide: str, pub most: i64, pub channels: i64, pub programs: i64, pub seen_at: i64, pub guide_at: i64, pub trouble: str, pub guide_trouble: str }
+
+/// `allowed` is false for a person who gets no TV. Only the owner gets `sources`.
+@derive(std.Json, Eq, Show)
+pub struct TvHome { pub allowed: bool = true, pub channels: Vec<TvChannel> = [], pub recordings: Vec<Recording> = [], pub rules: Vec<TvRule> = [], pub sources: Vec<TvSource> = [] }
+
+@derive(std.Json)
+priv struct NewSource { address: str = "", guide: str = "" }
+
+/// Without one of them, it stays as it is.
+@derive(std.Json)
+priv struct ChannelChange { hidden: Option<bool> = .None, loved: Option<bool> = .None }
+
+/// A program from the guide, or the channel as it is now for some minutes.
+@derive(std.Json)
+priv struct NewRecording { program: i64 = 0, channel: i64 = 0, minutes: i64 = 0 }
+
+/// Follows the show of a program, on its channel or on all.
+@derive(std.Json)
+priv struct NewRule { program: i64, everywhere: bool = false, only_new: bool = true }
+
+/// The source, the time and the two programs that a channel has in the list.
+priv fn tv_home(v: Visitor, now: i64) -> TvHome needs { sql.Db } fails { sql.Error } {
+    let owner = v.role == "owner"
+    let out = TvHome {}
+    for c in sql"""
+        SELECT c.id, c.number, c.name, c.logo <> '' AS has_logo, c.grp, c.hd, c.hidden, l.channel IS NOT NULL AS loved FROM channels c LEFT JOIN tv_loved l ON l.channel = c.id AND l.person = ${v.person}
+        WHERE c.gone = 0 AND (c.hidden = 0 OR $owner = 1) ORDER BY c.source, c.at
+        """.query_as<ChannelRow>()? { out.channels.push(TvChannel { id: c.id, number: c.number.clone(), name: c.name.clone(), has_logo: c.has_logo, group: c.grp.clone(), hd: c.hd, hidden: c.hidden, loved: c.loved }) }
+    let places: std.Map<i64, u64> = std.Map.new<i64, u64>()
+    for n in 0..out.channels.len() { places.insert(out.channels[n].id, n) }
+    for p in programs_between(now, now + 12 * 3600)? {
+        let .Some(n) = places.get_cloned(p.channel) else { continue }
+        if out.channels[n].programs.len() < 2 { out.channels[n].programs.push(p.clone()) }
+    }
+    out.recordings = list_recordings(now)?
+    out.rules = sql"SELECT id, title, channel, only_new FROM tv_rules ORDER BY title".query_as<TvRule>()?
+    if owner {
+        out.sources = sql"""
+            SELECT id, kind, name, address, CASE WHEN guide = '' THEN '' ELSE guide END AS guide, most, (SELECT COUNT(*) FROM channels c WHERE c.source = s.id AND c.gone = 0) AS channels,
+            (SELECT COUNT(*) FROM programs p WHERE p.source = s.id) AS programs, seen_at, guide_at, trouble, guide_trouble FROM tv_sources s ORDER BY id
+            """.query_as<TvSource>()?
+    }
+    out
+}
+
+/// The programs of all channels that a part of this time has.
+priv fn programs_between(from: i64, to: i64) -> Vec<TvProgram> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT p.id, c.id AS channel, p.from_at, p.to_at, p.title, p.part, p.plot, p.season, p.episode, p.year, p.picture <> '' AS has_picture, p.genre, p.is_new, p.film
+        FROM channels c JOIN programs p ON p.source = c.source AND p.guide = c.guide WHERE c.gone = 0 AND c.guide <> '' AND p.to_at > $from AND p.from_at < $to ORDER BY c.source, c.at, p.from_at
+        """.query_as<TvProgram>()?
+}
+
+priv fn find_program(id: i64) -> Option<TvProgram> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT p.id, c.id AS channel, p.from_at, p.to_at, p.title, p.part, p.plot, p.season, p.episode, p.year, p.picture <> '' AS has_picture, p.genre, p.is_new, p.film
+        FROM programs p JOIN channels c ON p.source = c.source AND p.guide = c.guide AND c.gone = 0 WHERE p.id = $id ORDER BY c.hidden, c.hd DESC, c.at LIMIT 1
+        """.query_opt<TvProgram>()?
+}
+
+/// The recordings that wait, those of now, and those that are complete.
+priv fn list_recordings(now: i64) -> Vec<Recording> needs { sql.Db } fails { sql.Error } {
+    let all = sql"""
+        SELECT r.id, r.channel, COALESCE(c.name, '') AS channel_name, r.from_at, r.to_at, r.title, r.part, r.plot, r.season, r.episode, r.film, r.state, r.size, r.trouble, r.rule, 0 AS clash, i.id AS item
+        FROM recordings r LEFT JOIN channels c ON c.id = r.channel LEFT JOIN items i ON i.path = r.path AND i.missing = 0
+        WHERE r.hidden = 0 AND r.state <> 'no' AND (r.state NOT IN ('done', 'failed') OR r.from_at > ${now - 60 * DAY}) ORDER BY r.from_at, r.id
+        """.query_as<Recording>()?
+    let places = sql"SELECT c.id, c.source, s.most FROM channels c JOIN tv_sources s ON s.id = c.source WHERE s.most > 0 AND c.id IN (SELECT channel FROM recordings WHERE state IN ('waiting', 'now'))".query_as<PlaceRow>()?
+    let coming: Vec<u64> = [n for n in 0..all.len() if all[n].state is "waiting" | "now"]
+    for n in coming {
+        let .Some(own) = places.find({ p => p.id == all[n].channel }) else { continue }
+        // Two programs on one channel need one tuner. The earlier recording keeps its tuner.
+        let others: std.Set<i64> = std.Set.new()
+        for m in coming {
+            if m >= n || all[m].channel == all[n].channel || all[m].to_at + LATE <= all[n].from_at - EARLY { continue }
+            if places.find({ p => p.id == all[m].channel }) is .Some(o) { if o.source == own.source { let _ = others.insert(all[m].channel) } }
+        }
+        all[n].clash = others.len().to_i64() >= own.most
+    }
+    all
+}
+
+@derive(sql.Row, Copy)
+priv struct PlaceRow { id: i64, source: i64, most: i64 }
+
+@derive(sql.Row)
+priv struct StationRow { id: i64, name: str, address: str, source: i64, most: i64 }
+
+priv fn station_of(id: i64) -> Option<Station> needs { sql.Db } fails { sql.Error } {
+    let .Some(r) = sql"SELECT c.id, c.name, c.address, c.source, s.most FROM channels c JOIN tv_sources s ON s.id = c.source WHERE c.id = $id AND c.gone = 0".query_opt<StationRow>()? else { return .None }
+    .Some(Station { id: r.id, name: r.name.clone(), address: r.address.clone(), source: r.source, most: r.most })
+}
+
+/// Gives a picture from the internet. The server keeps it, thus the apps ask only the server.
+priv fn tv_picture(address: str, now: i64) -> http.Response needs { sql.Db, http.Client } fails { sql.Error } {
+    if address.is_empty() { return http.Response.no_content() }
+    let kept = sql"SELECT picture FROM tv_pictures WHERE address = $address AND (picture <> x'' OR at > ${now - DAY})".scalar_opt<Vec<u8>>()?
+    let picture: Vec<u8> = if kept is .Some(p) { p.clone() } else {
+        let got: Option<(str, Vec<u8>)> = try get_all(address, MAX_LOGO)
+        let good: Vec<u8> = if got is .Some((_, d)) && image_type(d).is_some() { d.clone() } else { [] }
+        let _ = sql"INSERT OR REPLACE INTO tv_pictures(address, at, picture) VALUES($address, $now, $good)".exec()?
+        good
+    }
+    let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
+    http.Response.bytes(200, picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=86400")
+}
+
+priv fn no_tv() -> http.Response { http.Response.error_json(403, "no_tv", "This person gets no live TV.") }
+
+priv fn bad_source(reason: str) -> http.Response { http.Response.error_json(409, "bad_source", "Bloodshelf found no channels: $reason.") }
+
+priv fn answer_tv(req: http.Request, v: Visitor) -> http.Response needs { Live, sql.Db, std.sys.Clock, http.Client } fails { sql.Error, BadMedia, std.sys.IoError } {
+    let now = now_ms() / 1000
+    let route = req.route_id()
+    if v.role == "guest" || is_limited(v.person)? { return if route == TV_ROUTE { http.Response.json(200, TvHome { allowed: false }) } else { no_tv() } }
+    match route {
+        TV_ROUTE => return http.Response.json(200, tv_home(v, now)?),
+        GUIDE_ROUTE => {
+            let (from, to) = (now, now + 6 * 3600)
+            // Without a list, the answer has all channels.
+            let wanted: std.Set<i64> = std.Set.new()
+            for pair in std.text.from_utf8_lossy(req.query()).split("&") {
+                let parts = pair.split("=")
+                if parts.len() != 2 { continue }
+                let n: Option<i64> = try std.num.parse_i64(parts[1])
+                if parts[0] == "from" { from = n ?? from } else if parts[0] == "to" { to = n ?? to } else if parts[0] == "channels" {
+                    for w in parts[1].split(",") { let c: Option<i64> = try std.num.parse_i64(w); let _ = wanted.insert(c ?? 0) }
+                }
+            }
+            let all = programs_between(from, std.num.min(to, from + LONGEST_SPAN))?
+            return http.Response.json(200, if wanted.is_empty() { all } else { [p.clone() for p in all if wanted.contains(p.channel)] })
+        },
+        PROGRAMS_ROUTE => {
+            let words = ""
+            std.url.decode_segment(req.param(0) ?? "", mut words) catch { std.Malformed { .. } => return not_found() }
+            return http.Response.json(200, sql"""
+                SELECT p.id, c.id AS channel, p.from_at, p.to_at, p.title, p.part, p.plot, p.season, p.episode, p.year, p.picture <> '' AS has_picture, p.genre, p.is_new, p.film
+                FROM programs p JOIN channels c ON p.source = c.source AND p.guide = c.guide AND c.gone = 0 AND c.hidden = 0
+                WHERE instr(lower(p.title), lower($words)) > 0 AND p.to_at > $now ORDER BY p.from_at, c.at LIMIT 200
+                """.query_as<TvProgram>()?)
+        },
+        NEW_SOURCE_ROUTE => {
+            if v.role != "owner" { return only_owner() }
+            let new = std.json.decode_bytes<NewSource>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            let guide = new.guide.trim()
+            if guide.len() > 0 && !guide.starts_with("http://") && !guide.starts_with("https://") { return bad_source("the address of a guide starts with http:// or https://") }
+            let mast = look_at_source(clean_address(new.address)) catch { BadMedia { reason } => return bad_source(reason) }
+            let id = keep_source(mast, guide, now)?
+            let _ = sql"UPDATE tv_sources SET guide_at = 0 WHERE id = $id".exec()?
+            return http.Response.json(201, tv_home(v, now)?)
+        },
+        RECORD_ROUTE => {
+            let new = std.json.decode_bytes<NewRecording>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            if new.program > 0 {
+                let .Some(p) = find_program(new.program)? else { return not_found() }
+                let own = p.clone()
+                if new.channel > 0 { own.channel = new.channel }
+                if own.to_at <= now || station_of(own.channel)?.is_none() { return not_found() }
+                let _ = add_recording(own, 0, v.person)?
+            } else {
+                let .Some(s) = station_of(new.channel)? else { return not_found() }
+                let minutes = std.num.clamp(new.minutes, 5, 720)
+                let _ = add_recording(TvProgram { id: 0, channel: s.id, from_at: now, to_at: now + minutes * 60, title: s.name.clone(), part: "", plot: "", season: .None, episode: .None, year: .None, has_picture: false, genre: "", is_new: true, film: false }, 0, v.person)?
+            }
+            return http.Response.json(201, list_recordings(now)?)
+        },
+        RULE_ROUTE => {
+            let new = std.json.decode_bytes<NewRule>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            let .Some(p) = find_program(new.program)? else { return not_found() }
+            if sql"SELECT COUNT(*) FROM tv_rules".scalar<i64>()? >= MOST_RULES { return http.Response.error_json(409, "too_many", "Stop to follow a different show first.") }
+            let _ = sql"INSERT INTO tv_rules(title, channel, only_new, person) VALUES(${p.title}, ${if new.everywhere { 0 } else { p.channel }}, ${new.only_new}, ${v.person}) ON CONFLICT(title, channel) DO UPDATE SET only_new = excluded.only_new".exec()?
+            follow_rules(now)?
+            return http.Response.json(201, tv_home(v, now)?)
+        },
+        _ => {},
+    }
+    let .Some(id) = item_id(req) else { return not_found() }
+    let done = match route {
+        NO_SOURCE_ROUTE => {
+            if v.role != "owner" { return only_owner() }
+            drop_source(id)?
+        },
+        CHANNEL_ROUTE => {
+            let new = std.json.decode_bytes<ChannelChange>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            if new.hidden is .Some(h) {
+                if v.role != "owner" { return only_owner() }
+                let _ = sql"UPDATE channels SET hidden = $h WHERE id = $id".exec()?
+            }
+            if new.loved is .Some(l) { let _ = if l { sql"INSERT OR IGNORE INTO tv_loved(person, channel) VALUES(${v.person}, $id)".exec()? } else { sql"DELETE FROM tv_loved WHERE person = ${v.person} AND channel = $id".exec()? } }
+            true
+        },
+        NO_RECORDING_ROUTE => drop_recording(id)?,
+        NO_RULE_ROUTE => {
+            let _ = sql"DELETE FROM recordings WHERE rule = $id AND state = 'waiting'".exec()?
+            sql"DELETE FROM tv_rules WHERE id = $id".exec()? > 0
+        },
+        TUNE_ROUTE => {
+            let .Some(s) = station_of(id)? else { return not_found() }
+            return http.Response.json(200, Live.tune(s, false))
+        },
+        LOGO_ROUTE => return tv_picture(sql"SELECT logo FROM channels WHERE id = $id".scalar_opt<str>()? ?? "", now)?,
+        PROGRAM_PICTURE_ROUTE => return tv_picture(sql"SELECT picture FROM programs WHERE id = $id".scalar_opt<str>()? ?? "", now)?,
+        LIVE_ROUTE => {
+            let .Some(text) = Live.film(id, std.text.from_utf8_lossy(req.query()) == "screen=sdr") else { return not_found() }
+            return playlist(text)
+        },
+        _ => {
+            let track: Option<u64> = try std.num.parse_u64(req.param(1) ?? "")
+            let kind: StreamKind = match route {
+                LIVE_PICTURE_ROUTE => .Picture,
+                LIVE_CONVERTED_ROUTE => .Converted { lines: track ?? 0 },
+                LIVE_SOUND_ROUTE => .Sound { track: track ?? std.u64.MAX },
+                _ => .Aac { track: track ?? std.u64.MAX },
+            }
+            let name = (if route == LIVE_PICTURE_ROUTE { req.param(1) } else { req.param(2) }) ?? ""
+            if name == "list.m3u8" {
+                let .Some(text) = Live.list(id) else { return not_found() }
+                return playlist(text).with_header("Cache-Control", "no-store")
+            }
+            let .Some(bytes) = Live.part(id, kind, name)? else { return not_found() }
+            return segment_response(move bytes)
+        },
+    }
+    if done { http.Response.no_content() } else { not_found() }
+}
+
+/// Keeps the channels and the guide new while the server runs.
+priv fn keep_guides() needs { http.Client, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sql.Db } {
+    loop {
+        let now = now_ms() / 1000
+        try { for s in sources()? { refresh_source(s, now)? } } catch { e => say("error: cannot keep the guide: ${std.text.show(e)}") }
+        for _ in 0..5u64 { std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return } }
+    }
+}
+
+/// True when it is time to ask again.
+priv fn is_old(at: i64, trouble: str, now: i64) -> bool { now - at > (if trouble.is_empty() { GUIDE_AGE } else { GUIDE_RETRY }) }
+
+priv fn refresh_source(s: SourceRow, now: i64) needs { http.Client, sql.Db } fails { sql.Error } {
+    if is_old(s.seen_at, s.trouble, now) {
+        let trouble = ""
+        let mast: Option<Mast> = .None
+        try { mast = .Some(look_at_source(s.address)?) } catch { BadMedia { reason } => { trouble = reason.clone() } }
+        if mast is .Some(m) { let _ = keep_source(m, "", now)? } else { let _ = sql"UPDATE tv_sources SET seen_at = $now, trouble = $trouble WHERE id = ${s.id}".exec()? }
+    }
+    if !is_old(s.guide_at, s.guide_trouble, now) { return }
+    let address = if s.guide.len() > 0 { s.guide.clone() } else { sql"SELECT own_guide FROM tv_sources WHERE id = ${s.id}".scalar_opt<str>()? ?? "" }
+    if address.is_empty() { return }
+    let wanted = sql"SELECT id, number, name, guide, logo FROM channels WHERE source = ${s.id} AND gone = 0 ORDER BY at".query_as<KnownChannel>()?
+    let trouble = ""
+    let programs = get_guide(address, mut wanted, now) catch { BadMedia { reason } => { trouble = reason.clone(); [] } }
+    if trouble.len() > 0 { let _ = sql"UPDATE tv_sources SET guide_at = $now, guide_trouble = $trouble WHERE id = ${s.id}".exec()? } else { keep_guide(s.id, wanted, programs, now)? }
+    let _ = sql"DELETE FROM tv_pictures WHERE at < ${now - 30 * DAY}".exec()?
+}
+
+priv fn add_tv_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/tv", TV_ROUTE)?
+    b.add(.Get, "/api/tv/guide", GUIDE_ROUTE)?
+    b.add(.Get, "/api/tv/programs/{words}", PROGRAMS_ROUTE)?
+    b.add(.Post, "/api/tv/sources", NEW_SOURCE_ROUTE)?
+    b.add(.Delete, "/api/tv/sources/{id}", NO_SOURCE_ROUTE)?
+    b.add(.Put, "/api/tv/channels/{id}", CHANNEL_ROUTE)?
+    b.add(.Post, "/api/tv/channels/{id}/tune", TUNE_ROUTE)?
+    b.add(.Post, "/api/tv/recordings", RECORD_ROUTE)?
+    b.add(.Delete, "/api/tv/recordings/{id}", NO_RECORDING_ROUTE)?
+    b.add(.Post, "/api/tv/rules", RULE_ROUTE)?
+    b.add(.Delete, "/api/tv/rules/{id}", NO_RULE_ROUTE)?
+    b.add(.Get, "/tv/logo/{id}", LOGO_ROUTE)?
+    b.add(.Get, "/tv/picture/{id}", PROGRAM_PICTURE_ROUTE)?
+    b.add(.Get, "/live/{id}/film.m3u8", LIVE_ROUTE)?
+    b.add(.Get, "/live/{id}/picture/{part}", LIVE_PICTURE_ROUTE)?
+    b.add(.Get, "/live/{id}/converted/{lines}/{part}", LIVE_CONVERTED_ROUTE)?
+    b.add(.Get, "/live/{id}/sound/{track}/{part}", LIVE_SOUND_ROUTE)?
+    b.add(.Get, "/live/{id}/aac/{track}/{part}", LIVE_AAC_ROUTE)?
+}

@@ -1,0 +1,232 @@
+/// Takes channels from a tuner in the home, or from an address on the internet. A tuner sends MPEG-TS without an end.
+/// Many addresses on the internet are a list of short files, which grows.
+namespace bloodshelf
+
+priv const MOST_REDIRECTS: u64 = 5
+/// A list that changes its address at each step must not go on for ever.
+priv const MOST_LISTS: u64 = 3
+priv const BUSY_TUNER: str = "all tuners are in use"
+priv const BUSY_TRIES: u64 = 25
+priv const MAX_LIST: u64 = 4_194_304
+priv const MAX_LIST_PART: u64 = 134_217_728
+/// A tuner that says nothing for this time has no signal.
+priv const SILENT_MS: u64 = 12_000
+
+/// Gives the full address of `other`, which a server named in its answer from `base`.
+pub fn join_address(base: str, other: str) -> str {
+    if other.starts_with("http://") || other.starts_with("https://") { return other.clone() }
+    let scheme_end = (base.find("://") ?? 0) + 3
+    if other.starts_with("//") { return "${base[0..scheme_end - 2]}$other" }
+    let rest = base[scheme_end..base.len()]
+    let host_end = scheme_end + (rest.find("/") ?? rest.len())
+    if other.starts_with("/") { return "${base[0..host_end]}$other" }
+    let end = base.len()
+    for mark in ["?", "#"] { end = base[0..end].find(mark) ?? end }
+    while end > host_end && base.byte(end - 1) != '/' { end -= 1 }
+    if end <= host_end { "${base[0..host_end]}/$other" } else { "${base[0..end]}$other" }
+}
+
+/// The reason in few words, without the address. An address can have a password.
+priv fn why(e: http.ClientError) -> str {
+    match e.status() { .Some(s) => "it answered with the status $s", .None => "there is no connection" }
+}
+
+/// Opens an address, and follows the server to other addresses. It gives the last address too.
+priv fn open_address(address: str) -> (str, http.OpenedResponse) needs { http.Client } fails { BadMedia } {
+    let at = address.clone()
+    for _ in 0..MOST_REDIRECTS {
+        let wait = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: http.ClientTimeout.streaming().total_ms, idle_ms: SILENT_MS }
+        let ask = http.ClientRequest.get(at).with_timeout(wait).with_max_response_bytes(std.u64.MAX)
+        let res = http.Client.open(ask) catch { e => fail BadMedia { reason: why(e) } }
+        if res.status >= 300 && res.status < 400 {
+            let to = res.header("location") ?? ""
+            res.close_quiet()
+            if to.is_empty() { fail BadMedia { reason: "it leads to no address" } }
+            at = join_address(at, to)
+            continue
+        }
+        if res.status != 200 {
+            let (status, told) = (res.status, res.header("x-hdhomerun-error") ?? "")
+            res.close_quiet()
+            fail BadMedia { reason: if told.contains("805") || status == 503 { BUSY_TUNER.clone() } else if told.contains("807") { "the tuner has no signal for this channel" } else if told.contains("811") { "the channel has a lock" } else { "it answered with the status $status" } }
+        }
+        return (at, move res)
+    }
+    fail BadMedia { reason: "it leads to too many other addresses" }
+}
+
+/// Gets a complete small answer.
+priv fn get_all(address: str, most: u64) -> (str, Vec<u8>) needs { http.Client } fails { BadMedia } {
+    let (at, res) = open_address(address)?
+    let (_, _, body) = res.into_parts()
+    let out: Vec<u8> = []
+    let trouble = ""
+    loop {
+        let chunk: Option<http.ClientBodyChunk> = try http.Client.read_body(mut body, 65_536)
+        let .Some(c) = move chunk else { trouble = "the connection stopped"; break }
+        out.push_bytes(c.data)
+        if out.len() > most { trouble = "the answer is too large" }
+        if c.done || trouble.len() > 0 { break }
+    }
+    body.close_quiet()
+    if trouble.len() > 0 { fail BadMedia { reason: trouble } }
+    (at, move out)
+}
+
+/// A short file of a list, and its length in seconds.
+@derive(Eq, Show)
+priv struct ListPart { number: u64, address: str, seconds: f64 }
+
+@derive(Eq, Show)
+priv struct ChannelList { parts: Vec<ListPart> = [], ended: bool = false, locked: bool = false, wait: f64 = 6.0, better: str = "" }
+
+/// Reads a list of short files. If it is a list of qualities, `better` is the address of the best one.
+priv fn read_list(text: str, base: str) -> ChannelList {
+    let out = ChannelList {}
+    let (number, seconds, speed, best): (u64, f64, i64, i64) = (0, 0.0, -1, -1)
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { let n: Option<u64> = try std.num.parse_u64(line[22..line.len()]); number = n ?? 0 }
+        if line.starts_with("#EXT-X-TARGETDURATION:") { let n: Option<f64> = try std.num.parse_f64(line[22..line.len()]); out.wait = n ?? 6.0 }
+        if line.starts_with("#EXT-X-KEY:") && !line.contains("METHOD=NONE") { out.locked = true }
+        if line == "#EXT-X-ENDLIST" { out.ended = true }
+        if line.starts_with("#EXTINF:") { let n: Option<f64> = try std.num.parse_f64(line[8..line.find(",") ?? line.len()].trim()); seconds = n ?? 0.0 }
+        if line.starts_with("#EXT-X-STREAM-INF:") {
+            let at = line.find("BANDWIDTH=") ?? line.len()
+            let value = line[std.num.min(at + 10, line.len())..line.len()]
+            let n: Option<i64> = try std.num.parse_i64(value[0..value.find(",") ?? value.len()])
+            speed = n ?? 0
+        }
+        if line.is_empty() || line.starts_with("#") { continue }
+        if speed >= 0 {
+            if speed > best { best = speed; out.better = join_address(base, line) }
+            speed = -1
+        } else {
+            out.parts.push(ListPart { number, address: join_address(base, line), seconds })
+            number += 1
+        }
+    }
+    out
+}
+
+/// Gives the new pieces to `Live`. The result is the number of them.
+priv fn hand_over(station: Station, mut a: Antenna, bytes: [u8], mut cut: bool) -> u64 needs { Live } fails { BadMedia } {
+    let count: u64 = 0
+    for f in move a.take(bytes)? {
+        Live.put(station.id, f, cut) catch { std.sys.IoError { kind, .. } => fail BadMedia { reason: "the server cannot keep it: ${std.text.show(kind)}" } }
+        cut = false
+        count += 1
+    }
+    if a.is_locked() { fail BadMedia { reason: "the channel has a lock" } }
+    count
+}
+
+/// Takes a list of short files until nobody wants the channel. The result is the number of pieces.
+priv fn receive_list(station: Station, first: str, move text: str, mut a: Antenna, mut cut: bool, mut pieces: u64) needs { Live, http.Client, std.tasks.Tasks } fails { BadMedia } {
+    let address = first.clone()
+    let list = read_list(text, address)
+    for _ in 0..MOST_LISTS {
+        if list.better.is_empty() { break }
+        let (at, d) = get_all(list.better, MAX_LIST)?
+        address = at
+        list = read_list(std.text.from_utf8_lossy(d), address)
+    }
+    // The short files come one at a time. A player must not expect something new before the next one is there.
+    if list.parts.len() > 0 { a.least = std.num.max(LEAST_PIECE, (list.parts[0].seconds * 0.9 * TICKS_A_SECOND.to_f64()).to_i64()) }
+    // A player starts close to the end.
+    let next = if list.parts.is_empty() { 0u64 } else if list.ended { list.parts[0].number } else { list.parts[list.parts.len().saturating_sub(3)].number }
+    loop {
+        if list.locked { fail BadMedia { reason: "the channel has a lock" } }
+        let new = false
+        for p in list.parts {
+            if p.number < next { continue }
+            if !Live.goes_on(station.id) { return }
+            let (_, d) = get_all(p.address, MAX_LIST_PART)?
+            pieces += hand_over(station, mut a, d, mut cut)?
+            next = p.number + 1
+            new = true
+        }
+        if list.ended || !Live.goes_on(station.id) { return }
+        let wait = std.f64.clamp(if new { list.wait } else { list.wait / 2.0 }, 0.5, 15.0)
+        std.tasks.sleep(std.time.Duration { ns: (wait * 1_000_000_000.0).to_i64() }) catch { std.tasks.Cancelled { .. } => return }
+        let (_, d) = get_all(address, MAX_LIST)?
+        list = read_list(std.text.from_utf8_lossy(d), address)
+        // The server started its numbers again.
+        if list.parts.len() > 0 && list.parts[list.parts.len() - 1].number + 1 < next { next = list.parts[0].number }
+    }
+}
+
+/// Takes the channel until nobody wants it, or the connection stops.
+priv fn receive_once(station: Station, mut pieces: u64) needs { Live, http.Client, std.tasks.Tasks } fails { BadMedia } {
+    let before = Live.time_of(station.id)
+    let a = if before > 0 { Antenna { lead: before + CUT_STEP } } else { Antenna {} }
+    let cut = before > 0
+    let (at, res) = open_address(station.address)?
+    let kind = std.text.ascii_lower_str(res.header("content-type") ?? "")
+    let (_, _, body) = res.into_parts()
+    let trouble = ""
+    let list: Vec<u8> = []
+    let is_list = false
+    let first = true
+    loop {
+        let chunk: Option<http.ClientBodyChunk> = try http.Client.read_body(mut body, GULP)
+        let .Some(c) = move chunk else { trouble = "the tuner stopped"; break }
+        if first && c.data.len() > 0 {
+            first = false
+            if kind.contains("mpegurl") || c.data.len() >= 7 && std.text.from_utf8_lossy(c.data[0..7]) == "#EXTM3U" { is_list = true }
+        }
+        if is_list {
+            list.push_bytes(c.data)
+            if list.len() > MAX_LIST { trouble = "the answer is too large"; break }
+        } else {
+            try { pieces += hand_over(station, mut a, c.data, mut cut)? } catch { BadMedia { reason } => { trouble = reason.clone() } }
+            if trouble.len() > 0 || !Live.goes_on(station.id) { break }
+        }
+        if c.done { if !is_list { trouble = "the tuner stopped" }; break }
+    }
+    body.close_quiet()
+    if trouble.len() > 0 { fail BadMedia { reason: trouble } }
+    if is_list { receive_list(station, at, std.text.from_utf8_lossy(list), mut a, mut cut, mut pieces)? }
+}
+
+/// Waits for channels that people want, and takes them from their tuners. Some of these run at the same time.
+priv fn receive_tv() needs { Live, http.Client, std.tasks.Tasks } {
+    loop {
+        let .Some(station) = Live.claim() else {
+            std.tasks.sleep(TUNE_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+            continue
+        }
+        let tries: u64 = 0
+        while Live.goes_on(station.id) {
+            let pieces: u64 = 0
+            let trouble = "the channel ended"
+            receive_once(station, mut pieces) catch { BadMedia { reason } => { trouble = reason.clone() } }
+            tries = if pieces > 0 { 1 } else { tries + 1 }
+            // A person who changed the channel waits for the tuner of the old one, which ends its connection now.
+            let busy = trouble == BUSY_TUNER
+            if tries >= (if busy { BUSY_TRIES } else { MOST_TRIES }) || trouble.contains("lock") { Live.stop(station.id, trouble); break }
+            std.tasks.sleep(if busy { TUNE_PAUSE } else { APP_PAUSE }) catch { std.tasks.Cancelled { .. } => return }
+        }
+    }
+}
+
+/// Keeps the connections to the tuners.
+priv fn receive_all() needs { Live, http.Client, std.tasks.Tasks } {
+    receive_more(RECEIVERS - 1)
+}
+
+/// Runs the work `more` times beside itself.
+priv fn receive_more(more: u64) needs { Live, http.Client, std.tasks.Tasks } {
+    if more == 0 { receive_tv(); return }
+    scope {
+        let other = fork { receive_tv() }
+        defer std.tasks.Task.cancel(move other)
+        receive_more(more - 1)
+    }
+}
+
+/// Makes the directory for the pieces. Those of the last time have no list, thus they go.
+priv fn make_live_directory(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    for e in std.sys.Fs.list(dir)? { if e.kind == .File && (e.name.ends_with(".ts") || e.name.ends_with(".ts.tail")) { std.sys.Fs.remove(std.path.join(dir, e.name))? } }
+}

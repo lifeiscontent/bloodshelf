@@ -1,6 +1,6 @@
 # Bloodshelf
 
-Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music, photos and home videos now, live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
+Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music, photos and home videos. With a tuner or a list of channels, it also plays and records live TV. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
@@ -61,6 +61,14 @@ For photos, each directory is an album. The date comes from the camera, or from 
 
 To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
+## Live TV
+
+Open your account page and push "Add channels". Bloodshelf finds an [HDHomeRun](https://www.silicondust.com) tuner in your home network without an address. For other channels, give the address of an M3U list. The guide comes from the tuner, from the list, or from an XMLTV address, which can end with `.gz`. Only the owner can add channels, and guests do not see them.
+
+Recordings go in the directory `Recordings` of your media directory, and they are in the library after their end. The server starts one minute early and stops two minutes late. It stops with a message when the disk is full. The channels that people watch use up to some gigabytes beside the database, and the server removes them after that.
+
+Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the tests, but not yet with a real tuner. If yours does not work, [open an issue](https://github.com/lifeiscontent/bloodshelf/issues).
+
 ## What it does
 
 - It plays MP4, MOV, MKV, WebM, AVI, MPEG-TS, M2TS, MPEG and VOB files. The pictures can be H.264, HEVC, AV1, VP9, VP8, MPEG-4 (DivX and Xvid), MPEG-2, MPEG-1 or Motion JPEG. It changes the pictures or the sound when a device cannot play them, and it repairs the lines of old interlaced recordings.
@@ -73,6 +81,8 @@ To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to
 - It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
 - Each person makes their own playlists, with songs or with films and episodes. Songs can repeat, mix, and play next or last. The music page shows one genre when you choose it.
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
+- It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
+- It records a program, or each new episode of a series. It does not record an episode again that it has.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.
@@ -97,8 +107,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 ## What it cannot do yet
 
-- It has no live TV.
-- The web app has no music and no photos, and the keys for media on the keyboard of a Mac do not work yet.
+- The web app has no music, no photos and no live TV, and the keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.

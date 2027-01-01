@@ -221,11 +221,35 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, c: Work, w: f32, under: str)
 
 /// One line of text. It is cut where the space ends.
 priv fn line_of(mut v: ui.View<Msg>, key: str, text: str, w: f32, font: ui.Font, color: ui.Color) {
-    // The mean width of a letter is about half of the size.
-    let most = (w / (font.size_pt * 0.53)).to_u64()
-    let short = text.clone()
-    if text.len() > most { short = shorten_hard(text, most) }
-    write(mut v, key, short, font, color)
+    write(mut v, key, fit(text, w / font.size_pt), font, color)
+}
+
+/// Cuts a text to a width. The unit is the size of the letters.
+priv fn fit(text: str, room: f32) -> str {
+    let (out, used, all) = ("", 0.0f32, 0.0f32)
+    for c in text.chars() { all += letter_wide(c) }
+    if all <= room { return text.clone() }
+    for c in text.chars() {
+        used += letter_wide(c)
+        // The sign at the end needs its room too.
+        if used > room - 0.9 { break }
+        out.push_char(c)
+    }
+    "${out.trim()}…"
+}
+
+/// About the width of a bold letter. Blood cannot keep a text on one line, thus this is more than the real width.
+priv fn letter_wide(c: std.text.Char) -> f32 {
+    // A mark above or below a letter.
+    if std.text.char_width(c) == 0 { return 0.0 }
+    match c {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.29,
+        ' ' | 't' | 'f' | 'r' | '(' | ')' | '-' | '/' => 0.38,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '…' => 0.92,
+        n if n >= 'A' && n <= 'Z' => 0.69,
+        n if n > '\u{2e7f}' => 1.02,
+        _ => 0.59,
+    }
 }
 
 priv fn shorten_hard(text: str, most: u64) -> str {
@@ -250,8 +274,8 @@ priv fn one_line(text: str) -> str { text.replace("\r", "").replace("\n\n", " ")
 /// The bar at the top: the places of the app, the search and the person.
 priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page>) {
     let phone = is_phone(size)
-    let sub = page is .Some(.Album { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. }) || page is .Some(.Form { .. }) || page is .Some(.Match { .. }) || s.pages.len() > 1
-    let over = (page is .None && !at_music(s) && !at_photos(s)) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. })
+    let sub = page is .Some(.Album { .. }) || page is .Some(.Program { .. }) || page is .Some(.Channel { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. }) || page is .Some(.Form { .. }) || page is .Some(.Match { .. }) || s.pages.len() > 1
+    let over = (page is .None && !at_music(s) && !at_photos(s) && !at_tv(s)) || page is .Some(.Program { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. })
     // A picture can be light, thus a shade goes from the bar down to the picture.
     if over {
         let shade = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(0.0)), gradient: .Some(ui.Gradient { from: GROUND.with_alpha(0.93), to: GROUND.with_alpha(0.0), vertical: true }) })
@@ -270,7 +294,11 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
             v.spacer("space-0", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         }
         // The places need the full width of a phone when there are four of them.
-        let crowded = phone && s.shelves.len() > 0 && s.music.len() > 0 && s.albums.len() > 0
+        let tv = s.tv.home.channels.len() > 0
+        let count: u64 = 0
+        for on in [s.shelves.len() > 0, s.shelves.len() > 0, s.music.len() > 0, s.albums.len() > 0, tv] { if on { count += 1 } }
+        let crowded = phone && count > 3
+        let tight = phone && count > 4
         if !crowded { mark(mut v, if phone { 20.0 } else { 18.0 }) }
         if !phone {
             v.spacer("space-1", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
@@ -281,12 +309,13 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
         let music = at_music(s)
         let photos = at_photos(s)
         // A library with only music or photos needs no other places.
-        if s.shelves.len() > 0 || (s.music.is_empty() && s.albums.is_empty()) {
-            place(mut v, "tonight", "Tonight", page.is_none(), phone || s.touch, .Tonight)
-            place(mut v, "library", "Library", library, phone || s.touch, .Library)
+        if s.shelves.len() > 0 || (s.music.is_empty() && s.albums.is_empty() && !tv) {
+            place(mut v, "tonight", "Tonight", page.is_none(), phone || s.touch, tight, .Tonight)
+            place(mut v, "library", "Library", library, phone || s.touch, tight, .Library)
         }
-        if s.music.len() > 0 { place(mut v, "music", "Music", music, phone || s.touch, .Music) }
-        if s.albums.len() > 0 { place(mut v, "photos", "Photos", photos, phone || s.touch, .Photos) }
+        if tv { place(mut v, "tv-place", "TV", at_tv(s), phone || s.touch, tight, .Tv) }
+        if s.music.len() > 0 { place(mut v, "music", "Music", music, phone || s.touch, tight, .Music) }
+        if s.albums.len() > 0 { place(mut v, "photos", "Photos", photos, phone || s.touch, tight, .Photos) }
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
         // The page of a film has its own button.
         if s.viewings.len() > 0 && !(page is .Some(.Details { .. }) || page is .Some(.Show { .. })) {
@@ -296,7 +325,7 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
                 v.spacer("space-4", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
             }
         }
-        if page == .Some(.Listening) {} else if !phone { search_field(mut v, s, 240.0, if s.touch { 38.0 } else { 32.0 }, if s.touch { 15.0 } else { 13.0 }, if over { ui.Color.from_rgb(0x111012, 0.82) } else { LIFT2 }) } else if !library && !music && !photos && !crowded { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
+        if page == .Some(.Listening) {} else if !phone { search_field(mut v, s, 240.0, if s.touch { 38.0 } else { 32.0 }, if s.touch { 15.0 } else { 13.0 }, if over { ui.Color.from_rgb(0x111012, 0.82) } else { LIFT2 }) } else if !library && !music && !photos && !at_tv(s) && !crowded { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
         v.spacer("space-3", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         v.row("you", ui.Box.hug()) { mut v =>
             v.on_click(.Account)
@@ -306,18 +335,18 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
     }
 }
 
-priv fn place(mut v: ui.View<Msg>, key: str, text: str, on: bool, phone: bool, move msg: Msg) {
+priv fn place(mut v: ui.View<Msg>, key: str, text: str, on: bool, phone: bool, tight: bool, move msg: Msg) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: if phone { 34.0 } else { 28.0 } }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: if phone { 34.0 } else { 28.0 } }, align: .Center, pad: ui.Insets.xy(if tight { 6.0 } else { 11.0 }, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(text)
-        write(mut v, "text", text, face(MEDIUM, if phone { 15.5 } else { 14.0 }), if on { INK } else { TEXT })
+        write(mut v, "text", text, face(MEDIUM, if tight { 15.0 } else if phone { 15.5 } else { 14.0 }), if on { INK } else { TEXT })
     }
 }
 
 /// The field for a search. A letter in it opens the library.
 priv fn search_field(mut v: ui.View<Msg>, s: State, w: f32, h: f32, size: f32, fill: ui.Color) {
-    let text = if at_music(s) { s.music_text.clone() } else if at_photos(s) { s.photo_text.clone() } else if s.walls.len() > 0 && s.walls[s.walls.len() - 1].group is .Search { text } { text.clone() } else { "" }
+    let text = if at_music(s) { s.music_text.clone() } else if at_photos(s) { s.photo_text.clone() } else if at_tv(s) { s.tv.text.clone() } else if s.walls.len() > 0 && s.walls[s.walls.len() - 1].group is .Search { text } { text.clone() } else { "" }
     let st = v.style(ui.Style { bg: .Some(fill), radius: 9.0, pad: insets(h, 0.0, 10.0, 0.0), color: .Some(if text.is_empty() { QUIET } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, size) })
     v.stack("search", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         v.field("field", "Search", text, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }, { move text => .Search { text } })
@@ -331,5 +360,5 @@ priv fn search_field(mut v: ui.View<Msg>, s: State, w: f32, h: f32, size: f32, f
 /// The place of the field for a search.
 pub fn search_place(s: State) -> ui.Id {
     let root = ui.key("root")
-    (if is_phone(s.size) { (if at_music(s) { music_place() } else if at_photos(s) { photos_place(0) } else { root.child("wall-${s.opened}") }).child("top") } else { root.child("bar") }).child("search").child("field")
+    (if is_phone(s.size) { (if at_music(s) { music_place() } else if at_photos(s) { photos_place(0) } else if at_tv(s) { tv_field() } else { root.child("wall-${s.opened}") }).child("top") } else { root.child("bar") }).child("search").child("field")
 }

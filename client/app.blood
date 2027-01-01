@@ -3,7 +3,7 @@
 namespace bloodshelf_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
 
 @derive(Copy, Eq, Show)
 pub enum Menu { None, Genre, Sort }
@@ -142,11 +142,27 @@ pub enum Msg {
     Slides
     /// Hides or shows what is above the photo.
     Bare
+    /// Goes to the channels, and to one part of that page.
+    Tv
+    TvPart { part: TvPart }
+    Group { name: str }
+    Watching { channel: i64 }
+    Channel { id: i64 }
+    Program { id: i64 }
+    /// Moves the guide to the side: by points, by seconds, or back to now.
+    RollGuide { by: f32 }
+    GuideBy { seconds: f64 }
+    GuideNow
+    RecordNow { channel: i64 }
+    /// Goes to the newest picture of the channel, or to a different channel.
+    GoLive
+    Zap { by: i64 }
+    Change1 { deed: Deed }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId, pub shape: f32 = 1.0 }
@@ -173,6 +189,14 @@ pub struct Playing {
     pub cues: Vec<Cue> = [],
     pub choices: bool = false,
     pub qualities: Vec<Quality> = [],
+    /// The channel that plays, or 0 for a video of the library.
+    pub channel: i64 = 0,
+    /// The time of the day of the picture on the screen, and the ends of what the player can play. See `air_place`.
+    pub at: f64 = 0.0,
+    pub early: f64 = 0.0,
+    pub late: f64 = 0.0,
+    /// The channels that use all tuners.
+    pub busy: Vec<str> = [],
 }
 
 /// The page that corrects the details of an item.
@@ -331,6 +355,7 @@ pub struct State {
     pub photo_text: str = "",
     /// The photo on the full window, or nothing.
     pub viewer: Vec<Viewer> = [],
+    pub tv: Tv = Tv {},
     pub together: Together = Together {},
     /// The viewings that the person can join, and the time of the next question about them.
     pub viewings: Vec<OpenViewing> = [],
@@ -477,9 +502,10 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .Account | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo => {},
+            .Player | .Account | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {},
         }
     }
+    want_tv(mut out, s)
     want_photos(mut out, s)
     want_covers(mut out, s)
     want_lists(mut out, s)
@@ -527,6 +553,7 @@ pub fn ids_with(h: Home, id: i64) -> Vec<i64> {
 priv fn leave_pages(mut s: State) {
     end_edit(mut s)
     s.viewer.clear()
+    s.tv.opened.clear()
     s.pages.clear()
     s.walls.clear()
     s.menu = .None
@@ -608,7 +635,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if stage_at(s) is .Some(at) { out.push(s.shelves[at.0].works[at.1].id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {} }
     }
     out
 }
@@ -627,6 +654,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let last: Option<Page> = try s.pages.pop()
             if last is .Some(.Player) { s.orders.push(.Close) }
             if last is .Some(.Photo) { s.viewer.clear() }
+            if last is .Some(.Program { id }) { s.tv.opened.retain({ p => p.id != id }) }
             if last is .Some(.Wall { .. }) {
                 if s.walls.len() > 0 { s.walls.truncate(s.walls.len() - 1) }
                 s.wall_at = 0.0
@@ -674,6 +702,63 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             wake(mut s)
         },
+        .Jump { by } if s.film.len() > 0 && s.film[0].channel != 0 => {
+            let to = s.film[0].position + by.to_f64()
+            seek_air(mut s, to)
+            wake(mut s)
+        },
+        .Seek { part } if s.film.len() > 0 && s.film[0].channel != 0 => {
+            let (from, to) = air_span(s, s.film[0])
+            let place = s.film[0].position + from + (to - from) * part.to_f64() - s.film[0].at
+            seek_air(mut s, place)
+            wake(mut s)
+        },
+        .GoLive => {
+            if s.film.len() > 0 {
+                let to = s.film[0].late
+                seek_air(mut s, to)
+                if !s.film[0].playing { s.film[0].playing = true; s.orders.push(.Play) }
+            }
+            wake(mut s)
+        },
+        .Zap { by } => change_channel(mut s, by),
+        .Tv => {
+            leave_pages(mut s)
+            s.tv.text = ""
+            s.tv.from = 0.0
+            fill_tv(mut s)
+            s.pages.push(.Tv)
+            s.orders.push(.Tv)
+        },
+        .TvPart { part } => {
+            s.tv.next_at = 0.0
+            s.tv.part = part
+            s.tv.text = ""
+            s.wall_at = 0.0
+            fill_tv(mut s)
+        },
+        .Group { name } => {
+            s.menu = .None
+            s.tv.group = name.clone()
+            fill_tv(mut s)
+        },
+        .Watching { channel } => watch_channel(mut s, channel),
+        .Channel { id } => s.pages.push(.Channel { id }),
+        .Program { id } => { if find_program(s, id) is .Some(p) { open_program(mut s, p) } },
+        .RollGuide { by } => { let _ = roll_guide(mut s, by) },
+        .GuideBy { seconds } => {
+            s.tv.held = false
+            s.tv.from = guide_from(s) + seconds
+        },
+        .GuideNow => {
+            s.tv.held = false
+            s.tv.from = 0.0
+        },
+        .RecordNow { channel } => {
+            record_now(mut s, channel)
+            wake(mut s)
+        },
+        .Change1 { deed } => send_deed(mut s, deed.clone()),
         .Jump { by } => {
             if s.film.len() > 0 {
                 s.film[0].position = std.f64.clamp(s.film[0].position + by.to_f64(), 0.0, std.f64.max(s.film[0].length - 0.5, 0.0))
@@ -808,7 +893,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Stay => { s.sign = Sign { address: s.sign.address.clone() } },
         .OpenWall { wall } => on_wall(mut s, wall),
         .Find => {
-            if !is_library(s) && !at_music(s) && !at_photos(s) { on_wall(mut s, Wall { group: .All }) }
+            if !is_library(s) && !at_music(s) && !at_photos(s) && !at_tv(s) { on_wall(mut s, Wall { group: .All }) }
             s.orders.push(.Focus)
         },
         .Search { text } if at_music(s) => {
@@ -816,6 +901,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             fill_music(mut s)
         },
         .Search { text } if at_photos(s) => { s.photo_text = text.clone() },
+        .Search { text } if at_tv(s) => {
+            s.tv.text = text.clone()
+            s.wall_at = 0.0
+            fill_tv(mut s)
+            if text.trim().len() > 1 { s.orders.push(.Programs) } else { s.tv.found = [] }
+        },
         .Photos => {
             leave_pages(mut s)
             s.photo_text = ""
@@ -1002,6 +1093,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         match page {
             .None if at_music(s) => draw_music(mut v, s, size),
             .None if at_photos(s) => draw_photos(mut v, s, size),
+            .None if at_tv(s) => draw_tv(mut v, s, size),
+            .Some(.Tv) => draw_tv(mut v, s, size),
+            .Some(.Program { id }) => draw_program(mut v, s, id, size),
+            .Some(.Channel { id }) => draw_channel(mut v, s, id, size),
             .Some(.Photos) => draw_photos(mut v, s, size),
             .Some(.Album { id }) => draw_album(mut v, s, id, size),
             .Some(.Photo) => draw_viewer(mut v, s, size),
@@ -1016,7 +1111,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Some(.Match { .. }) => draw_match(mut v, s, size),
             .Some(.Wall { n }) => draw_wall(mut v, s, n, size),
             // The player of the phone is above the page.
-            .Some(.Player) => { if s.film.len() > 0 && !is_phone(size) { draw_player(mut v, s, s.film[0], size) } },
+            .Some(.Player) => { if s.film.len() > 0 && (!is_phone(size) || s.film[0].channel != 0) { draw_player(mut v, s, s.film[0], size) } },
         }
         if page == .Some(.Photo) { return }
         if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }

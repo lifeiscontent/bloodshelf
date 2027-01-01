@@ -37,6 +37,7 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     take_albums(mut s, [])
     s.sets.clear()
     close_viewer(mut s)
+    s.tv = Tv { part: s.tv.part }
     silence(mut s)
     s.loaded = false
     s.viewings.clear()
@@ -66,6 +67,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 l.ask(.Music)
                 l.ask(.Playlists)
                 l.ask(.Albums)
+                l.ask(.Tv)
             }
             return new
         },
@@ -114,6 +116,12 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Done { deed, code } => {
             // The person can be on a different page already.
+            if deed is .Love { .. } | .Hide { .. } | .Record { .. } | .NoRecord { .. } | .NoFollow { .. } {
+                let note = note_of(deed)
+                if note.len() > 0 { tell_person(mut s, note) }
+                l.ask(.Tv)
+                return false
+            }
             if deed is .SetList { .. } { l.ask(.Playlists); return false }
             if deed is .HomeVideo { .. } {
                 tell_person(mut s, note_of(deed))
@@ -127,6 +135,11 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if deed is .NewList { .. } | .MoreInList { .. } | .NameList { .. } | .DropList { .. } {
                 tell_person(mut s, note_of(deed))
                 l.ask(.Playlists)
+                return false
+            }
+            if deed is .AddTv { .. } | .DropTv { .. } | .Follow { .. } {
+                tell_person(mut s, note_of(deed))
+                l.ask(.Tv)
                 return false
             }
             s.account.note = note_of(deed)
@@ -229,6 +242,16 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if at_photos(s) { l.ask(.Photos { id: 0 }) }
         },
         .Photos { id, photos } => take_photos(mut s, id, move photos),
+        .Tv { home, wall, zone } => {
+            // The server gets the guide after it gave the channels.
+            let waits = home.sources.any({ x => x.guide_at == 0 && x.guide_trouble.is_empty() })
+            take_tv(mut s, mut l, move home, wall, zone)
+            if waits { s.tv.next_at = s.now + 3.0 }
+        },
+        .Guide { ids, programs } => take_guide(mut s, ids, programs),
+        .Programs { words, found } => { if words == s.tv.text.trim() { s.tv.found = move found } },
+        .Others { id, found } => { if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == (Page.Program { id }) { s.tv.others = move found } },
+        .Air { id, tuning } => take_tuning(mut s, mut l, id, tuning),
         .Viewings { list } => { s.viewings = move list },
         .Moment { moment, trip, told } => take_moment(mut s, move moment, trip, told),
         .Parted { id } => { if id == s.together.id { lose_place(mut s, mut l) } },
@@ -306,7 +329,7 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let size = w.vp()
     let was = s.size
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else if top is .Some(.Playlist { id }) { w.scroll_of(ui.key("root").child("list-$id")) } else if at_photos(s) { w.scroll_of(photos_place(0)) } else if top is .Some(.Album { id }) { w.scroll_of(photos_place(id)) } else { s.wall_at }
+    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else if top is .Some(.Playlist { id }) { w.scroll_of(ui.key("root").child("list-$id")) } else if at_photos(s) { w.scroll_of(photos_place(0)) } else if at_tv(s) { w.scroll_of(tv_place()) } else if top is .Some(.Album { id }) { w.scroll_of(photos_place(id)) } else { s.wall_at }
     let low = match top {
         .Some(.Details { id }) => w.scroll_of(details_place(s, id)) > 60.0,
         .Some(.Show { id }) => w.scroll_of(details_place(s, id)) > 60.0,
@@ -325,7 +348,7 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
 }
 
 pub fn save(s: State, mut l: Line) {
-    if s.film.is_empty() || !s.film[0].ready { return }
+    if s.film.is_empty() || !s.film[0].ready || s.film[0].channel != 0 { return }
     l.ask(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
 }
 
@@ -412,6 +435,23 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.Photos { id })
             .Nothing
         },
+        .Tv => {
+            l.ask(.Tv)
+            .Nothing
+        },
+        .Programs => {
+            l.ask(.Programs { words: s.tv.text.trim().clone() })
+            .Nothing
+        },
+        .Others { id } => {
+            if program_opened(s, id) is .Some(p) { l.ask(.Others { id, title: p.title.clone() }) }
+            .Nothing
+        },
+        .Air { id } => {
+            put_channel(mut s, id)
+            l.ask(.Air { id, pause: false })
+            .Nothing
+        },
         .Deeds => {
             for deed in move std.mem.replace(mut s.deeds, []) { l.ask(.Do { deed }) }
             .Nothing
@@ -430,7 +470,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
             .Nothing
         },
-        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
+        .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
     }
 }
 

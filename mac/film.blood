@@ -6,6 +6,10 @@ namespace bloodshelf_mac
 @repr(C) @derive(Copy)
 pub struct CmTime { value: i64, scale: i32, flags: u32, epoch: i64 }
 
+/// A time range of Core Media.
+@repr(C) @derive(Copy)
+pub struct CmRange { start: CmTime, length: CmTime }
+
 /// A decoded picture in the memory of the GPU.
 @repr(transparent) @derive(Copy)
 pub struct Pixels { priv raw: u64 }
@@ -56,6 +60,10 @@ pub extern service Av {
     @objc("setVolume:") priv fn set_volume(p: objc.Id<objc.AnyObj>, volume: f32)
     @objc("currentTime") priv fn current_time(p: objc.Id<objc.AnyObj>) -> CmTime
     @objc("duration") priv fn duration(item: objc.Id<objc.AnyObj>) -> CmTime
+    @objc("seekableTimeRanges") priv fn ranges(item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("CMTimeRangeValue") priv fn range_of(value: objc.Id<objc.AnyObj>) -> CmRange
+    @objc("currentDate") priv fn date_now(item: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("timeIntervalSince1970") priv fn since_1970(date: objc.Id<objc.AnyObj>) -> f64
     @objc("seekToTime:toleranceBefore:toleranceAfter:") priv fn seek(p: objc.Id<objc.AnyObj>, move to: CmTime, move before: CmTime, move after: CmTime)
     @objc("itemTimeForHostTime:") priv fn time_now(o: objc.Id<objc.AnyObj>, host: f64) -> CmTime
     @objc("hasNewPixelBufferForItemTime:") priv fn has_pixels(o: objc.Id<objc.AnyObj>, move at: CmTime) -> bool
@@ -255,6 +263,40 @@ pub fn Film.position(f: Film) -> f64 needs { Av } { objc.with_id(f.player) { p =
 pub fn Film.length(f: Film) -> f64 needs { Av } {
     let seconds = objc.with_id(f.item) { i => Av.seconds_of(Av.duration(i)) }
     if seconds > 0.0 { seconds } else { 0.0 }
+}
+
+/// The ends of what the player can play of a live channel, in its own seconds. Both are 0 when it does not know them.
+pub fn Film.reach(f: Film) -> (f64, f64) needs { Av, objc.AutoreleasePool } {
+    objc.with_id(f.item) { i =>
+        let all = Av.ranges(i)
+        let count = Av.count(all)
+        let out = (0.0f64, 0.0f64)
+        if count > 0 {
+            let (first, last) = (Av.at(all, 0), Av.at(all, count - 1))
+            let (a, b) = (Av.range_of(first), Av.range_of(last))
+            let end = b.start
+            out = (Av.seconds_of(a.start), Av.seconds_of(end) + Av.seconds_of(b.length))
+            objc.end_autoreleased(move last)
+            objc.end_autoreleased(move first)
+        }
+        objc.end_autoreleased(move all)
+        out
+    }
+}
+
+/// The time of the day of the picture on the screen, in seconds. It is 0 when the channel does not tell it.
+pub fn Film.day_time(f: Film) -> f64 needs { Av, objc.AutoreleasePool } {
+    objc.with_id(f.item) { i =>
+        let found = Av.date_now(i)
+        match move found {
+            .None => 0.0,
+            .Some(date) => {
+                let seconds = Av.since_1970(date)
+                objc.end_autoreleased(move date)
+                seconds
+            },
+        }
+    }
 }
 
 pub fn Film.seek(f: Film, seconds: f64) needs { Av } {

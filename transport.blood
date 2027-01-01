@@ -41,6 +41,7 @@ priv struct Stream {
 }
 
 /// The time of the file. A recording can have cuts, and after each one the times start at a different place.
+@derive(Copy)
 priv struct Timeline { now: Option<i64> = .None, here: i64 = 0, before: i64 = 0 }
 
 fn Timeline.place(mut t: Timeline, raw: i64) -> i64 {
@@ -130,8 +131,8 @@ fn Stream.strip(mut s: Stream) -> Option<Strip> {
     .Some(out)
 }
 
-/// The most early time becomes zero.
-priv fn finish_streams(move all: Vec<Stream>) -> Vec<Strip> {
+/// The most early time becomes zero, if `zero` does not tell a different one.
+priv fn finish_streams(move all: Vec<Stream>, zero: Option<i64> = .None) -> Vec<Strip> {
     let (pictures, sounds): (Vec<Strip>, Vec<Strip>) = ([], [])
     for s in move all {
         let own = move s
@@ -144,9 +145,9 @@ priv fn finish_streams(move all: Vec<Stream>) -> Vec<Strip> {
     out.append_move(move sounds)
     let first: Option<i64> = .None
     for s in out { for c in s.clips[0..std.num.min(s.clips.len(), 32)] { let at = c.at * REEL_CLOCK / s.rate; first = .Some(std.num.min(first ?? at, at)) } }
-    let zero = first ?? 0
+    let start = zero ?? first ?? 0
     for n in 0..out.len() {
-        let own = zero * out[n].rate / REEL_CLOCK
+        let own = start * out[n].rate / REEL_CLOCK
         for k in 0..out[n].clips.len() { out[n].clips[k].at = std.num.max(out[n].clips[k].at - own, 0) }
     }
     out
@@ -222,15 +223,15 @@ priv fn table_of(d: [u8], body: u64) -> [u8] {
     d[at..std.num.min(at + 3 + size.saturating_sub(4), 188)]
 }
 
-/// Makes the tracks of an MPEG-TS or M2TS file.
-priv fn index_transport(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+/// Makes the tracks of an MPEG-TS or M2TS file. A piece of a broadcast starts with the clock of the piece before it.
+priv fn index_transport(mut t: Tape, clock: Timeline = Timeline {}, zero: Option<i64> = .None) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
     let first = t.bytes(0, std.num.min(t.size, 4096))?
     let .Some((pack, shift)) = packet_size_of(first) else { fail bad_reel("not an MPEG-TS file") }
     // For each PID: zero, the number of its stream and one, or one of these two.
     let (program, nothing): (u16, u16) = (0xffff, 0)
     let roles: Vec<u16> = Vec.filled(8192, nothing)
     let streams: Vec<Stream> = []
-    let clock = Timeline {}
+    let clock = clock
     let at = shift
     while at + 188 <= t.size {
         let here = t.reach(at, 188)?
@@ -276,6 +277,8 @@ priv fn index_transport(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails 
                 continue
             }
             let n = role.to_u64() - 1
+            // The file can start in the middle of a part.
+            if !starts && streams[n].packs == 0 { continue }
             let time: Option<i64> = .None
             if starts {
                 let (skip, raw) = part_head(d[body..188])
@@ -291,7 +294,7 @@ priv fn index_transport(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails 
         }
         at = t.base + here
     }
-    finish_streams(move streams)
+    finish_streams(move streams, zero)
 }
 
 /// The sound of a disc has a header of four bytes that tells its kind.

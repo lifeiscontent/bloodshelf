@@ -89,11 +89,15 @@ priv fn menu_button(mut v: ui.View<Msg>, key: str, name: str, text: str, w: ui.S
 /// The open menu, above the library.
 priv fn draw_menu(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let music = at_music(s)
-    if s.walls.is_empty() && !music { return }
+    let tv = at_tv(s)
+    if s.walls.is_empty() && !music && !tv { return }
     let phone = is_phone(size)
-    let genre = if music { s.music_genre.clone() } else { s.walls[s.walls.len() - 1].genre.clone() }
+    let genre = if tv { s.tv.group.clone() } else if music { s.music_genre.clone() } else { s.walls[s.walls.len() - 1].genre.clone() }
     let names: Vec<(str, bool, Msg)> = []
-    if s.menu == .Genre {
+    if tv {
+        names.push(("All channels", genre.is_empty(), .Group { name: "" }))
+        for g in s.tv.groups { names.push((g.clone(), g == genre, .Group { name: g.clone() })) }
+    } else if s.menu == .Genre {
         names.push((EVERY_GENRE, genre.is_empty(), .Genre { name: "" }))
         for g in if music { s.music_genres.clone() } else { s.genres.clone() } { names.push((g.clone(), g == genre, .Genre { name: g.clone() })) }
     } else { for o in SORTS { names.push((o.1.clone(), o.0 == s.sort, .Arrange { by: o.0 })) } }

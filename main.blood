@@ -50,7 +50,8 @@ pub fn main() -> u8 {
         try {
             provide {
                 sql.sqlite.Open(args.database, .{}),
-                std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()),
+                // A tuner is in the home network, and it does not know HTTPS.
+                std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
             } {
                 open_library()?
                 // Other devices can open the page, also through a different program on this computer. Thus the
@@ -148,13 +149,14 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }
-    provide { TogetherLive, ReelsLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), FilesLive, MediaServer, MediaExchange } {
+    provide { TogetherLive, ReelsLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), LiveIn("${args.database}.live"), FilesLive, MediaServer, MediaExchange } {
         // The scan can take minutes. Thus a bad certificate and a port that is not free are found before it.
         let pair = Certificate { chain: args.certificate.clone(), key: args.key.clone() }
         if pair.chain.len() > 0 { check_certificate(pair)? }
         std.sys.Net.close(http.listen_on(place.host, place.port)?)?
         let r = scan(args.directory)?
         drop_old_parts() ?? ()
+        make_live_directory("${args.database}.live")?
         say("Found ${r.found} videos, ${r.songs} songs and ${r.photos} photos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
         for p in r.problems { say("  $p") }
         let signals = std.sys.Signals.open([.Int, .Term])?
@@ -163,6 +165,12 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
         scope {
             let keeper = fork { keep_library(args.directory, token) }
             defer std.tasks.Task.cancel(move keeper)
+            let guides = fork { keep_guides() }
+            defer std.tasks.Task.cancel(move guides)
+            let recorder = fork { record_tv() }
+            defer std.tasks.Task.cancel(move recorder)
+            let tuners = fork { receive_all() }
+            defer std.tasks.Task.cancel(move tuners)
             let watcher = fork { stop_with(args.with) }
             defer std.tasks.Task.cancel(move watcher)
             if pair.chain.len() > 0 {

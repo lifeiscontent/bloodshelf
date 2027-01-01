@@ -1,0 +1,87 @@
+namespace bloodshelf_client
+
+/// Two o'clock of a day, in UTC.
+priv const TWO: i64 = 1_800_000_000 / 86_400 * 86_400 + 7200
+
+priv fn tv_state(move channels: Vec<TvChannel>) -> (State, Line) {
+    let s = State { me: 1, size: ui.Size { w: 1000.0, h: 700.0 }, touch: false, loaded: true, now: 100.0 }
+    let l = Line { to: Server { address: "", cookie: "", person: 1, device: "" }, asked: std.Set.new() }
+    take_tv(mut s, mut l, TvHome { allowed: true, channels }, TWO.to_f64(), 0)
+    (s, l)
+}
+
+priv fn channel_of(id: i64, group: str, loved: bool, hidden: bool) -> TvChannel {
+    TvChannel { id, number: "", name: "Channel $id", group: group.clone(), loved, hidden }
+}
+
+test "the page of the channels has the loved ones first and not the hidden ones" {
+    let (s, _) = tv_state([channel_of(1, "News", false, false), channel_of(2, "", false, true), channel_of(3, "News", true, false), channel_of(4, "Sport", false, false)])
+    assert [s.tv.home.channels[n].id for n in s.tv.shown] == [3, 1, 4]
+    s.tv.group = "News"
+    fill_tv(mut s)
+    assert [s.tv.home.channels[n].id for n in s.tv.shown] == [3, 1]
+    s.tv.group = HIDDEN.clone()
+    fill_tv(mut s)
+    assert [s.tv.home.channels[n].id for n in s.tv.shown] == [2]
+}
+
+test "the player opens once, when the server has the first pictures" {
+    let (s, l) = tv_state([channel_of(1, "", false, false)])
+    put_channel(mut s, 1)
+    l.waiting = []
+    take_tuning(mut s, mut l, 1, Tuning { ready: false })
+    assert s.orders.is_empty() && l.waiting.len() == 1
+    take_tuning(mut s, mut l, 1, Tuning { ready: true })
+    take_tuning(mut s, mut l, 1, Tuning { ready: true })
+    assert s.orders == [Order.OpenAir { id: 1 }]
+    // An answer for a channel that the person left changes nothing.
+    take_tuning(mut s, mut l, 9, Tuning { ready: false, trouble: "No signal" })
+    assert s.film[0].trouble.is_empty()
+    take_tuning(mut s, mut l, 1, Tuning { ready: false, busy: ["Channel 2"] })
+    assert s.film[0].trouble == "All tuners are in use" && s.film[0].busy == ["Channel 2"]
+}
+
+test "a channel goes back only as far as the server kept it, and the line shows the program" {
+    let c = channel_of(1, "", false, false)
+    c.programs = [TvProgram { id: 7, channel: 1, from_at: TWO - 600, to_at: TWO + 1200, title: "Tides" }]
+    let (s, _) = tv_state([c])
+    put_channel(mut s, 1)
+    s.film[0].playing = true
+    // The player has 60 seconds, and it is 8 seconds before the newest picture.
+    air_place(mut s, 52.0, TWO.to_f64(), 0.0, 60.0)
+    assert is_live(s.film[0])
+    assert air_span(s, s.film[0]) == ((TWO - 600).to_f64(), (TWO + 1200).to_f64())
+    seek_air(mut s, 22.0)
+    assert !is_live(s.film[0]) && s.film[0].at == (TWO - 30).to_f64()
+    seek_air(mut s, -100.0)
+    assert s.film[0].position == 1.0
+    seek_air(mut s, 1000.0)
+    assert s.film[0].position == 53.0
+}
+
+test "the app gets the library again when a recording is in it" {
+    let (s, l) = tv_state([channel_of(1, "", false, false)])
+    l.waiting = []
+    let r = Recording { id: 5, channel: 1, from_at: TWO - 60, to_at: TWO + 60, title: "Tides", state: "done" }
+    take_tv(mut s, mut l, TvHome { recordings: [r.clone()] }, TWO.to_f64(), 0)
+    // It looks again soon.
+    assert l.waiting.is_empty() && s.tv.next_at < s.now + 10.0
+    r.item = .Some(77)
+    take_tv(mut s, mut l, TvHome { recordings: [r.clone()] }, TWO.to_f64(), 0)
+    take_tv(mut s, mut l, TvHome { recordings: [r] }, TWO.to_f64(), 0)
+    assert l.waiting.len() == 1 && l.waiting[0].ask is .Home
+}
+
+test "a time has the day when it is not today" {
+    let (s, _) = tv_state([])
+    assert when_text(s, TWO + 1800) == "02:30"
+    assert when_text(s, TWO + 86_400) == "Tomorrow, 02:00"
+    assert when_text(s, TWO - 86_400) == "Yesterday, 02:00"
+    s.tv.zone = 82_800
+    assert when_text(s, TWO) == "01:00"
+}
+
+test "a cut text keeps to its room" {
+    assert fit("Tides", 10.0) == "Tides"
+    assert fit("The Lighthouse Keepers", 6.0) == "The Light…"
+}

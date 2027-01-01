@@ -127,6 +127,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let sound: i64 = -1
     let shown_note = ""
     let traced = 0.0
+    let aired = 0.0
     let step: u64 = 0
     let step_at = host_now()
     let updates = Updates.new(start.data)
@@ -193,6 +194,16 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     saved = s.now
                     sound = -1
                     l.ask(.Tracks { id })
+                },
+                .OpenAir { id } => {
+                    close_all(mut film)
+                    if Film.open("${l.to.address}/live/$id/film.m3u8", l.to.cookie, 0) is .Some(f) { film.push_linear(move f) }
+                    if film.len() > 0 {
+                        if script.len() > 0 { film[0].set_volume(0.0f32) }
+                        film[0].play()
+                    }
+                    saved = s.now
+                    sound = -1
                 },
                 .Sound { n } => { sound = n.to_i64() },
                 .Cues => {
@@ -267,8 +278,14 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 sound = -1
             }
             s.film[0].length = film[0].length()
+            if s.film[0].channel != 0 {
+                let (early, late) = film[0].reach()
+                bloodshelf_client.air_place(mut s, film[0].position(), film[0].day_time(), early, late)
+                // The line moves also while the channel stands.
+                if !s.film[0].quiet && s.now - aired > 1.0 { aired = s.now; w.invalidate() }
+            }
             if film[0].failed() && s.film[0].trouble.is_empty() {
-                s.film[0].trouble = "The player cannot play this video."
+                s.film[0].trouble = if s.film[0].channel != 0 { "The player cannot play this channel" } else { "The player cannot play this video." }
                 w.invalidate()
             }
             if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > bloodshelf_client.QUIET_AFTER {
@@ -288,6 +305,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             }
         }
         if bloodshelf_client.slide(mut s) { w.invalidate() }
+        if bloodshelf_client.watch_tv(mut s, mut l) { w.invalidate() }
         if follow_song(mut s, mut l, script.len() > 0, mut songs) { w.invalidate() }
         let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
         if bloodshelf_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {

@@ -1,0 +1,187 @@
+namespace bloodshelf
+
+/// 1 March 2027, 18:00 UTC.
+const EVENING: i64 = 1_803_924_000
+
+priv fn list_for_test() -> Mast {
+    let (guide, channels) = read_channel_list("#EXTM3U url-tvg=\"/guide.xml\"\n#EXTINF:-1 tvg-id=\"one.tv\" tvg-chno=\"5\" group-title=\"News, local\",Harbour One HD\nlive/one.ts\n#EXTINF:-1 tvg-id=\"one.tv\",Harbour One\n#EXTVLCOPT:x\nhttps://tv.example/one.m3u8\n#EXTINF:-1,Long Beach\n/beach\n", "http://tv.example/lists/all.m3u")
+    Mast { kind: "list", name: "tv.example", address: "http://tv.example/lists/all.m3u", guide, most: 1, channels }
+}
+
+test "a list of channels gives names, numbers, full addresses and the guide" {
+    let m = list_for_test()
+    assert m.guide == "http://tv.example/guide.xml"
+    assert [c.address.clone() for c in m.channels] == ["http://tv.example/lists/live/one.ts", "https://tv.example/one.m3u8", "http://tv.example/beach"]
+    assert m.channels[0].number == "5" && m.channels[0].name == "Harbour One HD" && m.channels[0].group == "News, local" && m.channels[0].hd
+    assert m.channels[2].number == "3" && m.channels[0].key != m.channels[1].key
+}
+
+test "a tuner needs only the address that a person knows" {
+    assert clean_address("192.168.1.20") == "http://192.168.1.20/discover.json"
+    assert clean_address("") == "http://hdhomerun.local/discover.json"
+    assert clean_address("https://tv.example/list.m3u?key=1") == "https://tv.example/list.m3u?key=1"
+}
+
+priv const GUIDE_FOR_TEST: str = """
+<?xml version="1.0"?><tv><channel id="1"><display-name>5</display-name><display-name>Other</display-name></channel>
+<channel id="beach"><display-name>Long Beach HD</display-name><icon src="http://tv.example/b.png"/></channel>
+<programme start="20270301190000 +0100" stop="20270301200000 +0100" channel="one.tv"><title>Nobody has this</title></programme>
+<programme start="20270301190000 +0100" channel="beach"><title>Tide &amp; Time</title><sub-title>Low water</sub-title><episode-num system="xmltv_ns">1.3.0/1</episode-num><category>Series</category><category>Nature</category><previously-shown/></programme>
+<programme start="20270301190000" stop="20270301210000" channel="beach"><title>The Pier</title><date>1999</date><category>Movie</category></programme></tv>
+"""
+
+test "the guide goes to the channels that the household has" {
+    let wanted: Vec<KnownChannel> = [KnownChannel { id: 1, number: "5", name: "Harbour One", guide: "", logo: "" }, KnownChannel { id: 2, number: "9", name: "Long Beach", guide: "", logo: "" }]
+    let g = GuideReader.new(wanted, EVENING - DAY, EVENING + DAY)
+    // The network can cut it at any place.
+    let d = std.bytes.of_str(GUIDE_FOR_TEST.trim())
+    let at: u64 = 0
+    while at < d.len() { g.take(d[at..std.num.min(at + 7, d.len())])?; at += 7 }
+    assert g.wanted[0].guide == "1" && g.wanted[1].guide == "beach" && g.wanted[1].logo == "http://tv.example/b.png"
+    let all = g.programs.clone()
+    close_programs(mut all)
+    assert all.len() == 2
+    assert all[0].title == "Tide & Time" && all[0].part == "Low water" && all[0].season == .Some(2) && all[0].episode == .Some(4) && all[0].genre == "Nature" && !all[0].is_new
+    // Without an end, it goes on until the next program.
+    assert all[0].from_at == EVENING && all[0].to_at == EVENING + 3600
+    assert all[1].film && all[1].year == .Some(1999) && all[1].is_new
+}
+
+test "the guide of the maker of the tuner gives the same facts" {
+    let wanted: Vec<KnownChannel> = [KnownChannel { id: 1, number: "5.1", name: "Harbour One", guide: "", logo: "" }]
+    let all = read_home_guide(std.bytes.of_str("[{\"GuideNumber\":\"5.1\",\"GuideName\":\"H1\",\"ImageURL\":\"http://x/l.png\",\"Guide\":[{\"StartTime\":1803924000,\"EndTime\":1803927600,\"Title\":\"Tide\",\"EpisodeNumber\":\"S02E04\",\"OriginalAirdate\":1700000000,\"Filter\":[\"Nature\"]}]}]"), mut wanted)?
+    assert wanted[0].guide == "5.1" && wanted[0].logo == "http://x/l.png"
+    assert all.len() == 1 && all[0].season == .Some(2) && all[0].episode == .Some(4) && all[0].genre == "Nature" && !all[0].is_new && !all[0].film
+}
+
+test "a recording gets a name that the library and each disk understand" {
+    let day = std.time.civil_from_days(EVENING / DAY)
+    assert recording_name(Label { title: "Tide: a/b?", part: "Low water.", season: .Some(2), episode: .Some(4), day }) == "Recordings/Tide ab/Tide ab - S02E04 - Low water."
+    assert recording_name(Label { title: "News", day }) == "Recordings/News/News - S2027E301"
+    assert recording_name(Label { title: "The Pier", year: .Some(1999), film: true, day }) == "Recordings/Films/The Pier (1999)"
+    assert !recording_name(Label { title: "../..", day }).contains("..")
+}
+
+priv fn air_piece(n: u64, cut: bool) -> AirPiece {
+    AirPiece { n, path: "", clock: Timeline {}, zero: 0, start: n.to_i64() * 90_000, end: n.to_i64() * 90_000 + 90_000, wall_ms: EVENING * 1000 + n.to_i64() * 1000, size: 1, look: 4, cut }
+}
+
+test "the list of a live channel tells the player where time is absent" {
+    let text = live_list([air_piece(4, false), air_piece(5, false), air_piece(6, true)], 2, 90_000)
+    assert text.contains("#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n")
+    assert text.split("#EXT-X-DISCONTINUITY\n").len() == 2 && text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-4.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:2027-03-01T18:00:06")
+}
+
+priv fn tv_for_test() -> i64 needs { sql.Db } fails { sql.Error } {
+    let source = keep_source(list_for_test(), "", EVENING)?
+    let wanted = sql"SELECT id, number, name, guide, logo FROM channels ORDER BY at".query_as<KnownChannel>()?
+    wanted[2].guide = "beach"
+    let tide = Program { guide: "one.tv", from_at: EVENING + 3600, to_at: EVENING + 7200, title: "Tide", part: "Low water", season: .Some(2), episode: .Some(4) }
+    let again = tide.clone()
+    again.guide = "beach"
+    again.from_at = EVENING + 20_000
+    again.to_at = EVENING + 23_600
+    let next = again.clone()
+    next.from_at = EVENING + 3600
+    next.to_at = EVENING + 7200
+    next.episode = .Some(5)
+    next.part = "High water"
+    keep_guide(source, wanted, [tide, again, next], EVENING)?
+    source
+}
+
+test "a person who follows a show gets each episode one time, and not the ones that they refuse" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open_library()?
+        let _ = tv_for_test()?
+        let _ = sql"INSERT INTO tv_rules(title, channel, only_new, person) VALUES('Tide', 0, 1, 1)".exec()?
+        follow_rules(EVENING)?
+        follow_rules(EVENING)?
+        let all = list_recordings(EVENING)?
+        assert [r.episode ?? 0 for r in all] == [4, 5]
+        // The one tuner has the first of them. The HD channel comes first.
+        assert all[0].channel_name == "Harbour One HD" && !all[0].clash && all[1].clash
+        assert drop_recording(all[0].id)?
+        // The same episode comes on a different channel, and again at night.
+        follow_rules(EVENING)?
+        assert [r.from_at - EVENING for r in list_recordings(EVENING)?] == [3600]
+        // The show is not in the guide any more.
+        let _ = sql"DELETE FROM programs".exec()?
+        follow_rules(EVENING)?
+        assert list_recordings(EVENING)?.is_empty()
+    }
+}
+
+priv fn home_in(res: http.TestRes) -> Option<TvHome> { try std.json.decode_bytes<TvHome>(res.body) }
+
+test "only the owner changes the channels, and a guest gets no TV" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        let source = tv_for_test()?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let bo = cookie_in(join(invite("home", 0)?, Newcomer { name: "Bo", password: "a second password", device: "Phone" })?)
+        let guest = cookie_in(join(invite("guest", 0)?, Newcomer { name: "Cy", password: "a third password", device: "Phone" })?)
+        let (.Some(a), .Some(b), .Some(c)) = (home_in(s.call(ask(.Get, "/api/tv", ada, ""))), home_in(s.call(ask(.Get, "/api/tv", bo, ""))), home_in(s.call(ask(.Get, "/api/tv", guest, "")))) else { fail std.NotFound {} }
+        assert a.channels.len() == 3 && a.sources.len() == 1 && b.channels.len() == 3 && b.sources.is_empty()
+        assert !c.allowed && c.channels.is_empty()
+        for (method, path) in [(http.Method.Get, "/api/tv/guide"), (.Post, "/api/tv/channels/1/tune"), (.Get, "/live/1/film.m3u8"), (.Post, "/api/tv/recordings")] { assert s.call(ask(method, path, guest, "{}")).status == 403 }
+        assert s.call(ask(.Put, "/api/tv/channels/1", bo, "{\"hidden\":true}")).status == 403
+        assert s.call(ask(.Delete, "/api/tv/sources/$source", bo, "")).status == 403
+        assert s.call(ask(.Put, "/api/tv/channels/1", bo, "{\"loved\":true}")).status == 204
+        assert s.call(ask(.Put, "/api/tv/channels/2", ada, "{\"hidden\":true}")).status == 204
+        let (.Some(d), .Some(e)) = (home_in(s.call(ask(.Get, "/api/tv", ada, ""))), home_in(s.call(ask(.Get, "/api/tv", bo, "")))) else { fail std.NotFound {} }
+        assert !d.channels[0].loved && d.channels[1].hidden && e.channels[0].loved && e.channels.len() == 2
+        assert s.call(ask(.Post, "/api/tv/recordings", bo, "{\"channel\":1,\"minutes\":30}")).status == 201
+        assert s.call(ask(.Delete, "/api/tv/sources/$source", ada, "")).status == 204
+    }
+}
+
+/// The same recording with later times, as the channel sends it next.
+@overflow(wrap)
+priv fn later(d: [u8], ticks: i64) -> Vec<u8> {
+    let out = d.to_vec()
+    for n in 0..d.len() / 188 {
+        let at = n * 188
+        let .Some((body, starts)) = packet_body(d[at..at + 188]) else { continue }
+        let from = at + body
+        if !starts || from + 19 > d.len() || d[from] != 0 || d[from + 1] != 0 || d[from + 2] != 1 { continue }
+        for (flag, place) in [(0x80u8, from + 9), (0x40u8, from + 14)] {
+            if d[from + 7] & flag == 0 { continue }
+            let t = ((d[place] >> 1 & 7).to_i64() << 30 | d[place + 1].to_i64() << 22 | (d[place + 2] >> 1).to_i64() << 15 | d[place + 3].to_i64() << 7 | (d[place + 4] >> 1).to_i64()) + ticks
+            out[place] = (d[place] & 0xf1) | (t >> 30 & 7).to_u8() << 1
+            out[place + 1] = (t >> 22 & 255).to_u8()
+            out[place + 2] = (t >> 15 & 127).to_u8() << 1 | 1
+            out[place + 3] = (t >> 7 & 255).to_u8()
+            out[place + 4] = (t & 127).to_u8() << 1 | 1
+        }
+    }
+    out
+}
+
+test "a broadcast becomes pieces that start with a key picture, and a channel is ready after some seconds of them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, LiveIn("/live") } {
+        std.sys.Fs.make_dir_all("/live")?
+        let station = Station { id: 7, name: "Harbour One", address: "", source: 1, most: 1 }
+        assert Live.tune(station, false) == Tuning { ready: false }
+        assert Live.tune(Station { id: 8, name: "Long Beach", address: "", source: 1, most: 1 }, false).busy == ["Harbour One"]
+        let a = Antenna { least: 0 }
+        let cut = false
+        let part = recording()?
+        // Each copy has ten pictures.
+        let count: u64 = 0
+        for n in 0..12i64 { count += hand_over(station, mut a, later(part, n * 36_000), mut cut)? }
+        let pieces = Live.after(7, 0)
+        assert count == pieces.len() && count >= 10
+        for n in 1..pieces.len() { assert pieces[n].start == pieces[n - 1].end && pieces[n].end == pieces[n].start + 36_000 }
+        assert Live.tune(station, false).ready
+        assert (Live.list(7) ?? "").contains("#EXT-X-MEDIA-SEQUENCE:0\n")
+        assert (Live.film(7, false) ?? "").starts_with("#EXTM3U")
+        Live.stop(7, "the channel has a lock")
+        assert Live.tune(station, false).trouble == "the channel has a lock"
+        assert std.sys.Fs.list("/live")?.is_empty()
+    }
+}

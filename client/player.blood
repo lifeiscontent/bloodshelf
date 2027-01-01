@@ -12,6 +12,7 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
             .Down { button: .Left, clicks } => .Send(if clicks == 2 { .Full } else { .Toggle }),
             _ => .Pass,
         } })
+        if f.channel != 0 && (!f.ready || f.trouble.len() > 0) { draw_tuning(mut v, s, f, size); return }
         if f.ready {
             // The film keeps its shape.
             let shape = f.width.to_f32() / std.f32.max(f.height.to_f32(), 1.0)
@@ -24,6 +25,10 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm) }
         if f.choices { choices(mut v, f, lines) }
+    }
+    if f.channel != 0 {
+        v.key(.Up, ui.Mods {}, .Zap { by: -1 })
+        v.key(.Down, ui.Mods {}, .Zap { by: 1 })
     }
     v.key(.Space, ui.Mods {}, .Toggle)
     v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
@@ -112,6 +117,12 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         v.row("top", ui.Box { h: .Fixed { pt: 170.0 }, pad: ui.Insets { left: PLAYER_SIDE - 10.0, top: 22.0, right: PLAYER_SIDE, bottom: 0.0, specified: true }, gap: 12.0, style: top }) { mut v =>
             key_button(mut v, "back", "Close the player", "chevron.left", .Back)
             v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                if f.channel != 0 {
+                    let now = program_at(s, f.channel, f.at.to_i64())
+                    write(mut v, "title", if now is .Some(p) { p.title.clone() } else { f.item.title.clone() }, face(BOLD, 16.0), INK)
+                    if now is .Some(p) { write(mut v, "place", if p.part.is_empty() { f.item.title.clone() } else { "${f.item.title}, ${p.part}" }, face(MEDIUM, 13.5), TEXT) }
+                    return
+                }
                 write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { f.item.title }, face(BOLD, 16.0), INK)
                 if f.trouble.is_empty() && f.item.season.is_some() { write(mut v, "place", if f.item.episode_name.is_empty() { place_of(f.item) } else { "${place_of(f.item)}, ${f.item.episode_name}" }, face(MEDIUM, 13.5), TEXT) }
             }
@@ -122,11 +133,12 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                     icon(mut v, "person.2.fill", 16.0, PINK)
                     write(mut v, "names", names, face(BOLD, 14.0), INK)
                 }
-            } else if s.account.role != "guest" { key_button(mut v, "together", "Watch together", "person.2.fill", .Watch { id: f.item.id, viewing: 0 }) }
+            } else if s.account.role != "guest" && f.channel == 0 { key_button(mut v, "together", "Watch together", "person.2.fill", .Watch { id: f.item.id, viewing: 0 }) }
         }
         v.rect("middle", ui.Box.fill())
         let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })
         v.col("bottom", ui.Box { gap: 4.0, pad: ui.Insets { left: PLAYER_SIDE, top: 130.0, right: PLAYER_SIDE, bottom: 18.0, specified: true }, style: bottom }) { mut v =>
+            if f.channel != 0 { air_controls(mut v, s, f, size); return }
             let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }
             let long = size.w - PLAYER_SIDE * 2.0
             v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>

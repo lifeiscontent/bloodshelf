@@ -306,6 +306,44 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_TV") is .Some(_) {
+            // `show` and `film` are two channels. The server has a tuner.
+            for step in [
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Tv) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/tv-now.png", msg: .Some(.TvPart { part: .Guide }) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/tv-guide.png", msg: .Some(.GuideBy { seconds: 7200.0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tv-later.png", msg: .Some(.Search { text: "ne" }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/tv-search.png", msg: .Some(.TvPart { part: .Now }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Channel { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tv-channel.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Watching { channel: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-tuning.png" },
+                bloodshelf_mac.Step { seconds: 40.0, msg: .Some(.RecordNow { channel: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/tv-plays.png", msg: .Some(.Jump { by: -10.0 }) },
+                bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Jump { by: -10.0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-behind.png", msg: .Some(.GoLive) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Wake) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-live.png", msg: .Some(.Zap { by: 1 }) },
+                bloodshelf_mac.Step { seconds: 10.0, msg: .Some(.Wake) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/tv-next.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.TvPart { part: .Recordings }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-recordings.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, wheel: 400.0 },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-settings.png", msg: .Some(.Ask { ask: .AddTv }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tv-add.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_PROGRAM") is .Some(_) {
+            // `film` is a program of the guide.
+            for step in [
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Tv) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.TvPart { part: .Guide }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Program { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/program.png", msg: .Some(.Ask { ask: .Follow { id: film ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/program-series.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/program-follows.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/program-guide.png", msg: .Some(.TvPart { part: .Recordings }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/program-recordings.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.
             for step in [

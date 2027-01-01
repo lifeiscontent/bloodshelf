@@ -1,0 +1,191 @@
+/// Records programs from TV into the library, and finds the next programs of the shows that people follow.
+namespace bloodshelf
+
+/// Programs seldom start and end at the exact time.
+priv const EARLY: i64 = 60
+priv const LATE: i64 = 120
+priv const RECORDINGS: str = "Recordings"
+/// The longest part of a name. Most disks permit 255 bytes, and the number and the end of the name need some of them.
+priv const MOST_NAME_BYTES: u64 = 90
+priv const MOST_RULES: i64 = 200
+
+/// A program that the server records now.
+priv struct Take { id: i64, wall_ms: i64 = 0, size: u64 = 0 }
+
+@derive(sql.Row)
+priv struct DueRow {
+    id: i64, channel: i64, title: str, part: str, from_at: i64, to_at: i64, season: Option<i64>, episode: Option<i64>, year: Option<i64>, plot: str, film: bool, state: str,
+    size: i64, trouble: str, channel_name: str, address: str, source: i64, most: i64,
+}
+
+/// What a person calls the program on the disk.
+@derive(Eq, Show)
+pub struct Label { pub title: str, pub part: str = "", pub season: Option<i64> = .None, pub episode: Option<i64> = .None, pub year: Option<i64> = .None, pub film: bool = false, pub day: std.time.Date }
+
+/// Changes a title to a name that each disk permits.
+priv fn disk_name(title: str) -> str {
+    let out = ""
+    for word in title.split(" ") {
+        let clean = std.text.from_utf8_lossy([b for b in std.bytes.of_str(word) if b >= 32 && b != 127 && !(b is '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')])
+        if clean.is_empty() { continue }
+        if out.len() + clean.len() + 1 > MOST_NAME_BYTES { break }
+        if out.len() > 0 { out.push(" ") }
+        out.push(clean)
+    }
+    while out.starts_with(".") { out = out[1..out.len()].clone() }
+    if out.is_empty() { "Recording" } else { out }
+}
+
+/// The place of a recording in the library, without its end. Without the number of the episode, the day takes its place:
+/// the program of 4 March 2027 is episode 304 of season 2027.
+pub fn recording_name(l: Label) -> str {
+    let title = disk_name(l.title)
+    if l.film { return "$RECORDINGS/Films/$title${if l.year is .Some(y) { " ($y)" } else { "" }}" }
+    let season = l.season ?? (if l.episode.is_some() { 1 } else { l.day.year.to_i64() })
+    let episode = l.episode ?? l.day.month.to_i64() * 100 + l.day.day.to_i64()
+    "$RECORDINGS/$title/$title - S${two_digits(season)}E${two_digits(episode)}${if l.part.is_empty() { "" } else { " - ${disk_name(l.part)}" }}"
+}
+
+priv fn recording_part(id: i64) -> str needs { Shelf } { std.path.join(Shelf.root(), "${PART_START}recording-$id.ts") }
+
+/// Adds the pieces that the channel has now to the file. It skips those before the program.
+priv fn grow_recording(r: DueRow, mut take: Take) needs { Live, Shelf, std.sys.Fs } fails { std.sys.IoError } {
+    let path = recording_part(r.id)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    for p in Live.after(r.channel, 0) {
+        if p.wall_ms <= take.wall_ms || p.wall_ms < (r.from_at - EARLY) * 1000 - 5_000 { continue }
+        let bytes = std.sys.Fs.read(p.path)?
+        let _ = std.sys.Fs.write_at(fd, take.size, bytes)?
+        take.size += bytes.len()
+        take.wall_ms = p.wall_ms
+    }
+}
+
+/// Puts the file in the library, with its description beside it.
+priv fn finish_recording(r: DueRow, size: u64, trouble: str) needs { Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if size == 0 {
+        let _ = sql"UPDATE recordings SET state = 'failed', trouble = ${if trouble.is_empty() { "The channel sent nothing." } else { trouble }} WHERE id = ${r.id}".exec()?
+        return
+    }
+    let day = (std.time.local(std.time.Timestamp { ns: r.from_at * 1_000_000_000 })?).date
+    let name = recording_name(Label { title: r.title.clone(), part: r.part.clone(), season: r.season, episode: r.episode, year: r.year, film: r.film, day })
+    let (to, count): (str, u64) = (std.path.join(Shelf.root(), name), 1)
+    while std.sys.Fs.exists("${if count == 1 { to.clone() } else { "$to $count" }}.ts")? { count += 1 }
+    if count > 1 { to = "$to $count" }
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? Shelf.root())?
+    if r.plot.len() > 0 {
+        let about: std.bytes.Bytes = std.bytes.Bytes.new()
+        xml.escape_text(mut about, r.plot)
+        let kind = if r.film { "movie" } else { "episodedetails" }
+        std.sys.Fs.write("$to.nfo", std.bytes.of_str("<$kind><plot>${std.text.from_utf8_lossy(about.view_of())}</plot></$kind>\n"))?
+    }
+    std.sys.Fs.rename(recording_part(r.id), "$to.ts")?
+    let _ = sql"UPDATE recordings SET state = 'done', path = ${"$to.ts"}, size = ${size.to_i64()}, trouble = $trouble WHERE id = ${r.id}".exec()?
+    Shelf.put()
+}
+
+/// Goes on with each recording that has its time now.
+priv fn step_recordings(mut takes: Vec<Take>, now: i64) needs { Live, Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let due = sql"""
+        SELECT r.id, r.channel, r.title, r.part, r.from_at, r.to_at, r.season, r.episode, r.year, r.plot, r.film, r.state, r.size, r.trouble, c.name AS channel_name, c.address, c.source, s.most
+        FROM recordings r JOIN channels c ON c.id = r.channel JOIN tv_sources s ON s.id = c.source
+        WHERE r.state IN ('waiting', 'now', 'stop') AND r.from_at - $EARLY <= $now ORDER BY r.from_at, r.id
+        """.query_as<DueRow>()?
+    for r in due {
+        let at: Option<u64> = takes.find_index({ t => t.id == r.id })
+        let n = at ?? takes.len()
+        if n == takes.len() {
+            // A file with this number from a different database is not a part of this recording.
+            if r.state == "waiting" { let _: Option<()> = try std.sys.Fs.remove(recording_part(r.id)) }
+            // The server started again during the recording.
+            let size: Option<u64> = try { std.sys.Fs.stat(recording_part(r.id))?.len }
+            takes.push(Take { id: r.id, size: size ?? 0 })
+        }
+        let trouble = ""
+        let over = r.state == "stop" || now >= r.to_at + LATE
+        if !over {
+            let t = Live.tune(Station { id: r.channel, name: r.channel_name.clone(), address: r.address.clone(), source: r.source, most: r.most }, true)
+            trouble = if t.busy.len() > 0 { "All tuners are in use: ${std.text.join(t.busy, ", ")}." } else if t.trouble.len() > 0 { "The channel does not play: ${t.trouble}." } else { "" }
+        }
+        let before = takes[n].size
+        let full = false
+        grow_recording(r, mut takes[n]) catch { std.sys.IoError { kind, .. } => { full = true; trouble = "The server cannot keep the file: ${std.text.show(kind)}." } }
+        let size = takes[n].size
+        // A short problem that is over is no news.
+        if size > before { trouble = if full { trouble } else { "" } } else if trouble.is_empty() { trouble = r.trouble.clone() }
+        if over || full {
+            finish_recording(r, size, trouble)?
+            let _: Option<Take> = try takes.remove(n)
+            continue
+        }
+        if r.state == "waiting" || size > before || trouble != r.trouble { let _ = sql"UPDATE recordings SET state = 'now', size = ${size.to_i64()}, trouble = $trouble WHERE id = ${r.id} AND state <> 'stop'".exec()? }
+    }
+}
+
+@derive(sql.Row)
+priv struct RuleRow { id: i64, title: str, channel: i64, only_new: bool, person: i64 }
+
+/// Finds the programs that the rules want. A person can refuse one of them, and it stays away.
+priv fn follow_rules(now: i64) needs { sql.Db } fails { sql.Error } {
+    // The guide can move a program. Then the rule finds it again at its new time.
+    let _ = sql"""
+        DELETE FROM recordings WHERE state = 'waiting' AND rule <> 0 AND from_at > ${now + 300} AND NOT EXISTS (
+            SELECT 1 FROM channels c JOIN programs p ON p.source = c.source AND p.guide = c.guide WHERE c.id = recordings.channel AND p.from_at = recordings.from_at AND p.title = recordings.title COLLATE NOCASE)
+        """.exec()?
+    for r in sql"SELECT id, title, channel, only_new, person FROM tv_rules ORDER BY id".query_as<RuleRow>()? {
+        let found = sql"""
+            SELECT p.id, c.id AS channel, p.from_at, p.to_at, p.title, p.part, p.plot, p.season, p.episode, p.year, p.picture <> '' AS has_picture, p.genre, p.is_new, p.film
+            FROM programs p JOIN channels c ON c.source = p.source AND c.guide = p.guide AND c.gone = 0 AND c.hidden = 0
+            WHERE p.title = ${r.title} COLLATE NOCASE AND p.to_at > $now AND (${r.channel} = 0 OR c.id = ${r.channel}) AND (${r.only_new} = 0 OR p.is_new = 1) ORDER BY p.from_at, c.hd DESC, c.at
+            """.query_as<TvProgram>()?
+        for p in found {
+            // The same episode comes on other channels, and again at night. A person who refused it wants none of them.
+            let named = p.episode.is_some() || p.part.len() > 0
+            let have = sql"""
+                SELECT COUNT(*) FROM recordings WHERE title = ${p.title} COLLATE NOCASE AND ((channel = ${p.channel} AND from_at = ${p.from_at}) OR
+                (state <> 'failed' AND (($named = 1 AND COALESCE(season, -1) = ${p.season ?? -1} AND COALESCE(episode, -1) = ${p.episode ?? -1} AND part = ${p.part}) OR ($named = 0 AND abs(from_at - ${p.from_at}) < 3600))))
+                """.scalar<i64>()?
+            if have == 0 { let _ = add_recording(p, r.id, r.person)? }
+        }
+    }
+}
+
+/// Records the program when it comes. The result is the id of the recording.
+priv fn add_recording(p: TvProgram, rule: i64, person: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO recordings(channel, title, part, from_at, to_at, season, episode, year, plot, film, rule, person, state)
+        VALUES(${p.channel}, ${p.title}, ${p.part}, ${p.from_at}, ${p.to_at}, ${p.season}, ${p.episode}, ${p.year}, ${p.plot}, ${p.film}, $rule, $person, 'waiting')
+        ON CONFLICT(channel, from_at) DO UPDATE SET state = CASE WHEN state IN ('no', 'failed') THEN 'waiting' ELSE state END RETURNING id
+        """.scalar_opt<i64>()? ?? 0
+}
+
+/// Stops or refuses a recording. What the server has of a program that it records now goes in the library.
+priv fn drop_recording(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(state) = sql"SELECT state FROM recordings WHERE id = $id".scalar_opt<str>()? else { return false }
+    let _ = match state {
+        "now" | "stop" => sql"UPDATE recordings SET state = 'stop' WHERE id = $id".exec()?,
+        "waiting" => sql"UPDATE recordings SET state = 'no' WHERE id = $id".exec()?,
+        // A rule must not record it again.
+        _ => sql"UPDATE recordings SET hidden = 1 WHERE id = $id".exec()?,
+    }
+    true
+}
+
+/// Records until the server stops.
+priv fn record_tv() needs { Live, Shelf, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, sql.Db } {
+    let takes: Vec<Take> = []
+    let round: u64 = 0
+    loop {
+        let now = now_ms() / 1000
+        try {
+            if round % 30 == 0 { follow_rules(now)? }
+            step_recordings(mut takes, now)?
+        } catch {
+            std.sys.IoError { kind, path } => say("error: cannot record to $path: ${std.text.show(kind)}"),
+            e => say("error: cannot record: ${std.text.show(e)}"),
+        }
+        round += 1
+        std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+    }
+}

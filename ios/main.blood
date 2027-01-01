@@ -47,7 +47,7 @@ priv const HEARD: u32 = 1008
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
-priv enum Swipe { None, Down, Roll { tabs: bool }, Edge, Photo, Done }
+priv enum Swipe { None, Down, Roll { tabs: bool }, Guide, Edge, Photo, Done }
 
 priv struct App {
     s: bloodshelf_client.State
@@ -118,12 +118,18 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
             if bloodshelf_client.drag_photo(mut a.s, 0.0) { a.swipe = .Photo }
             else if a.s.pages.len() > 0 && a.down_x < 30.0 { a.swipe = .Edge }
             else if bloodshelf_client.rolls_at(a.s, a.down_y) is .Some(tabs) { a.swipe = .Roll { tabs } }
+            else if bloodshelf_client.roll_guide(mut a.s, 0.0) { a.swipe = .Guide }
         }
     }
     a.far += dx
     match a.swipe {
         .Roll { tabs } => {
             bloodshelf_client.roll(mut a.s, tabs, 0.0 - dx)
+            a.surface.window.invalidate()
+            true
+        },
+        .Guide => {
+            let _ = bloodshelf_client.roll_guide(mut a.s, 0.0 - dx)
             a.surface.window.invalidate()
             true
         },
@@ -154,20 +160,26 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
             .Nothing => {},
             .Player => {
                 carry_music(a, o)
-                if o is .Open { id, from_ms } {
-                    // The player of the phone is above the page, and it can also be a small picture that
-                    // stays there. Thus the person can use the pages.
-                    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
-                    let name = if a.s.film.len() > 0 { bloodshelf_client.name_of(a.s.film[0].item) } else { "" }
-                    Phone.play(std.bytes.of_str("${a.line.to.address}/media/$id/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, a.s.together.id == 0)
-                    a.steered = 0.0
-                    a.glance_at = 0.0
+                match o {
+                    .Open { id, from_ms } => play(mut a, "media/$id", from_ms, a.s.together.id == 0),
+                    .OpenAir { id } => play(mut a, "live/$id", 0, true),
+                    _ => {},
                 }
             },
         }
         a.surface.window.invalidate()
     }
     to_field
+}
+
+priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { Phone } {
+    // The player of the phone is above the page, and it can also be a small picture that
+    // stays there. Thus the person can use the pages.
+    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
+    let name = if a.s.film.len() > 0 { bloodshelf_client.name_of(a.s.film[0].item) } else { "" }
+    Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go)
+    a.steered = 0.0
+    a.glance_at = 0.0
 }
 
 priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
@@ -313,6 +325,8 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     bloodshelf_client.look(mut a.s, mut a.surface.window)
     if carry(mut a, album) { to_field = true }
     bloodshelf_client.ask_missing(mut a.s, album, mut a.line)
+    // Not only at a tick: without a player, the phone sends a tick only each five seconds.
+    if bloodshelf_client.watch_tv(mut a.s, mut a.line) { a.surface.window.invalidate() }
     for asked in move std.mem.replace(mut a.line.waiting, []) { Phone.work(std.hot.box_new_shared(move asked)) }
     a.surface.frame_with(a.s, handle, bloodshelf_client.draw)
     if to_field {

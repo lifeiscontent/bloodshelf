@@ -1,0 +1,397 @@
+/// Keeps the channels that people watch now, or that the server records. Each channel has one connection to its tuner,
+/// for all who watch it. The pieces stay on the disk for some time, thus a person can go back or make a pause.
+namespace bloodshelf
+
+/// The server forgets the pieces before this time, and it forgets old pieces when a channel has more bytes.
+priv const MOST_BEHIND: i64 = 90 * 60 * TICKS_A_SECOND
+priv const MOST_KEPT: u64 = 12_000_000_000
+/// A channel stops when no player asked for it for this time, in milliseconds. A player that stands does not ask.
+priv const UNWATCHED: i64 = 60_000
+/// A connection that fails starts again. After this number of times without a piece, the channel stops.
+priv const MOST_TRIES: u64 = 4
+/// The connections that the server keeps at one time.
+priv const RECEIVERS: u64 = 8
+/// The server cannot play a channel after this number of pieces that it cannot read.
+priv const MOST_BAD: u64 = 5
+priv const TUNE_PAUSE: std.time.Duration = std.time.Duration { ns: 150_000_000 }
+/// The bytes that the server takes from a tuner at one time.
+priv const GULP: u64 = 131_072
+
+/// What the server must know to open a channel. `most` is the number of channels that the tuner can give at one time.
+@derive(Eq, Show)
+pub struct Station { pub id: i64, pub name: str, pub address: str, pub source: i64, pub most: i64 }
+
+/// A piece of a channel on the disk. `look` is the number of the first piece with the same header. Before a piece with
+/// `cut`, some time is absent.
+pub struct AirPiece { n: u64, path: str, clock: Timeline, zero: i64, start: i64, end: i64, wall_ms: i64, size: u64, look: u64, cut: bool }
+
+priv struct Broadcast {
+    station: Station,
+    pieces: Vec<AirPiece> = [],
+    next: u64 = 0,
+    look: Vec<u8> = [],
+    look_at: u64 = 0,
+    /// The changes of the header before the first piece that stays.
+    changes: u64 = 0,
+    /// The last time that somebody asked for it.
+    asked_at: i64,
+    recorded_at: i64 = 0,
+    claimed: bool = false,
+    /// The pieces that the server cannot read.
+    bad: u64 = 0,
+    trouble: str = "",
+    info: Option<StreamInfo> = .None,
+    longest: i64 = 0,
+}
+
+/// The answer to a person who wants a channel. It is ready when it has pictures. `busy` has the names of the channels
+/// that use all tuners.
+@derive(std.Json, Eq, Show)
+pub struct Tuning { pub ready: bool, pub trouble: str = "", pub busy: Vec<str> = [] }
+
+pub shareable service Live {
+    /// Opens the channel, or tells how far it is. A recording can take the place of a person who watches.
+    fn tune(station: Station, record: bool) -> Tuning
+    /// Gives a channel that has no connection to the caller.
+    priv fn claim() -> Option<Station>
+    priv fn goes_on(id: i64) -> bool
+    /// The time of the channel, where a new connection continues.
+    priv fn time_of(id: i64) -> i64
+    priv fn put(id: i64, fresh: Fresh, cut: bool) fails { std.sys.IoError }
+    priv fn stop(id: i64, trouble: str)
+    /// The two kinds of list. The result is `None` when the channel has no pictures yet.
+    fn film(id: i64, only_usual: bool) -> Option<str>
+    fn list(id: i64) -> Option<str>
+    fn part(id: i64, kind: StreamKind, name: str) -> Option<Vec<u8>> fails { BadMedia, std.sys.IoError }
+    /// The pieces from the number `n` on.
+    priv fn after(id: i64, n: u64) -> Vec<AirPiece>
+}
+
+/// Some bytes in the memory. Like a file, it gives a short answer at its end.
+priv layer Held(move bytes: Vec<u8>): remux.Source {
+    fn size() -> u64 { bytes.len() }
+    fn read(at: u64, len: u64) -> Vec<u8> { if at >= bytes.len() { [] } else { bytes[at..std.num.min(at + len, bytes.len())].to_vec() } }
+}
+
+/// Gives some pieces of a broadcast, which are in the memory, as one MP4 file.
+priv layer Tuned(clock: Timeline, zero: i64): remux.Source needs { remux.Source } fails { BadMedia } {
+    let reel: Reel = live_reel(clock, zero)?
+    fn size() -> u64 { reel.size }
+    fn read(at: u64, len: u64) -> Vec<u8> fails { remux.Source.Error } { reel.read(at, len)? }
+}
+
+priv fn live_reel(clock: Timeline, zero: i64) -> Reel needs { remux.Source } fails { BadMedia } {
+    let tape = Tape.open()?
+    make_reel("", "", index_transport(mut tape, clock, .Some(zero))?)?
+}
+
+/// What the lists tell about the channel, from one of its pieces.
+priv fn live_info(size: u64, seconds: f64) -> StreamInfo needs { remux.Source } fails { BadMedia, remux.Error } {
+    let media = remux.open()?
+    let picked = pick_tracks(media) catch { UnsupportedMedia { codec } => fail BadMedia { reason: "$codec pictures" }, BadMedia { reason } => fail BadMedia { reason: reason.clone() } }
+    let t = media.tracks[picked[0]]
+    let sounds = describe_sounds(media, if picked.len() > 1 { .Some(picked[1]) } else { .None })
+    for n in 0..sounds.len() {
+        let own = media.tracks[sounds[n].id]
+        if own.can_mux() { sounds[n].mime = remux.Muxer.new([remux.MuxTrack.of(own)], 0.0)?.mime() }
+    }
+    StreamInfo {
+        mime: if plays_somewhere(t) { remux.Muxer.new([remux.MuxTrack.of(t)], 0.0)?.mime() } else { "" },
+        bitrate: std.num.max((size.to_f64() * 8.0 / seconds.max(1.0)).to_u64(), 1),
+        width: t.width.to_u64(), height: t.height.to_u64(), range: range_of(colour_of(t) ?? remux.Color {}), duration: 0.0,
+        segments: [], sounds, qualities: qualities(t)?, pieces: [],
+    }
+}
+
+priv fn piece_seconds(p: AirPiece) -> (f64, f64) { ((p.start - p.zero).to_f64() / TICKS_A_SECOND.to_f64(), (p.end - p.start).to_f64() / TICKS_A_SECOND.to_f64()) }
+
+/// Takes the packets of a track, as they are. The pictures stay in the order of decoding, thus those that a player
+/// shows before the key picture go with it. The sound goes by its time.
+priv fn copied_part(media: remux.Media, track: u64, p: AirPiece) -> Vec<u8> needs { remux.Source } fails { remux.Error } {
+    let t = media.tracks[track]
+    let (from, length) = piece_seconds(p)
+    let (start, end) = (t.time_base.ticks(from), t.time_base.ticks(from + length))
+    let near: i64 = if t.kind is .Video { t.time_base.ticks(0.004) } else { 0 }
+    let packets = media.packets_of([track])?
+    let taken: Vec<remux.Packet> = []
+    let inside = false
+    while packets.next(media)? is .Some(packet) {
+        let own = packet
+        if t.kind is .Video {
+            if own.key && inside && own.pts >= end - near { break }
+            if own.key && own.pts >= start - near { inside = true }
+        } else {
+            if own.pts >= end { break }
+            inside = own.pts >= start
+        }
+        if !inside { continue }
+        own.track = 0
+        taken.push(move own)
+    }
+    if taken.is_empty() { return [] }
+    remux.Muxer.new([remux.MuxTrack.of(t)], 0.0)?.fragment(p.n.to_u32() + 1, taken)?
+}
+
+/// Puts the number of the part in its header. See `Muxer.fragment`.
+priv fn number_part(mut d: Vec<u8>, n: u64) { if d.len() > 24 { d.put_u32_be(20, n.to_u32() + 1) } }
+
+/// The list of the parts that a player can get now.
+priv fn live_list(pieces: [AirPiece], changes: u64, longest: i64) -> str {
+    // A player expects that this number stays the same.
+    let seconds = std.num.max((longest + TICKS_A_SECOND / 2) / TICKS_A_SECOND, 2)
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:$seconds\n#EXT-X-MEDIA-SEQUENCE:${pieces[0].n}\n#EXT-X-DISCONTINUITY-SEQUENCE:$changes\n"
+    for n in 0..pieces.len() {
+        let p = pieces[n]
+        let changed = n == 0 || p.cut || p.look != pieces[n - 1].look
+        if changed && n > 0 { out.push("#EXT-X-DISCONTINUITY\n") }
+        if changed { out.push("#EXT-X-MAP:URI=\"init-${p.look}.mp4\"\n") }
+        out.push("#EXT-X-PROGRAM-DATE-TIME:${std.time.format_rfc3339(std.time.Timestamp { ns: p.wall_ms * 1_000_000 })}\n#EXTINF:${std.text.fmt_f64_fixed(piece_seconds(p).1, 6)},\n${p.n}.m4s\n")
+    }
+    out
+}
+
+/// The number in the name of a part, such as `init-4.mp4` or `7.m4s`.
+priv fn live_part_of(name: str) -> Option<(bool, u64)> {
+    let header = name.starts_with("init-")
+    let from: u64 = if header { 5 } else { 0 }
+    let end = name.find(".") ?? name.len()
+    if end <= from { return .None }
+    let n: Option<u64> = try std.num.parse_u64(name[from..end])
+    .Some((header, n?))
+}
+
+priv fn make_live_part(kind: StreamKind, header: bool, p: AirPiece, paces: std.sync.Shared<std.sync.Mutex<Paces>>, converters: std.sync.Shared<std.sync.Mutex<u64>>, waiting: std.sync.Shared<std.sync.Mutex<u64>>) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+    let media = remux.open()?
+    let .Some(v) = media.tracks.find_index({ t => t.kind is .Video }) else { return .None }
+    let (from, length) = piece_seconds(p)
+    match kind {
+        .Picture | .Sound { .. } => {
+            let track = match kind { .Sound { track } => track, _ => v }
+            if track >= media.tracks.len() || !media.tracks[track].can_mux() { return .None }
+            if header { .Some(remux.Muxer.new([remux.MuxTrack.of(media.tracks[track])], 0.0)?.init()) } else { .Some(copied_part(media, track, p)?) }
+        },
+        .Aac { track } => {
+            if track >= media.tracks.len() || !can_convert(media.tracks[track]) { return .None }
+            .Some(if header { aac_init(media, track)? } else { aac_segment(media, track, 0, remux.Segment { start: from, duration: length }, p.n)? })
+        },
+        .Converted { lines } => {
+            if header { return converted_init(media.tracks[v], lines)? }
+            let around: Vec<SegmentTime> = [SegmentTime { start: from - 1.0, duration: 1.0 }, SegmentTime { start: from, duration: length }, SegmentTime { start: from + length, duration: 1.0 }]
+            let cut = Cut { path: "", stamp: "", track: v, zero: 0, turn: 0, pieces: around }
+            // One conversion uses all processor cores.
+            let made = std.sync.Shared.with_mutex(converters, { mut _busy =>
+                let own: Vec<Converter> = []
+                converted_piece(mut own, cut, lines, 1, paces, waiting, false)?
+            })
+            let .Some(d) = move made else { return .None }
+            number_part(mut d, p.n)
+            .Some(move d)
+        },
+    }
+}
+
+priv fn place_of_channel(all: [Broadcast], id: i64) -> Option<u64> { all.find_index({ b => b.station.id == id }) }
+
+/// A player that starts with less than this waits at its first picture, or stops soon after it.
+priv const START_LENGTH: i64 = 3 * TICKS_A_SECOND
+
+priv fn has_start(pieces: [AirPiece]) -> bool {
+    let length: i64 = 0
+    for p in pieces { length += p.end - p.start }
+    length >= START_LENGTH
+}
+
+/// Drops a channel and its pieces.
+priv fn forget_broadcast(mut all: Vec<Broadcast>, n: u64) needs { std.sys.Fs } {
+    let gone: Option<Broadcast> = try all.remove(n)
+    if move gone is .Some(b) { for p in b.pieces { drop_piece(p) } }
+}
+
+priv fn drop_piece(p: AirPiece) needs { std.sys.Fs } {
+    let _: Option<()> = try std.sys.Fs.remove(p.path)
+    let _: Option<()> = try std.sys.Fs.remove("${p.path}.tail")
+}
+
+/// The channels are in `dir` while people watch them.
+pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let shared: std.sync.Shared<std.sync.Mutex<Vec<Broadcast>>> = std.sync.Shared.new_mutex<Vec<Broadcast>>([])
+    let paces: std.sync.Shared<std.sync.Mutex<Paces>> = std.sync.Shared.new_mutex<Paces>(Paces {})
+    let converters: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let waiting: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn tune(station: Station, record: bool) -> Tuning {
+        let now = now_ms()
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            if place_of_channel(all, station.id) is .Some(n) {
+                if all[n].trouble.len() > 0 {
+                    // The next question starts again.
+                    let trouble = all[n].trouble.clone()
+                    forget_broadcast(mut all, n)
+                    return Tuning { ready: false, trouble }
+                }
+                if record { all[n].recorded_at = now } else { all[n].asked_at = now }
+                return Tuning { ready: all[n].info.is_some() && has_start(all[n].pieces) }
+            }
+            let used: Vec<u64> = [n for n in 0..all.len() if all[n].station.source == station.source && all[n].trouble.is_empty()]
+            if station.most > 0 && used.len().to_i64() >= station.most || all.len() >= RECEIVERS {
+                // A person who changes the channel leaves the old one at once. A recording goes before all who watch.
+                let free: Option<u64> = used.find({ n => now - all[n].recorded_at > UNWATCHED && (record || now - all[n].asked_at > 6_000) })
+                let .Some(n) = free else { return Tuning { ready: false, busy: [all[n].station.name.clone() for n in used] } }
+                forget_broadcast(mut all, n)
+            }
+            all.push(Broadcast { station: station.clone(), asked_at: if record { 0 } else { now }, recorded_at: if record { now } else { 0 } })
+            Tuning { ready: false }
+        })
+    }
+
+    fn claim() -> Option<Station> {
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let n: Option<u64> = all.find_index({ b => !b.claimed && b.trouble.is_empty() })
+            let .Some(at) = n else { return .None }
+            all[at].claimed = true
+            .Some(all[at].station.clone())
+        })
+    }
+
+    fn goes_on(id: i64) -> bool {
+        let now = now_ms()
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(n) = place_of_channel(all, id) else { return false }
+            if all[n].trouble.len() > 0 { return false }
+            if now - all[n].asked_at < UNWATCHED || now - all[n].recorded_at < UNWATCHED { return true }
+            forget_broadcast(mut all, n)
+            false
+        })
+    }
+
+    fn time_of(id: i64) -> i64 {
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(n) = place_of_channel(all, id) else { return 0 }
+            let count = all[n].pieces.len()
+            if count == 0 { 0 } else { all[n].pieces[count - 1].end - all[n].pieces[count - 1].zero }
+        })
+    }
+
+    fn put(id: i64, fresh: Fresh, cut: bool) fails { std.sys.IoError } {
+        let now = now_ms()
+        let n: Option<u64> = std.sync.Shared.with_mutex(shared, { mut all => if place_of_channel(all, id) is .Some(b) { Option.Some(all[b].next) } else { Option<u64>.None } })
+        let .Some(number) = n else { return }
+        let path = "$dir/$id-$number.ts"
+        std.sys.Fs.write(path, fresh.bytes.clone())?
+        std.sys.Fs.write("$path.tail", fresh.tail.clone())?
+        let known = std.sync.Shared.with_mutex(shared, { mut all => if place_of_channel(all, id) is .Some(b) { all[b].info.is_some() && all[b].look == fresh.look } else { true } })
+        let info: Option<StreamInfo> = .None
+        let trouble = ""
+        if !known {
+            let bytes = fresh.bytes.clone()
+            bytes.push_bytes(fresh.tail)
+            let (size, seconds) = (fresh.bytes.len(), (fresh.end - fresh.start).to_f64() / TICKS_A_SECOND.to_f64())
+            try { provide { Held(move bytes) } { provide { Tuned(fresh.clock, fresh.zero) } { info = .Some(live_info(size, seconds)?) } } } catch {
+                BadMedia { reason } => { trouble = reason.clone() },
+                e => { trouble = e.describe() },
+            }
+        }
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(b) = place_of_channel(all, id) else { return }
+            // A channel can have some damaged pieces at its start.
+            if trouble.len() > 0 {
+                all[b].bad += 1
+                if all[b].info.is_none() && all[b].bad >= MOST_BAD { all[b].trouble = trouble.clone() }
+                let _: Option<()> = try std.sys.Fs.remove(path)
+                let _: Option<()> = try std.sys.Fs.remove("$path.tail")
+                return
+            }
+            if all[b].pieces.is_empty() || cut || all[b].look != fresh.look { all[b].look_at = number }
+            all[b].look = fresh.look.clone()
+            if move info is .Some(i) { all[b].info = .Some(move i) }
+            all[b].next = number + 1
+            all[b].longest = std.num.max(all[b].longest, fresh.end - fresh.start)
+            all[b].pieces.push(AirPiece {
+                n: number, path: path.clone(), clock: fresh.clock, zero: fresh.zero, start: fresh.start, end: fresh.end,
+                wall_ms: now - (fresh.end - fresh.start) * 1000 / TICKS_A_SECOND, size: fresh.bytes.len(), look: all[b].look_at, cut,
+            })
+            drop_old_pieces(mut all[b])
+        })
+    }
+
+    fn stop(id: i64, trouble: str) {
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            if place_of_channel(all, id) is .Some(n) {
+                for p in all[n].pieces { drop_piece(p) }
+                all[n].pieces = []
+                all[n].info = .None
+                all[n].trouble = trouble.clone()
+            }
+        })
+    }
+
+    fn film(id: i64, only_usual: bool) -> Option<str> {
+        let known = std.sync.Shared.with_mutex(paces, { mut p => p })
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(n) = place_of_channel(all, id) else { return .None }
+            all[n].asked_at = now_ms()
+            let .Some(i) = all[n].info else { return .None }
+            let info = i.clone()
+            let load = Load { codec: .Avc, pixels: info.width * info.height, rate: 30.0, needed: info.mime.is_empty() }
+            info.qualities = useful_qualities(info.qualities, load, known)
+            .Some(film_list(info, [], only_usual))
+        })
+    }
+
+    fn list(id: i64) -> Option<str> {
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(n) = place_of_channel(all, id) else { return .None }
+            all[n].asked_at = now_ms()
+            if all[n].pieces.is_empty() { return .None }
+            .Some(live_list(all[n].pieces, all[n].changes, all[n].longest))
+        })
+    }
+
+    fn part(id: i64, kind: StreamKind, name: str) -> Option<Vec<u8>> fails { BadMedia, std.sys.IoError } {
+        let .Some((header, number)) = live_part_of(name) else { return .None }
+        let found: Option<(AirPiece, Option<AirPiece>)> = std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(b) = place_of_channel(all, id) else { return .None }
+            all[b].asked_at = now_ms()
+            let at: Option<u64> = all[b].pieces.find_index({ p => if header { p.look == number } else { p.n == number } })
+            let .Some(n) = at else { return .None }
+            let before: Option<AirPiece> = if n > 0 && !header && !all[b].pieces[n].cut && all[b].pieces[n].look == all[b].pieces[n - 1].look { .Some(all[b].pieces[n - 1].clone()) } else { .None }
+            .Some((all[b].pieces[n].clone(), move before))
+        })
+        let .Some((p, before)) = found else { return .None }
+        let bytes: Vec<u8> = []
+        let clock = p.clock
+        // Converted sound needs some of the sound before it.
+        if kind is .Aac { .. } && before is .Some(b) {
+            bytes.push_bytes(std.sys.Fs.read(b.path)?)
+            clock = b.clock
+        }
+        bytes.push_bytes(std.sys.Fs.read(p.path)?)
+        bytes.push_bytes(std.sys.Fs.read("${p.path}.tail")?)
+        try { provide { Held(move bytes) } { provide { Tuned(clock, p.zero) } { make_live_part(kind, header, p, paces, converters, waiting)? } } } catch {
+            BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+            e => fail bad(e),
+        }
+    }
+
+    fn after(id: i64, n: u64) -> Vec<AirPiece> {
+        std.sync.Shared.with_mutex(shared, { mut all =>
+            let .Some(b) = place_of_channel(all, id) else { return [] }
+            [p.clone() for p in all[b].pieces if p.n >= n]
+        })
+    }
+}
+
+priv fn drop_old_pieces(mut b: Broadcast) needs { std.sys.Fs } {
+    let size: u64 = 0
+    for p in b.pieces { size += p.size }
+    let newest = b.pieces[b.pieces.len() - 1]
+    let last = newest.end - newest.zero
+    while b.pieces.len() > 4 && (size > MOST_KEPT || last - (b.pieces[0].end - b.pieces[0].zero) > MOST_BEHIND) {
+        let old: Option<AirPiece> = try b.pieces.remove(0)
+        if old is .Some(p) {
+            size -= p.size
+            if b.pieces[0].cut || b.pieces[0].look != p.look { b.changes += 1 }
+            drop_piece(p)
+        }
+    }
+}
