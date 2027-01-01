@@ -80,3 +80,17 @@ test "the parts of DTS-HD do not change the packets of a DTS stream" {
         assert [x.from for x in c.clips] == [3, 299, 595] && [x.at for x in c.clips] == [0, 512, 1024] && c.clips.all({ x => x.size == 96 })
     }
 }
+
+test "packets that are shorter than a millisecond follow each other" {
+    // Each packet has 40 samples at 48 kHz, and the file has its time in milliseconds.
+    for first in [0i64, 1201, 3607] {
+        let run = TinyPackets {}
+        for n in 0i64..400 {
+            let told = ((first + n) * 40 + 24).div_floor(48) * 48
+            let at = run.place(told, 40, 48_000)
+            if first == 0 || n > 12 { assert at == (first + n) * 40 }
+        }
+        // After a hole, the packets start at a new place.
+        for n in 0i64..40 { let at = run.place(((first + n + 1000) * 40 + 24).div_floor(48) * 48, 40, 48_000); if n > 12 { assert at == (first + n + 1000) * 40 } }
+    }
+}

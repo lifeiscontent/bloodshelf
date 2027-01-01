@@ -1,0 +1,384 @@
+/// Decodes TrueHD sound, and MLP, the older format that it comes from. The sound has no loss.
+///
+/// A stream has up to four parts. The first part is complete stereo sound. The second one adds channels to it, which gives
+/// up to 5.1, and the others are for 7.1 and Atmos. The decoder gives the sound of the first two parts. All the sound of
+/// 7.1 and Atmos is in it. It does not stop after the first part, because some programs write only the front left and
+/// right channels there, without the centre.
+///
+/// Limit: a part that uses the second kind of noise comes without this noise. It is less than the last bit of a CD.
+namespace truehd
+
+@derive(Show, Eq)
+pub struct Error { pub reason: str }
+
+/// The header that starts a group of units. `mask` has one bit for each loudspeaker, as in a WAV file, when one part has
+/// all the channels.
+@derive(Copy, Show, Eq)
+pub struct Head { pub rate: u64, parts: u64, size: u64, mask: u64, is_mlp: bool }
+
+/// The most samples of each channel in a unit.
+priv const MOST: u64 = 160
+priv const CHANNELS: u64 = 8
+/// Two more for the noise.
+priv const LANES: u64 = 10
+/// The loudspeakers for each bit in the header, as bits of a WAV file.
+priv const PLACES: [u64; 13] = [0x3, 0x4, 0x8, 0x600, 0x5000, 0xC0, 0x30, 0x100, 0x800, 0x40000, 0x80000, 0x2000, 0x100000]
+
+/// Bits from the most significant end. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64, end: u64 }
+
+/// `count` is 32 or less.
+@inline
+fn Bits.read(mut b: Bits, count: u64) -> i64 {
+    let (byte, v) = (b.at >> 3, 0u64)
+    for n in 0u64..5 { v = v << 8 | (if byte + n < b.d.len() { b.d[byte + n].to_u64() } else { 0 }) }
+    let out = v >> (40 - (b.at & 7) - count) & ((1u64 << count) - 1)
+    b.at += count
+    out.to_i64()
+}
+
+@inline
+fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+fn Bits.signed(mut b: Bits, count: u64) -> i64 {
+    if count == 0 { return 0 }
+    let v = b.read(count)
+    if v >> (count - 1).to_i64() == 1 { v - (1i64 << count.to_i64()) } else { v }
+}
+
+/// The samples of a unit at `rate`.
+pub fn unit_samples(rate: u64) -> u64 { 40 * std.num.clamp(rate / 44_100, 1, 4) }
+
+/// Reads the header in the unit at the start of `d`. Most units have none.
+pub fn read_head(d: [u8]) -> Option<Head> {
+    if d.len() < 32 || d[4] != 0xF8 || d[5] != 0x72 || d[6] != 0x6F || d[7] & 0xFE != 0xBA || d[12] != 0xB7 || d[13] != 0x52 { return .None }
+    let is_mlp = d[7] == 0xBB
+    let code = (if is_mlp { d[9] >> 4 } else { d[8] >> 4 }).to_u64()
+    if code & 7 > 2 { return .None }
+    let rate = (if code & 8 != 0 { 44_100u64 } else { 48_000 }) << (code & 7)
+    let more: u64 = if !is_mlp && d[29] & 1 == 1 { 2 + (d[30] >> 4).to_u64() * 2 } else { 0 }
+    let mask = 0u64
+    if !is_mlp {
+        let (six, eight) = ((d[9] & 15).to_u64() << 1 | (d[10] >> 7).to_u64(), (d[10] & 31).to_u64() << 8 | d[11].to_u64())
+        for n in 0u64..13 { if (if six > 0 { six } else { eight }) >> n & 1 == 1 { mask = mask | PLACES[n] } }
+    }
+    .Some(Head { rate, parts: (d[20] >> 4).to_u64(), size: 28 + more, mask, is_mlp })
+}
+
+/// The values of a channel that come before its samples.
+@derive(Copy)
+struct Lane {
+    /// The filter: how many of the samples before count, and how much. `back` is for the part that it could not tell.
+    order: u64 = 0
+    shift: u64 = 0
+    by: [i64; 8] = [0; 8]
+    back_order: u64 = 0
+    back_shift: u64 = 0
+    back: [i64; 4] = [0; 4]
+    /// The newest ones come first.
+    past: [i64; 8] = [0; 8]
+    rest: [i64; 4] = [0; 4]
+    book: u64 = 0
+    low_bits: u64 = 24
+    offset: i64 = 0
+    /// The low bits that are always zero.
+    step: u64 = 0
+    louder: i64 = 0
+}
+
+/// Changes one channel to a sum of all channels.
+@derive(Copy)
+struct Mix { to: u64 = 0, by: [i64; 10] = [0; 10], has_bits: bool = false }
+
+/// What one part keeps from one unit to the next.
+struct Part {
+    /// The decoder can start only at some units.
+    ready: bool = false
+    lanes: [Lane; 8] = [Lane {}; 8]
+    mixes: [Mix; 16] = [Mix {}; 16]
+    mix_count: u64 = 0
+    /// The channels that the part has samples for, and the last one that a mix can make.
+    first: u64 = 0
+    last: u64 = 0
+    top: u64 = 0
+    /// The place in the output for each channel.
+    places: [u64; 8] = [0; 8]
+    flags: i64 = 255
+    block: u64 = 8
+    has_checks: bool = false
+    old_noise: bool = true
+    noise_shift: i64 = 0
+    seed: i64 = 0
+}
+
+/// The samples of a unit before the mix, and the low bits that the mix adds.
+struct Desk { samples: Vec<i64>, extra: Vec<i64> }
+
+pub struct Decoder { priv head: Option<Head>, priv parts: Vec<Part>, priv desk: Desk }
+
+/// The sound of one unit. The channels come one after the other for each sample, in the order of `mask`.
+pub struct Sound { pub samples: Vec<f32>, pub channels: u64, pub mask: u64 }
+
+pub fn Decoder.new() -> Decoder {
+    Decoder { head: .None, parts: [Part {} for _ in 0..2], desk: Desk { samples: Vec.filled(MOST * LANES, 0i64), extra: Vec.filled(MOST * 16, 0i64) } }
+}
+
+priv fn bad(reason: str) -> Error { Error { reason: "TrueHD: $reason" } }
+
+/// Decodes the unit `d`. Before the first unit with a header there is no sound.
+pub fn Decoder.decode(mut t: Decoder, d: [u8]) -> Sound fails { Error } {
+    if d.len() < 8 { fail bad("the unit is too short") }
+    if read_head(d) is .Some(h) { t.head = .Some(h) }
+    let .Some(head) = t.head else { return silence() }
+    let at: u64 = 4 + (if d[4] == 0xF8 && d[5] == 0x72 && d[6] == 0x6F { head.size } else { 0 })
+    // The table of the parts. The first one starts after it.
+    let (has_sum, ends): ([bool; 2], [u64; 2]) = ([false; 2], [0; 2])
+    for n in 0..head.parts {
+        if at + 4 > d.len() { fail bad("the unit is too short") }
+        if n < 2 { has_sum[n] = d[at] & 0x20 != 0; ends[n] = ((d[at] & 15).to_u64() << 8 | d[at + 1].to_u64()) * 2 }
+        at += if d[at] & 0x80 != 0 { 4 } else { 2 }
+    }
+    let (start, count, last) = (0u64, 0u64, std.num.min(head.parts, 2) - 1)
+    for n in 0..last + 1 {
+        if ends[n] < start + 2 || at + ends[n] > d.len() { fail bad("the unit is not complete") }
+        let b = Bits { d: d[at + start..at + ends[n]].to_vec(), at: 0, end: (ends[n] - start) * 8 }
+        if has_sum[n] {
+            let sum = 0u8
+            for k in 0..b.d.len() - 1 { sum = sum ^ b.d[k] }
+            if sum != 0xA9 { t.parts[n].ready = false; fail bad("the unit is damaged") }
+            b.end -= 16
+        }
+        let done = t.parts[n].read(mut b, unit_samples(head.rate), mut t.desk)?
+        if n > 0 && done != count && done > 0 { fail bad("the parts are not of the same length") }
+        count = done
+        start = ends[n]
+    }
+    if count == 0 || !t.parts[0].ready { return silence() }
+    t.parts[last].mix(count, mut t.desk)
+    t.parts[last].sound(count, head, t.desk)
+}
+
+priv fn silence() -> Sound { Sound { samples: [], channels: 2, mask: 3 } }
+
+/// Reads the samples of one unit. The result is their number.
+fn Part.read(mut t: Part, mut b: Bits, all: u64, mut desk: Desk) -> u64 fails { Error } {
+    let done: u64 = 0
+    loop {
+        if b.flag() {
+            if b.flag() { t.restart(mut b)? }
+            if !t.ready { return 0 }
+            t.read_settings(mut b)?
+        }
+        if !t.ready { return 0 }
+        if done + t.block > all { fail t.lose("a block is too long") }
+        t.read_block(mut b, done, mut desk)
+        done += t.block
+        if b.at > b.end { fail t.lose("the unit ends too early") }
+        if b.flag() || b.at >= b.end { return done }
+    }
+}
+
+fn Part.sound(t: Part, count: u64, head: Head, desk: Desk) -> Sound {
+    let channels = t.top + 1
+    let mask: u64 = if channels == 1 { 4 } else if channels == 2 { 3 } else { head.mask }
+    let order = wav_order(mask, channels)
+    let out = Vec.filled(count * channels, 0.0f32)
+    for c in 0..channels {
+        let (place, louder) = (order[t.places[c] % CHANNELS], t.lanes[c].louder)
+        if place >= channels { continue }
+        for n in 0..count {
+            let v = desk.samples[n * LANES + c]
+            out[n * channels + place] = ((if louder >= 0 { v << louder } else { v >> -louder }).to_f64() / 8_388_608.0).to_f32()
+        }
+    }
+    Sound { samples: out, channels, mask }
+}
+
+/// After an error the decoder waits for the next start.
+fn Part.lose(mut t: Part, reason: str) -> Error { t.ready = false; bad(reason) }
+
+/// The channels of the format are in pairs: front, centre, low tones, side, back. A WAV file has a different order.
+priv fn wav_order(mask: u64, channels: u64) -> [u64; 8] {
+    let out: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+    if channels <= 2 { return out }
+    let at: u64 = 0
+    for place in PLACES {
+        if mask & place != place { continue }
+        for bit in 0u64..21 {
+            if place >> bit & 1 == 1 && at < 8 { out[at] = bits_below(mask, bit); at += 1 }
+        }
+    }
+    out
+}
+
+priv fn bits_below(mask: u64, bit: u64) -> u64 {
+    let out: u64 = 0
+    for n in 0..bit { out += mask >> n & 1 }
+    out
+}
+
+fn Part.restart(mut t: Part, mut b: Bits) fails { Error } {
+    if b.read(13) != 0x18F5 { fail t.lose("the start of a part is damaged") }
+    t.old_noise = !b.flag()
+    b.at += 16
+    t.first = b.read(4).to_u64()
+    t.last = b.read(4).to_u64()
+    t.top = b.read(4).to_u64()
+    if t.last >= CHANNELS || t.first > t.last + 1 || t.top >= CHANNELS { fail t.lose("the channels are wrong") }
+    t.noise_shift = b.read(4)
+    t.seed = b.read(23)
+    b.at += 19
+    t.has_checks = b.flag()
+    b.at += 24
+    for c in 0..t.top + 1 { t.places[c] = b.read(6).to_u64() }
+    b.at += 8
+    t.flags = 255
+    t.block = 8
+    t.mix_count = 0
+    for c in 0..CHANNELS {
+        let (past, rest) = (t.lanes[c].past, t.lanes[c].rest)
+        t.lanes[c] = Lane { past, rest }
+    }
+    t.ready = true
+}
+
+fn Part.may(t: Part, mut b: Bits, flag: i64) -> bool { t.flags & flag != 0 && b.flag() }
+
+fn Part.read_settings(mut t: Part, mut b: Bits) fails { Error } {
+    if t.may(mut b, 1) { t.flags = b.read(8) }
+    if t.may(mut b, 128) {
+        t.block = b.read(9).to_u64()
+        if t.block < 8 || t.block > MOST { fail t.lose("the size of a block is wrong") }
+    }
+    if t.may(mut b, 64) { t.read_mixes(mut b)? }
+    if t.may(mut b, 32) { for c in 0..t.top + 1 { t.lanes[c].louder = b.signed(4) } }
+    if t.may(mut b, 16) { for c in 0..t.last + 1 { t.lanes[c].step = b.read(4).to_u64() } }
+    for c in t.first..t.last + 1 {
+        if !b.flag() { continue }
+        if t.may(mut b, 8) {
+            t.lanes[c].order = b.read(4).to_u64()
+            if t.lanes[c].order > 8 { fail t.lose("a filter is too long") }
+            if t.lanes[c].order > 0 {
+                let (shift, by, had) = read_filter(mut b, t.lanes[c].order)
+                if had { fail t.lose("a filter is wrong") }
+                t.lanes[c].shift = shift
+                t.lanes[c].by = by
+            }
+        }
+        if t.may(mut b, 4) {
+            let order = b.read(4).to_u64()
+            if order > 4 { fail t.lose("a filter is too long") }
+            t.lanes[c].back_order = order
+            if order > 0 {
+                let (shift, by, had) = read_filter(mut b, order)
+                t.lanes[c].back_shift = shift
+                for n in 0..order { t.lanes[c].back[n] = by[n] }
+                if had {
+                    let (bits, up) = (b.read(4).to_u64(), b.read(4))
+                    for n in 0..order { t.lanes[c].rest[n] = b.signed(bits) << up }
+                }
+            }
+        }
+        if t.may(mut b, 2) { t.lanes[c].offset = b.signed(15) }
+        t.lanes[c].book = b.read(2).to_u64()
+        t.lanes[c].low_bits = b.read(5).to_u64()
+        if t.lanes[c].low_bits > 24 || t.lanes[c].low_bits < t.lanes[c].step && t.lanes[c].book > 0 { fail t.lose("the size of a sample is wrong") }
+    }
+}
+
+/// The shift and the factors of a filter, and if the values of the samples before come after them.
+priv fn read_filter(mut b: Bits, order: u64) -> (u64, [i64; 8], bool) {
+    let (shift, bits, up) = (b.read(4).to_u64(), std.num.min(b.read(5).to_u64(), 16), b.read(3))
+    let by: [i64; 8] = [0; 8]
+    for n in 0..order { by[n] = b.signed(bits) << up }
+    (shift, by, b.flag())
+}
+
+fn Part.read_mixes(mut t: Part, mut b: Bits) fails { Error } {
+    t.mix_count = b.read(4).to_u64()
+    for n in 0..t.mix_count {
+        let m = Mix { to: b.read(4).to_u64() }
+        let fraction = b.read(4).to_u64()
+        m.has_bits = b.flag()
+        if m.to > t.top || fraction > 14 { fail t.lose("a mix is wrong") }
+        for c in 0..t.top + (if t.old_noise { 3 } else { 1 }) { if b.flag() { m.by[c] = b.signed(fraction + 2) << (14 - fraction).to_i64() } }
+        if !t.old_noise { b.at += 4 }
+        t.mixes[n] = m
+    }
+}
+
+/// Reads a code of up to nine bits. The three books are the same but for the codes of the small numbers in the middle.
+priv fn read_code(mut b: Bits, book: u64) -> i64 {
+    // The number of bits in a small number: two, one or none.
+    let small = 3 - book
+    if b.flag() { return 7 + (if small > 0 { b.read(small) } else { 0 }) }
+    let above = b.flag()
+    let zeros = 0i64
+    while zeros < 7 && !b.flag() { zeros += 1 }
+    if above { 7 + (1i64 << small.to_i64()) + zeros } else { 6 - zeros }
+}
+
+fn Part.read_block(mut t: Part, mut b: Bits, from: u64, mut desk: Desk) {
+    if t.has_checks { b.at += 16 }
+    for n in from..from + t.block {
+        for m in 0..t.mix_count { desk.extra[n * 16 + m] = if t.mixes[m].has_bits { b.read(1) } else { 0 } }
+        for c in t.first..t.last + 1 {
+            let (book, step, v) = (t.lanes[c].book, t.lanes[c].step.to_i64(), 0i64)
+            let low = t.lanes[c].low_bits.to_i64() - step
+            // The offset moves the numbers, thus most of them are near zero.
+            let half = low + (if book > 0 { 2 - book.to_i64() } else { -1 })
+            if book > 0 { v = read_code(mut b, book) - 7 }
+            if low > 0 { v = (v << low) + b.read(low.to_u64()) }
+            v += t.lanes[c].offset - (if half >= 0 { 1i64 << half } else { 0 })
+            desk.samples[n * LANES + c] = v << step
+        }
+    }
+    if t.has_checks { b.at += 8 }
+    for c in t.first..t.last + 1 { t.filter(c, from, mut desk) }
+}
+
+/// Adds what the samples before tell about each sample.
+fn Part.filter(mut t: Part, c: u64, from: u64, mut desk: Desk) {
+    let l = t.lanes[c]
+    let shift = (if l.order > 0 { l.shift } else { l.back_shift }).to_i64()
+    for n in from..from + t.block {
+        let sum = 0i64
+        for k in 0..l.order { sum += l.past[k] * l.by[k] }
+        for k in 0..l.back_order { sum += l.rest[k] * l.back[k] }
+        sum = sum >> shift
+        let v = short(sum + desk.samples[n * LANES + c]) >> l.step.to_i64() << l.step.to_i64()
+        for k in 0u64..7 { l.past[7 - k] = l.past[6 - k] }
+        for k in 0u64..3 { l.rest[3 - k] = l.rest[2 - k] }
+        l.past[0] = v
+        l.rest[0] = short(v - sum)
+        desk.samples[n * LANES + c] = v
+    }
+    t.lanes[c] = l
+}
+
+/// Makes the real channels from those in the stream.
+fn Part.mix(mut t: Part, count: u64, mut desk: Desk) {
+    if t.old_noise {
+        for n in 0..count {
+            let high = t.seed >> 7 & 0xFFFF
+            desk.samples[n * LANES + t.top + 1] = byte(t.seed >> 15) << t.noise_shift
+            desk.samples[n * LANES + t.top + 2] = byte(high) << t.noise_shift
+            t.seed = (t.seed << 16 ^ high ^ high << 5) & 0x7F_FFFF
+        }
+    }
+    for k in 0..t.mix_count {
+        let m = t.mixes[k]
+        let step = t.lanes[m.to].step.to_i64()
+        for n in 0..count {
+            let sum = 0i64
+            for c in 0..t.top + (if t.old_noise { 3 } else { 1 }) { sum += desk.samples[n * LANES + c] * m.by[c] }
+            desk.samples[n * LANES + m.to] = short(sum >> 14 >> step << step) + desk.extra[n * 16 + k]
+        }
+    }
+}
+
+/// A damaged stream can have larger values than 32 bits.
+@inline
+priv fn short(v: i64) -> i64 { v << 32 >> 32 }
+
+priv fn byte(v: i64) -> i64 { (v & 255).to_u8().to_i8().to_i64() }

@@ -8,6 +8,7 @@ if [ "$(uname)" = Darwin ]; then
     blood lint $(ls ./*.blood | grep -v -e '/antenna.blood$' -e '/package.blood$' -e '/workspace.blood$')
     blood lint bloodshelf_web
     blood lint dts
+    blood lint truehd
     blood check bloodshelf_mac
     blood check bloodshelf_ios
 fi

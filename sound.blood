@@ -50,6 +50,19 @@ pub fn aac_init(media: remux.Media, track: u64) -> Vec<u8> needs { remux.Source 
     aac_muxer(sound_rate(media, track)?)?.init()
 }
 
+/// Finds the places of packets that are shorter than the error of their times. The middle of many errors is near zero.
+@derive(Copy)
+priv struct TinyPackets { count: i64 = 0, sum: i64 = 0 }
+
+fn TinyPackets.place(mut r: TinyPackets, since: i64, length: i64, rate: u64) -> i64 {
+    let passed = r.count * length
+    // A longer way from the last packet than 2 ms is a hole in the sound.
+    if r.count > 0 && (since - passed - r.sum / r.count).abs() > rate.to_i64() / 500 { r = TinyPackets {}; passed = 0 }
+    r.sum += since - passed
+    r.count += 1
+    (r.sum * 2 + length * r.count).div_floor(length * r.count * 2) * length + passed
+}
+
 /// Decodes `track` between two sample numbers, counted from time zero, and mixes it to stereo.
 /// Where the file has no sound the result is silent.
 priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from: i64, to: i64) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
@@ -59,11 +72,12 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
     let begin = first_time(media, track)? ?? 0
     let packets = media.packets_of([track])?
     let .Some(codec) = sound_codec(media.tracks[track]) else { fail bad_sound("the server does not know this codec") }
-    let early = from - early_samples(codec)
+    let early = from - early_samples(codec, rate)
     if early > 0 { let _ = packets.seek(media, track, NANOSECOND.convert(zero + samples.convert(early, NANOSECOND), base))? }
     let ear = open_ear(media.tracks[track], codec)?
     // Where the packet before ended.
     let goes_on: Option<i64> = .None
+    let run = TinyPackets {}
     while packets.next(media)? is .Some(p) {
         let .Some(length) = packet_samples(media.tracks[track], codec, p.data) else { continue }
         if length == 0 { continue }
@@ -78,6 +92,7 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
             if goes_on is .Some(end) && (end - since).abs() <= rate.to_i64() / 500 { place_of_packet = end }
             goes_on = .Some(place_of_packet + length)
         }
+        if codec is .TrueHd { place_of_packet = run.place(since, length, rate) }
         let at = NANOSECOND.convert(begin - zero, samples) + place_of_packet
         if at >= to { break }
         // One damaged packet is silent. The decoder must start again after it.

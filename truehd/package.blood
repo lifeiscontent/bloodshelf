@@ -1,0 +1,2 @@
+/// Decodes Dolby TrueHD sound. It knows nothing about the server.
+Package { name: "truehd", deps: [] }
