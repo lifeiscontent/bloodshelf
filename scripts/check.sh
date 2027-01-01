@@ -8,4 +8,5 @@ if [ "$(uname)" = Darwin ]; then
     blood check bootleg_mac
     blood check bootleg_ios
 fi
-blood test
+# A password costs much time on purpose. Without optimization, these tests take seven times as long.
+blood test --release
