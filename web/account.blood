@@ -52,7 +52,8 @@ priv fn draw_short(s: State, mut v: web.View<Msg>) {
 priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
     v.h1 { v => v.text("Sign in") }
     v.form("sign-in", "/", { move f => .SignIn(move f) }) { v =>
-        v.input("name", "Name", autocomplete: "username", required: true, autofocus: true)
+        // The browser shows the passkeys of the person in this field.
+        v.input("name", "Name", autocomplete: "username webauthn", required: true, autofocus: true)
         v.input("password", "Password", kind: .Password, autocomplete: "current-password", required: true)
         draw_problem(s, mut v)
         v.submit("Sign in", class: "solid", disabled: s.is_busy())

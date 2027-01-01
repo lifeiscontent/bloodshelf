@@ -217,6 +217,8 @@ pub enum Job {
     Passkeys
     /// The server sends what the browser needs to make a passkey, or to use one.
     StartPasskey { new: bool }
+    /// The same for the list of passkeys in the field for the name.
+    OfferPasskeys
     Chosen { id: i64 }
 }
 
@@ -235,6 +237,10 @@ pub struct State {
     pub passkeys: Vec<Passkey>
     /// This browser can make and use passkeys.
     pub can_passkey: bool
+    /// This browser can also show the passkeys in the field for the name.
+    pub can_offer: bool
+    /// The request behind that list. It waits until the person chooses a passkey.
+    pub offer: Option<web.RequestId>
     /// The details and the subtitles are those of the video `about`.
     pub about: i64
     pub details: Details

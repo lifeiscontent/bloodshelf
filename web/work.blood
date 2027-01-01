@@ -35,6 +35,8 @@ pub enum Msg {
     CancelInvite(i64)
     /// Signs in with a passkey.
     UsePasskey
+    /// Shows the passkeys in the field for the name. An offer becomes too old, thus the page makes a new one.
+    Offer
     Passkey(web.PasskeyReply)
     FindMatch(web.Form)
     Choose { item: i64, work: i64 }
@@ -98,7 +100,7 @@ pub fn app() -> web.App<State, Msg, Props> { web.App.from("bootleg", init, draw,
 
 pub fn init(move p: Props) -> State {
     State {
-        route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], invites: [], passkeys: [], can_passkey: false, about: 0
+        route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], invites: [], passkeys: [], can_passkey: false, can_offer: false, offer: .None, about: 0
         details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, shelf: 0, pick: 0, last: 0, turn: 0, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", short: "", ticket: "", problem: "", waits: []
     }
 }
@@ -108,6 +110,7 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.responses { id, move r => .Answer(id, move r) }
     sub.passkey { move r => .Passkey(move r) }
     if s.route is .Watch(_) || s.route is .Film(_) || s.route is .Show(_) { sub.shortcut("Escape", .Go(.Home), prevent: false) }
+    if s.can_offer && s.props.state == "closed" { sub.every("offer", std.time.seconds(240), .Offer) }
     if s.ticket.len() > 0 { sub.every("claim", std.time.seconds(2), .Claim) }
     if !is_in(s) || s.route is .Watch(_) || s.ask.is_some() { return }
     sub.shortcut("k", .Find, meta: true, ignore_inputs: false)
@@ -144,6 +147,17 @@ priv fn send(mut s: State, mut c: web.Cmds<Msg>, move job: Job, move req: web.Re
 priv fn read_account(mut s: State, mut c: web.Cmds<Msg>) {
     send(mut s, mut c, .Me, web.Request.get("/api/me"))
     send(mut s, mut c, .People, web.Request.get("/api/people"))
+}
+
+/// Asks the server for a new offer. The page shows passkeys only to a person who is not signed in.
+priv fn offer_passkeys(mut s: State, mut c: web.Cmds<Msg>) {
+    if !s.can_offer || s.props.state != "closed" || s.is_loading(.OfferPasskeys) { return }
+    send(mut s, mut c, .OfferPasskeys, web.Request.post_json("/api/passkeys", StartPasskey { password: "" }))
+}
+
+priv fn stop_offer(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.offer is .Some(id) { c.passkey_abort(id) }
+    s.offer = .None
 }
 
 /// The devices of the person, and the open invitations of the owner.
@@ -310,16 +324,27 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .CancelInvite(id) => send(mut s, mut c, .Change, web.Request.delete("/api/invites/$id")),
         .UsePasskey => {
             s.problem = ""
+            // A browser permits one request for a passkey at a time.
+            stop_offer(mut s, mut c)
             send(mut s, mut c, .StartPasskey { new: false }, web.Request.post_json("/api/passkeys", StartPasskey { password: "" }))
         },
+        .Offer => offer_passkeys(mut s, mut c),
         .Passkey(r) => match r.outcome {
-            .Availability(a) => { s.can_passkey = a.supported },
+            .Availability(a) => {
+                s.can_passkey = a.supported
+                s.can_offer = a.supported && a.conditional
+                offer_passkeys(mut s, mut c)
+            },
+            // The person did not ask for the list, thus its problems are not for them.
+            .Error(_) if s.offer == .Some(r.id) => { s.offer = .None },
             .Credential(json) => {
+                // There is no new offer immediately: a program that answers by itself would repeat a refused passkey.
+                s.offer = .None
                 let body = NewPasskey { credential: json.clone(), device: s.props.device.clone() }
                 if is_in(s) { send(mut s, mut c, .Change, web.Request.post_json("/api/me/passkeys", body)) } else { send(mut s, mut c, .Enter, web.Request.post_json("/api/passkeys/sign-in", body)) }
             },
             // The person closed the window of the browser. They know that.
-            .Error(.Cancelled) => (),
+            .Error(.Cancelled) => if s.offer.is_none() && !s.is_busy() { offer_passkeys(mut s, mut c) },
             .Error(.InvalidState) => { s.problem = "This device has a passkey for you already." },
             .Error(_) => { s.problem = "This browser cannot use a passkey here." },
         },
@@ -412,7 +437,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
                 return
             }
             // The page is complete without these.
-            if !(job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Passkeys) { s.problem = why.message.clone() }
+            if !(job is .OfferPasskeys || job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Passkeys) { s.problem = why.message.clone() }
             if why.code == "need_code" {
                 // The first answer only asks for the code. It is not a problem.
                 if !s.second { s.problem = "" }
@@ -442,6 +467,12 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         .Passkeys => if r.json<Vec<Passkey>>() is .Ok(p) { s.passkeys = p.clone() },
         .StartPasskey { new } => {
             let _ = if new { c.passkey_create(r.text()) } else { c.passkey_get(r.text()) }
+        },
+        .OfferPasskeys => {
+            // The person can press the button for a passkey while this answer is on its way.
+            if s.is_busy() { return }
+            stop_offer(mut s, mut c)
+            s.offer = .Some(c.passkey_get(r.text(), .Conditional))
         },
         .Limits { person } => if r.json<Limits>() is .Ok(l) && s.people.find_index({ p => p.id == person }) is .Some(at) {
             on(mut s, .Open(.Limits { person, name: s.people[at].name.clone(), limits: l.clone() }), mut c)

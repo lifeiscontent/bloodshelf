@@ -70,7 +70,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the films directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
-- In a browser, a passkey signs you in with your fingerprint, your face or the lock of your device. Passkeys need HTTPS and a name for the server. To use them with an app, sign in to the app with a short code.
+- In a browser, a passkey signs you in with your fingerprint, your face or the lock of your device. The browser also offers it in the field for your name. Passkeys need HTTPS and a name for the server. To use them with an app, sign in to the app with a short code.
 - A new device can sign in without a password. It shows a short code, and you type the code on a device where you are signed in.
 - A PIN keeps the people of a shared device apart. Each person sees their devices and can sign them out.
 
