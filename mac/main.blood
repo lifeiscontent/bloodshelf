@@ -184,7 +184,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             match o {
                 .Open { id, from_ms } => {
                     close_all(mut film)
-                    if Film.open("${l.to.address}/media/$id/film.m3u8", l.to.cookie) is .Some(f) { film.push_linear(move f) }
+                    if Film.open("${l.to.address}/media/$id/film.m3u8", l.to.cookie, if s.film.len() > 0 { s.film[0].item.turn } else { 0 }) is .Some(f) { film.push_linear(move f) }
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
                         if script.len() > 0 { film[0].set_volume(0.0f32) }

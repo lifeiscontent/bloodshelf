@@ -108,6 +108,10 @@ pub struct Item {
     pub rating: f64 = 0.0,
     /// The youngest age that the film is for. It is -1 when nobody knows it.
     pub age: i64 = -1,
+    /// It is a home video. See `clips.blood`.
+    pub home: bool = false,
+    /// The quarter turns to the right that make its frames upright. See `turn.blood`.
+    pub turn: i64 = 0,
 }
 
 @derive(Eq, Show)
@@ -152,6 +156,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 16, name: "reels", up: "CREATE TABLE reels(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, reason TEXT NOT NULL)" },
         sql.Migration { version: 17, name: "genres", up: SONG_GENRES.clone() },
         sql.Migration { version: 18, name: "playlists", up: PLAYLISTS.clone() },
+        sql.Migration { version: 19, name: "clips", up: CLIPS.clone() },
     ]
 }
 
@@ -196,15 +201,19 @@ priv fn probe_direct(path: str) -> MediaInfo needs { Reels, std.sys.Fs } fails {
     info
 }
 
-priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str, folder: str) needs { sql.Db } fails { sql.Error } {
+priv fn add_file(root: str, path: str, name: str, m: MediaInfo, stamp: str) needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let (folder, album) = (folder_of(root, path), inside_of(root, path))
+    // The time in other files is often the time of a conversion.
+    let camera: Option<i64> = if m.filmed { m.taken_at } else { .None }
+    let taken = camera ?? date_in_name(name) ?? m.taken_at ?? changed_at(path)
     let p = parse_name(stem(name))
     // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
     let _ = sql"""
-        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp, folder, hdr)
-        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp, $folder, ${m.hdr})
+        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp, folder, hdr, filmed, turn, taken_at, album)
+        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp, $folder, ${m.hdr}, ${m.filmed}, ${m.turn.to_i64()}, $taken, $album)
         ON CONFLICT(path) DO UPDATE SET title = excluded.title, year = excluded.year, season = excluded.season,
         episode = excluded.episode, duration_ms = excluded.duration_ms, width = excluded.width, height = excluded.height,
-        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, folder = excluded.folder, hdr = excluded.hdr, missing = 0
+        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, folder = excluded.folder, hdr = excluded.hdr, filmed = excluded.filmed, turn = excluded.turn, taken_at = excluded.taken_at, album = excluded.album, missing = 0
         """.exec()?
 }
 
@@ -284,7 +293,7 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
                 present[n] = true
                 report.found += 1
                 if known[n].missing || known[n].folder != folder {
-                    let _ = sql"UPDATE items SET missing = 0, folder = $folder WHERE id = ${known[n].id}".exec()?
+                    let _ = sql"UPDATE items SET missing = 0, folder = $folder, album = ${inside_of(root, path)} WHERE id = ${known[n].id}".exec()?
                     report.changed += 1
                 }
                 continue
@@ -306,7 +315,7 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
                     continue
                 },
             }
-            add_file(path, e.name, info, stamp, folder)?
+            add_file(root, path, e.name, info, stamp)?
             if at is .Some(n) { present[n] = true }
             report.found += 1
             report.changed += 1
@@ -329,7 +338,7 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
         COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,
-        COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age
+        COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age, items.home, items.turn
         FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
         LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)

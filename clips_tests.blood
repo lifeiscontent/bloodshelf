@@ -1,0 +1,68 @@
+namespace bloodshelf
+
+test "a camera name has a number or only a date" {
+    for name in ["IMG_0042", "GX010042", "20200131_174500", "VID-20200131-WA0007", "2020-01-31 17.45.00"] { assert is_camera_name(name) }
+    for name in ["Clipped wings", "1917", "Image of a sea", "2012", "C01 The sea", "300"] { assert !is_camera_name(name) }
+}
+
+test "a phone tells that it made the video, and when" {
+    let key = atom(0x6d647461, std.bytes.of_str("com.apple.quicktime.make"))
+    let date = atom(0x6d647461, std.bytes.of_str("com.apple.quicktime.creationdate"))
+    let keys: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 2]
+    keys.push_bytes(key)
+    keys.push_bytes(date)
+    let value: Vec<u8> = [0, 0, 0, 1, 0, 0, 0, 0]
+    value.push_bytes(std.bytes.of_str("2020-01-31T17:45:00+0100"))
+    let parts = atom(HDLR, [0u8; 24])
+    parts.push_bytes(atom(KEYS, keys))
+    parts.push_bytes(atom(ILST, atom(2, atom(DATA, value))))
+    let info = parse_moov(atom(META, parts))?
+    assert info.filmed && info.taken_at == .Some(1_580_492_700)
+}
+
+test "home videos go between the photos, and the owner can move them" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
+    } {
+        open_library()?
+        for (path, title) in [("/v/Trip/IMG_0042.mov", "IMG 0042"), ("/v/Trip/Waves.mp4", "Waves"), ("/v/Trip/Ant (2001).mp4", "Ant"), ("/v/Films/Bee.mp4", "Bee")] { put_video(path, title)? }
+        let _ = sql"UPDATE items SET album = CASE WHEN path LIKE '/v/Trip/%' THEN 'Trip' ELSE 'Films' END, taken_at = id".exec()?
+        let _ = sql"INSERT INTO photos(path, stamp, folder, album, name, taken_at, width, height, camera, dated) VALUES('/v/Trip/a.jpg', '', 'Trip', 'Trip', 'a', 9, 4, 3, '', 1)".exec()?
+        sort_out_clips()?
+        let clips = make_home(list_items(1)?).clips
+        assert [c.title.clone() for c in clips] == ["IMG_0042", "Waves"]
+        assert [(a.name.clone(), a.photos, a.videos) for a in list_albums(1)?] == [("Trip", 1, 2)]
+        assert [p.id for p in list_photos(0, 1)?] == [1, -clips[1].id, -clips[0].id]
+
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let .Some(bee) = make_home(list_items(1)?).films.find_index({ f => f.title == "Bee" }) else { fail std.NotFound {} }
+        let id = make_home(list_items(1)?).films[bee].id
+        assert s.call(ask(.Put, "/api/items/$id/home", "", "{\"home\":true}")).status == 401
+        assert s.call(ask(.Put, "/api/items/$id/home", ada, "{\"home\":true}")).status == 204
+        assert s.call(ask(.Put, "/api/items/${clips[1].id}/home", ada, "{\"home\":false}")).status == 204
+        // The next scan keeps the choice.
+        sort_out_clips()?
+        assert [c.title.clone() for c in make_home(list_items(1)?).clips] == ["Bee", "IMG_0042"]
+    }
+}
+
+test "the header of a stream keeps the turn of the file" {
+    for turn in 0..4u64 {
+        let tkhd: Vec<u8> = [0u8 for _ in 0..84]
+        tkhd[41] = 1
+        tkhd[57] = 1
+        tkhd[77] = 4
+        tkhd[81] = 3
+        let header = atom(MOOV, atom(TRAK, atom(TKHD, tkhd)))
+        turn_header(mut header, turn)
+        let found = header_tkhd(header)?
+        let .Some(b) = found else { fail std.NotFound {} }
+        assert read_turn(header, b) == turn
+    }
+    // The left column of the picture becomes the upper line.
+    let f = turned_frame(Frame { width: 4, height: 2, planes: [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 21, 22] }, 1)
+    assert (f.width, f.height) == (2, 4)
+    assert f.planes == [5, 1, 6, 2, 7, 3, 8, 4, 11, 12, 21, 22]
+}

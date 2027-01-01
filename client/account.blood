@@ -78,6 +78,7 @@ pub enum Deed {
     Limit { id: i64, limits: Limits }
     /// -1 is the age that TMDB gives.
     Age { id: i64, age: i64 }
+    HomeVideo { id: i64, yes: bool }
     CancelInvite { id: i64 }
     /// `part` is `one`, `season` or `show`.
     Discard { id: i64, part: str }
@@ -228,6 +229,7 @@ pub fn note_of(d: Deed) -> str {
         .NoSecond { .. } => "The second step is off.",
         .AddDevice { .. } => "The new device is signed in.",
         .NewList { name, .. } | .MoreInList { name, .. } => "Added to $name.",
+        .HomeVideo { yes, .. } => if yes { "It is now in Photos." } else { "It is now in the library." },
         .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }

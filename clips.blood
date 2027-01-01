@@ -1,0 +1,101 @@
+/// The home videos: what a family films itself. They are between the photos, and not between the films.
+///
+/// Nobody tells the server which videos these are. The camera does, or the name of the file, the directory, or the
+/// photos beside the video. The owner can correct the choice.
+namespace bloodshelf
+
+priv const CLIP_ROUTE: u32 = 95
+
+/// `home_by` is the choice of the owner, or NULL. `filmed` tells that a camera or a phone made the file. `album` is the
+/// directory inside the library. Without its stamp, the next scan reads each file again.
+///
+/// The view `moments` has the photos and the home videos. A video has a negative id there.
+priv const CLIPS: str = """
+ALTER TABLE items ADD COLUMN home INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN home_by INTEGER;
+ALTER TABLE items ADD COLUMN filmed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN turn INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN taken_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN album TEXT NOT NULL DEFAULT '';
+UPDATE items SET stamp = '';
+DROP VIEW seen_by;
+DROP VIEW shown;
+CREATE VIEW moments AS
+SELECT id, folder, album, name, taken_at, width, height, camera, 0 AS length_ms FROM photos WHERE art = 0 AND missing = 0
+UNION ALL SELECT -id, folder, album, title, taken_at, width, height, '', duration_ms FROM items WHERE home = 1 AND missing = 0;
+CREATE VIEW seen_by AS
+SELECT p.id AS person, x.id AS photo FROM people p JOIN moments x
+WHERE p.sees = '' OR instr(p.sees, char(10) || CASE WHEN x.folder IN (SELECT folder FROM libraries) THEN x.folder ELSE '/' END || char(10)) > 0;
+CREATE VIEW shown AS
+SELECT p.id AS person, i.id AS item, COALESCE(a.age, f.age, -1) AS age
+FROM people p JOIN items i
+LEFT JOIN facts f ON f.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+LEFT JOIN ages a ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+WHERE (p.age_limit < 0 OR i.home = 1 OR (COALESCE(a.age, f.age, -1) >= 0 AND COALESCE(a.age, f.age, -1) <= p.age_limit))
+AND (p.sees = '' OR instr(p.sees, char(10) || CASE WHEN i.folder IN (SELECT folder FROM libraries) THEN i.folder ELSE '/' END || char(10)) > 0)
+"""
+
+priv const CLIP_PLACES: [str; 15] = ["home videos", "home video", "home movies", "home movie", "family videos", "family movies", "my videos", "personal videos", "clips", "camera", "camera roll", "camera uploads", "dcim", "screen recordings", "holiday videos"]
+/// The starts of the names that cameras and phones give. A number comes after them.
+priv const CAMERA_STARTS: [str; 20] = ["img_", "img-", "vid_", "vid-", "mvi_", "mov_", "mah0", "dsc", "gopr", "gp0", "gx0", "gh0", "dji_", "pxl_", "sam_", "wp_", "c0", "clip", "trim.", "screen recording "]
+
+/// True for a name such as `IMG_0042`, `GX010042` or `20200131_174500`.
+pub fn is_camera_name(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    for start in CAMERA_STARTS {
+        if !n.starts_with(start) || n.len() < start.len() + 3 { continue }
+        let digits: u64 = 0
+        for i in start.len()..n.len() { if n.byte(i) >= '0' && n.byte(i) <= '9' { digits += 1 } }
+        if digits >= 3 && n.byte(start.len()) >= '0' && n.byte(start.len()) <= '9' { return true }
+    }
+    // A name with a full date at its start and nothing else.
+    date_in_name(n).is_some() && !std.bytes.of_str(n).any({ b => b >= 'a' && b <= 'z' })
+}
+
+priv fn in_clip_place(album: str) -> bool {
+    for part in album.split("/") { let p = std.text.ascii_lower_str(part); if CLIP_PLACES.any({ c => c == p }) { return true } }
+    false
+}
+
+/// The directory of `path` inside the library.
+priv fn inside_of(root: str, path: str) -> str {
+    let dir = std.path.parent(path) ?? ""
+    let inside = if dir.len() > root.len() { dir[root.len()..dir.len()].clone() } else { "" }
+    while inside.starts_with("/") { inside = inside[1..inside.len()].clone() }
+    inside
+}
+
+@derive(sql.Row)
+priv struct ClipRow { id: i64, path: str, album: str, title: str, year: Option<i64>, season: Option<i64>, filmed: bool, home: bool, home_by: Option<i64> }
+
+@derive(sql.Row)
+priv struct PathRow { path: str }
+
+/// Decides which videos are home videos. The photos of the scan are in the catalogue already.
+priv fn sort_out_clips() needs { sql.Db } fails { sql.Error } {
+    let camera: std.Set<str> = std.Set.new()
+    for p in sql"SELECT path FROM photos WHERE missing = 0 AND dated = 1".query_as<PathRow>()? { let _ = camera.insert((std.path.parent(p.path) ?? "").clone()) }
+    for i in sql"SELECT id, path, album, title, year, season, filmed, home, home_by FROM items WHERE missing = 0".query_as<ClipRow>()? {
+        let plain = stem(std.path.file_name(i.path) ?? "")
+        let p = parse_name(plain)
+        let found = p.season.is_none() && (i.filmed || in_clip_place(i.album) || is_camera_name(plain) || p.year.is_none() && camera.contains(std.path.parent(i.path) ?? ""))
+        let home = match i.home_by { .Some(n) => n == 1, .None => found }
+        let episode: Option<i64> = if home { .None } else { p.episode }
+        let (title, year, season) = if home { (plain, Option<i64>.None, Option<i64>.None) } else { (p.title, p.year, p.season) }
+        if home == i.home && title == i.title && year == i.year && season == i.season { continue }
+        let _ = sql"UPDATE items SET home = $home, title = $title, year = $year, season = $season, episode = $episode WHERE id = ${i.id}".exec()?
+    }
+}
+
+@derive(std.Json)
+priv struct NewClip { home: bool }
+
+/// The owner tells if a video is a home video.
+priv fn answer_clip(req: http.Request, v: Visitor) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if v.role != "owner" { return only_owner() }
+    let .Some(id) = item_id(req) else { return not_found() }
+    let new = std.json.decode_bytes<NewClip>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+    if sql"UPDATE items SET home_by = ${if new.home { 1i64 } else { 0 }} WHERE id = $id AND missing = 0".exec()? == 0 { return not_found() }
+    sort_out_clips()?
+    http.Response.no_content()
+}

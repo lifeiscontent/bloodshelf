@@ -1,6 +1,6 @@
 # Bloodshelf
 
-Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music and photos now, live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
+Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music, photos and home videos now, live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
@@ -57,7 +57,7 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it.
 
-For photos, each directory is an album. The date comes from the camera, or from the name or the time of the file. Pictures beside a film are its artwork, unless a camera made them.
+For photos, each directory is an album. The date comes from the camera, or from the name or the time of the file. Pictures beside a film are its artwork, unless a camera made them. A video from a phone or a camera is a home video, and so is a video in a directory such as `Home videos`. It appears between the photos of its day. If the server is wrong, the owner can move the video with "Home video" or "Not a home video" on its page.
 
 To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 

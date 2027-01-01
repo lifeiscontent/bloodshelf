@@ -128,7 +128,7 @@ priv fn old_frame(t: remux.Track, codec: PictureCodec, data: [u8]) -> Option<Fra
 }
 
 /// Decodes the keyframe at or before `ms`. The result is `None` when the server cannot decode this codec.
-priv fn frame_at(media: remux.Media, ms: i64, height: u64) -> Option<Frame> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+priv fn frame_at(media: remux.Media, ms: i64, height: u64, turn: u64) -> Option<Frame> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     let .Some(v) = media.tracks.find_index({ t => t.kind is .Video }) else { return .None }
     let t = media.tracks[v]
     let .Some(codec) = picture_codec(t) else { return .None }
@@ -155,7 +155,7 @@ priv fn frame_at(media: remux.Media, ms: i64, height: u64) -> Option<Frame> need
         if !colour.full_range { stretch(mut small) }
         // Browsers also use BT.709 for HD video that does not name its colours.
         if colour.matrix == 1u16 || (colour.matrix == 2u16 && h >= 720) { to_jpeg_colours(mut small) }
-        return .Some(small)
+        return .Some(if turn == 0 { small } else { turned_frame(small, turn) })
     }
     .None
 }
@@ -166,9 +166,10 @@ priv fn jpeg_of(f: Frame) -> Vec<u8> fails { BadMedia } {
 
 /// Gives a small JPEG of the video at `ms`.
 pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { Reels, std.sys.Fs, std.tasks.Tasks } fails { BadMedia, std.sys.IoError } {
+    let turn = film_turn(path)
     provide { Film(path) } {
         let media = remux.open() catch { e => fail bad(e) }
-        let found = frame_at(media, ms, PREVIEW_HEIGHT) catch {
+        let found = frame_at(media, ms, PREVIEW_HEIGHT, turn) catch {
             BadMedia { reason } => fail BadMedia { reason: reason.clone() },
             e => fail bad(e),
         }
@@ -179,12 +180,13 @@ pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { Reels, std.sys.Fs,
 
 /// Finds a frame that shows something, and gives it as a JPEG.
 priv fn best_frame(path: str, duration_ms: i64) -> Option<Vec<u8>> needs { Reels, std.sys.Fs, std.tasks.Tasks } fails { BadMedia, std.sys.IoError } {
+    let turn = film_turn(path)
     provide { Film(path) } {
         let media = remux.open() catch { e => fail bad(e) }
         let best: Option<Frame> = .None
         let most = -1.0
         for place in PLACES {
-            let found = frame_at(media, duration_ms * place.to_i64() / 100, STILL_HEIGHT) catch {
+            let found = frame_at(media, duration_ms * place.to_i64() / 100, STILL_HEIGHT, turn) catch {
                 BadMedia { reason } => fail BadMedia { reason: reason.clone() },
                 e => fail bad(e),
             }

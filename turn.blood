@@ -1,0 +1,77 @@
+/// Keeps turned pictures upright. A phone writes each picture as its sensor sees it, and the file tells the player how
+/// to turn it. The server makes new headers and single frames, thus it must bring the turn with it.
+namespace bloodshelf
+
+/// The place of the matrix in `tkhd`, from the end of the box. The width and the height follow it.
+priv const MATRIX: u64 = 44
+/// The number one in the matrix, and minus one.
+priv const TURN_ONE: u32 = 0x0001_0000
+priv const TURN_BACK: u32 = 0xffff_0000
+
+/// The quarter turns to the right that the player must make: 0, 1, 2 or 3.
+priv fn read_turn(data: [u8], tkhd: Mp4Box) -> u64 {
+    if tkhd.end - tkhd.body < MATRIX + 4 { return 0 }
+    let at = tkhd.end - MATRIX
+    match (std.bytes.load_u32_be(data, at), std.bytes.load_u32_be(data, at + 4), std.bytes.load_u32_be(data, at + 12), std.bytes.load_u32_be(data, at + 16)) {
+        (0u32, TURN_ONE, TURN_BACK, 0u32) => 1,
+        (TURN_BACK, 0u32, 0u32, TURN_BACK) => 2,
+        (0u32, TURN_BACK, TURN_ONE, 0u32) => 3,
+        _ => 0,
+    }
+}
+
+/// The turn of the film at `path`. Only MP4 and QuickTime files have one.
+priv fn film_turn(path: str) -> u64 needs { std.sys.Fs } {
+    let info: Option<MediaInfo> = try probe_path(path)
+    if info is .Some(i) { i.turn } else { 0 }
+}
+
+/// The size of a picture after its turn.
+priv fn upright(w: u64, h: u64, turn: u64) -> (u64, u64) { if turn % 2 == 1 { (h, w) } else { (w, h) } }
+
+/// Writes the turn into the header of an MP4 stream. The pictures are its first track.
+priv fn turn_header(mut header: Vec<u8>, turn: u64) {
+    if turn == 0 { return }
+    let found: Option<Option<Mp4Box>> = try header_tkhd(header)
+    let .Some(.Some(tkhd)) = found else { return }
+    if tkhd.end - tkhd.body < MATRIX + 4 { return }
+    let at = tkhd.end - MATRIX
+    let (w, h) = (std.bytes.load_u32_be(header, tkhd.end - 8), std.bytes.load_u32_be(header, tkhd.end - 4))
+    // The last two numbers move the turned picture back to the corner.
+    let (a, b, c, d, x, y) = match turn {
+        1 => (0u32, TURN_ONE, TURN_BACK, 0u32, h, 0u32),
+        2 => (TURN_BACK, 0u32, 0u32, TURN_BACK, w, h),
+        _ => (0u32, TURN_BACK, TURN_ONE, 0u32, 0u32, w),
+    }
+    for (place, value) in [(0u64, a), (4u64, b), (12u64, c), (16u64, d), (24u64, x), (28u64, y)] {
+        for n in 0..4 { header[at + place + n] = (value >> (24 - n * 8).to_u32() & 255u32).to_u8() }
+    }
+}
+
+priv fn header_tkhd(data: [u8]) -> Option<Mp4Box> fails { BadMedia } {
+    let .Some(moov) = find_box(data, 0, data.len(), MOOV)? else { return .None }
+    let .Some(trak) = find_box(data, moov.body, moov.end, TRAK)? else { return .None }
+    find_box(data, trak.body, trak.end, TKHD)?
+}
+
+priv fn turn_plane(plane: [u8], w: u64, h: u64, turn: u64, mut out: Vec<u8>) {
+    let (wide, high) = if turn == 2 { (w, h) } else { (h, w) }
+    for y in 0..high {
+        for x in 0..wide {
+            out.push(match turn {
+                1 => plane[(h - 1 - x) * w + y],
+                2 => plane[(h - 1 - y) * w + w - 1 - x],
+                _ => plane[x * w + w - 1 - y],
+            })
+        }
+    }
+}
+
+/// Turns a frame to the right.
+priv fn turned_frame(f: Frame, turn: u64) -> Frame {
+    let light = f.width * f.height
+    let planes: Vec<u8> = Vec.with_capacity(f.planes.len())
+    turn_plane(f.planes[0..light], f.width, f.height, turn, mut planes)
+    for start in [light, light + light / 4] { turn_plane(f.planes[start..start + light / 4], f.width / 2, f.height / 2, turn, mut planes) }
+    if turn == 2 { Frame { width: f.width, height: f.height, planes } } else { Frame { width: f.height, height: f.width, planes } }
+}

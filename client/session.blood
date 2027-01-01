@@ -115,6 +115,13 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Done { deed, code } => {
             // The person can be on a different page already.
             if deed is .SetList { .. } { l.ask(.Playlists); return false }
+            if deed is .HomeVideo { .. } {
+                tell_person(mut s, note_of(deed))
+                l.ask(.Home)
+                l.ask(.Albums)
+                for x in s.sets { l.ask(.Photos { id: x.id }) }
+                return false
+            }
             s.form = Form {}
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
             if deed is .NewList { .. } | .MoreInList { .. } | .NameList { .. } | .DropList { .. } {

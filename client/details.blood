@@ -34,7 +34,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             }
         }
         draw_credits(mut v, s, i, size)
-        if show is .Some(x) { draw_episodes(mut v, s, x, size) } else { draw_beside(mut v, s, i, size) }
+        if show is .Some(x) { draw_episodes(mut v, s, x, size) } else if !i.home { draw_beside(mut v, s, i, size) }
         if phone && is_owner(s) { v.row("fix-place", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => owner_buttons(mut v, i) } }
         if about_of(s, id).from_tmdb {
             v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
@@ -65,8 +65,9 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
 /// What only the owner can do. These buttons are smaller than the ones for everybody.
 priv fn owner_buttons(mut v: ui.View<Msg>, i: Item) {
     v.row("owner", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-        button(mut v, "fix", "Wrong title?", .Small, .Fix { id: i.id })
+        if !i.home { button(mut v, "fix", "Wrong title?", .Small, .Fix { id: i.id }) }
         button(mut v, "age", age_word(i), .Small, .Ask { ask: .Age { id: i.id } })
+        if i.season.is_none() { button(mut v, "home", if i.home { "Not a home video" } else { "Home video" }, .Small, .HomeVideo { id: i.id, yes: !i.home }) }
         button(mut v, "remove", "Remove", .Small, .Ask { ask: .Discard { id: i.id } })
     }
 }

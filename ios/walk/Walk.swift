@@ -265,6 +265,41 @@ final class Walk: XCTestCase {
         }
     }
 
+    /// The server must have an album "Long beach" that starts with a home video.
+    func testClips() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Photos")
+        sleep(3)
+        touch("Albums")
+        sleep(2)
+        touch("Long beach, ")
+        sleep(3)
+        picture("clips-album")
+        touch("Video of ")
+        sleep(3)
+        picture("clips-view")
+        touch("Play")
+        sleep(5)
+        picture("clips-plays")
+        app.terminate()
+        app.launch()
+        sleep(3)
+        touch("Photos")
+        sleep(2)
+        touch("Albums")
+        sleep(2)
+        touch("Long beach, ")
+        sleep(2)
+        touch("Video of ")
+        sleep(1)
+        touch("About this video")
+        sleep(3)
+        picture("clips-about")
+    }
+
     /// The server must have an album "Long beach" with five or more photos.
     func testPhotos() {
         app.launch()

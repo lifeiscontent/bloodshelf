@@ -278,6 +278,20 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/videos-plays.png", msg: .Some(.Seek { part: 0.98 }) },
                 bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/videos-next.png", msg: .Some(.Back) },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_CLIPS") is .Some(_) {
+            // `show` is an album that starts with a home video, and `film` is the item of that video.
+            for step in [
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Photos) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/clips-months.png", msg: .Some(.ByAlbum { yes: true }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/clips-albums.png", msg: .Some(.Album { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/clips-album.png", msg: .Some(.View { set: show ?? 0, n: 0, slides: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/clips-view.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/clips-plays.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/clips-back.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/clips-details.png", msg: .Some(.HomeVideo { id: film ?? 0, yes: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/clips-film.png", msg: .Some(.HomeVideo { id: film ?? 0, yes: true }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/clips-again.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PHOTOS") is .Some(_) {
             // `show` is an album.
             for step in [

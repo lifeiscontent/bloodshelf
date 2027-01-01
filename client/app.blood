@@ -68,6 +68,8 @@ pub enum Msg {
     Submit
     /// The age on the page `Form`, and a library that changes between seen and not seen.
     Age { age: i64 }
+    /// Puts a video between the photos, or back between the films.
+    HomeVideo { id: i64, yes: bool }
     See { n: u64 }
     /// The part of a show on the page `Form`.
     Part { n: u64 }
@@ -352,6 +354,7 @@ pub fn glow_key(id: i64) -> str { "/media/$id/backdrop?glow" }
 
 pub fn find_item(h: Home, id: i64) -> Option<Item> {
     for i in h.films { if i.id == id { return .Some(i.clone()) } }
+    for i in h.clips { if i.id == id { return .Some(i.clone()) } }
     for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
     .None
 }
@@ -465,7 +468,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                 want_scene(mut out, id, phone)
                 if find_item(s.home, id) is .Some(i) {
                     if p is .Show { .. } { if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } } }
-                    else { for w in beside(s.home, i) { out.push((poster_key(w.id), .Poster)) } }
+                    else if !i.home { for w in beside(s.home, i) { out.push((poster_key(w.id), .Poster)) } }
                 }
             },
             .Wall { n } => {
@@ -769,6 +772,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .One { text } => { s.form.one = text.clone() },
         .Two { text } => { s.form.two = text.clone() },
         .Submit => submit(mut s),
+        .HomeVideo { id, yes } => {
+            s.deeds.push(.HomeVideo { id, yes })
+            s.orders.push(.Deeds)
+        },
         .Age { age } => { s.account.limits.age = age },
         .Part { n } => { s.form.part = n },
         .See { n } => { if n < s.account.limits.libraries.len() { s.account.limits.libraries[n].seen = !s.account.limits.libraries[n].seen } },

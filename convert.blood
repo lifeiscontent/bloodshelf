@@ -457,7 +457,7 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64, waiting: std.sync
 }
 
 /// What the converter must know about a video.
-pub struct Cut { path: str, stamp: str, track: u64, zero: i64, pieces: Vec<SegmentTime> }
+pub struct Cut { path: str, stamp: str, track: u64, zero: i64, turn: u64, pieces: Vec<SegmentTime> }
 
 /// Converts the piece `index`, and learns from it how fast this computer is. The result is `None` when the
 /// video does not have the piece. A test of the speed stops when a person waits for a piece.

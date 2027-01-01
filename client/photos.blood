@@ -8,14 +8,16 @@ pub struct PhotoAlbum {
     /// The directories between it and its library, or nothing.
     pub place: str,
     pub photos: i64,
+    pub videos: i64 = 0,
     pub cover: i64,
     /// The times are on the clock of the camera. They have no time zone.
     pub from_at: i64,
     pub to_at: i64,
 }
 
+/// A home video is also here. It has a length, and its id is the negative number of its item.
 @derive(std.Json, Eq, Show)
-pub struct Photo { pub id: i64, pub name: str, pub taken_at: i64, pub width: i64, pub height: i64, pub camera: str }
+pub struct Photo { pub id: i64, pub length_ms: i64 = 0, pub name: str, pub taken_at: i64, pub width: i64, pub height: i64, pub camera: str }
 
 /// A line of photos that fills the width, or the name of a month. A name has no photos.
 @derive(Copy, Eq, Show)
@@ -45,8 +47,8 @@ priv const WIDEST: f32 = 2.4
 priv const NARROWEST: f32 = 0.56
 priv const MONTH_HIGH: f32 = 58.0
 
-priv fn small_key(id: i64) -> str { "/photos/$id/small" }
-priv fn large_key(id: i64) -> str { "/photos/$id/large" }
+priv fn small_key(id: i64) -> str { if id < 0 { still_key(-id) } else { "/photos/$id/small" } }
+priv fn large_key(id: i64) -> str { if id < 0 { "/media/${-id}/still?large" } else { "/photos/$id/large" } }
 
 pub fn photos_place(id: i64) -> ui.Id { ui.key("root").child("photos-$id") }
 
@@ -125,7 +127,7 @@ pub fn fit_photos(mut s: State) {
     let wide = s.size.w - photo_side(s.size) * 2.0
     if s.sets[n].wide == wide { return }
     let months = id == 0
-    if id != 0 && find_album(s, id) is .Some(a) { months = a.photos > 40 && a.to_at - a.from_at > 40 * 86400 }
+    if id != 0 && find_album(s, id) is .Some(a) { months = a.photos + a.videos > 40 && a.to_at - a.from_at > 40 * 86400 }
     s.sets[n].lines = lines_of(s.sets[n].photos, wide, if is_phone(s.size) { 112.0 } else if s.size.w > 1500.0 { 230.0 } else { 190.0 }, photo_gap(s.size), months)
     s.sets[n].wide = wide
 }
@@ -252,7 +254,11 @@ priv fn albums_shown(s: State) -> Vec<u64> {
 priv const ALBUM_TALL: f32 = 0.75
 priv fn albums_grid(count: u64, s: State, size: ui.Size) -> Grid { grid_least(count, size.w, size.h, s.wall_at, ALBUM_TALL, if is_phone(size) { 140.0 } else { 220.0 }) }
 
-priv fn count_text(n: i64) -> str { if n == 1 { "1 photo" } else { "$n photos" } }
+priv fn count_text(a: PhotoAlbum) -> str {
+    let photos = if a.photos == 1 { "1 photo" } else { "${a.photos} photos" }
+    let videos = if a.videos == 1 { "1 video" } else { "${a.videos} videos" }
+    if a.videos == 0 { photos } else if a.photos == 0 { videos } else { "$photos, $videos" }
+}
 
 /// A picture that fills its box. The box hides what does not fit.
 priv fn filled(mut v: ui.View<Msg>, s: State, id: i64, w: f32, h: f32, shape: f32, radius: f32) {
@@ -271,11 +277,11 @@ priv fn album_card(mut v: ui.View<Msg>, s: State, n: u64, a: PhotoAlbum, w: f32)
     let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
     v.col_at("album", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
         v.on_click(.Album { id: a.id })
-        v.describe_label("${a.name}, ${count_text(a.photos)}")
+        v.describe_label("${a.name}, ${count_text(a)}")
         v.stack("cover", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * ALBUM_TALL }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 10.0, clip_children: true }) }) { mut v => filled(mut v, s, a.cover, w, w * ALBUM_TALL, shape_in(s, a.cover), 0.0) }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
         line_of(mut v, "name", a.name, w, face(BOLD, 14.5), INK)
-        line_of(mut v, "under", "${count_text(a.photos)}, ${span_text(a)}", w, face(REGULAR, 13.0), QUIET)
+        line_of(mut v, "under", "${count_text(a)}, ${span_text(a)}", w, face(REGULAR, 13.0), QUIET)
     }
 }
 
@@ -338,13 +344,26 @@ priv fn photo_lines(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
                 let w = l.high * shape_of(p)
                 v.stack_at("photo", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: l.high }, style: v.style(ui.Style { bg: .Some(LIFT), radius: if is_phone(size) { 0.0 } else { 5.0 }, clip_children: true, hover_bg: .Some(LIFT2) }) }) { mut v =>
                     v.on_click(.View { set: id, n: i, slides: false })
-                    v.describe_label("Photo of ${day_text(p.taken_at)}")
+                    v.describe_label("${if p.id < 0 { "Video" } else { "Photo" }} of ${day_text(p.taken_at)}")
                     filled(mut v, s, p.id, w, l.high, if p.height > 0 { p.width.to_f32() / p.height.to_f32() } else { 1.0 }, 0.0)
+                    if p.id < 0 { length_mark(mut v, p.length_ms, w) }
                 }
             }
         }
     }
     v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: last.y + last.high - bottom + 30.0 + foot(s) })
+}
+
+/// The length of a video, in the corner of its picture.
+priv fn length_mark(mut v: ui.View<Msg>, ms: i64, wide: f32) {
+    v.row("length-place", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(5.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 5.0, bg: .Some(ui.Color.srgb(0, 0, 0, 0.66)) })
+        v.row("length", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+            // A narrow picture has space only for the time.
+            if wide > 84.0 { icon(mut v, "play.fill", 9.0, INK) }
+            write(mut v, "text", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, 12.0), INK)
+        }
+    }
 }
 
 priv fn draw_album(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
@@ -355,7 +374,7 @@ priv fn draw_album(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         v.col("top", ui.Box { pad: insets(side, s.over + BAR + (if phone { 10.0 } else { 24.0 }), side, 22.0) }) { mut v =>
             title(mut v, a.name, if phone { 40.0 } else { 56.0 }, size.w - side * 2.0)
             v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-            let facts: Vec<str> = [count_text(a.photos), span_text(a)]
+            let facts: Vec<str> = [count_text(a), span_text(a)]
             if a.place.len() > 0 && !span_text(a).contains(a.place) { facts.push(a.place.clone()) }
             facts_line(mut v, facts, 14.0, QUIET)
             v.row("actions", ui.Box { pad: insets(0.0, 16.0, 0.0, 0.0) }) { mut v => button_as(mut v, "slides", "play.fill", "Slideshow", .Main, if phone { .Fill } else { .Hug }, button_height(s, size), .View { set: id, n: 0, slides: true }) }
@@ -383,7 +402,7 @@ priv fn draw_viewer(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 let at = first.to_i64() + w.base.to_i64() + i.to_i64()
                 let key = "slot-$at"
                 v.row(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center }) { mut v =>
-                    if at >= 0 && at.to_u64() < photos.len() && (i == 0 || place > first) { whole_photo(mut v, s, photos[at.to_u64()], size) }
+                    if at >= 0 && at.to_u64() < photos.len() && (i == 0 || place > first) { whole_photo(mut v, s, photos[at.to_u64()], size, slides) }
                 }
             }
         }
@@ -391,12 +410,12 @@ priv fn draw_viewer(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     }
     v.key(.Left, ui.Mods {}, .Turn1 { by: -1 })
     v.key(.Right, ui.Mods {}, .Turn1 { by: 1 })
-    v.key(.Space, ui.Mods {}, .Slides)
+    v.key(.Space, ui.Mods {}, if now.id < 0 { .Play { id: -now.id, fresh: false } } else { .Slides })
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
     v.key(.Escape, ui.Mods {}, .Back)
 }
 
-priv fn whole_photo(mut v: ui.View<Msg>, s: State, p: Photo, size: ui.Size) {
+priv fn whole_photo(mut v: ui.View<Msg>, s: State, p: Photo, size: ui.Size, slides: bool) {
     let shape = if p.width > 0 && p.height > 0 { p.width.to_f32() / p.height.to_f32() } else { 1.0 }
     let (w, h) = if shape > size.w / size.h { (size.w, size.w / shape) } else { (size.h * shape, size.h) }
     // A small photo does not get larger than two points for one pixel.
@@ -407,6 +426,9 @@ priv fn whole_photo(mut v: ui.View<Msg>, s: State, p: Photo, size: ui.Size) {
         let (small, large) = (picture_of(s, small_key(p.id)), picture_of(s, large_key(p.id)))
         if !small.is_none() { let key = "small-${p.id}"; v.image(key, box, small) }
         if !large.is_none() { let key = "large-${p.id}"; v.image_styled(key, box, large, v.style(ui.Style { fade_enter: true })) }
+        if p.id < 0 && !slides {
+            v.row("play-place", ui.Box { justify: .Center, align: .Center, ..ui.Box.fill() }) { mut v => icon_button(mut v, "play", "Play", "play.fill", 76.0, ui.Color.from_rgb(0x111012, 0.78), .Play { id: -p.id, fresh: false }) }
+        }
     }
 }
 
@@ -423,17 +445,19 @@ priv fn viewer_bar(mut v: ui.View<Msg>, s: State, p: Photo, at: u64, count: u64,
         v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
             write(mut v, "day", "${day_text(p.taken_at)}, ${hour_text(p.taken_at)}", face(BOLD, 15.0), INK)
             let facts: Vec<str> = [if count > 1 { "${at + 1} of $count" } else { cut(p.name, 30) }]
+            if p.id < 0 { facts.push(clock_text(p.length_ms.to_f64() / 1000.0)) }
             if p.camera.len() > 0 { facts.push(cut(p.camera, if phone { 24 } else { 40 })) }
             if !phone && count > 1 { facts.push(cut(p.name, 40)) }
             facts_line(mut v, facts, 13.0, TEXT)
         }
+        if p.id < 0 { icon_button(mut v, "about", "About this video", "info.circle", big, fill, .Open { id: -p.id }) }
         if count > 1 { icon_button(mut v, "slides", "Slideshow", "play.fill", big, fill, .Slides) }
     }
     if phone || s.touch || count < 2 { return }
     v.row("sides", ui.Box { align: .Center, pad: ui.Insets.xy(side, 0.0), ..ui.Box.fill() }) { mut v =>
-        if at > 0 { icon_button(mut v, "before", "Previous photo", "chevron.left", 44.0, fill, .Turn1 { by: -1 }) }
+        if at > 0 { icon_button(mut v, "before", "Previous", "chevron.left", 44.0, fill, .Turn1 { by: -1 }) }
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-        if at + 1 < count { icon_button(mut v, "next", "Next photo", "chevron.right", 44.0, fill, .Turn1 { by: 1 }) }
+        if at + 1 < count { icon_button(mut v, "next", "Next", "chevron.right", 44.0, fill, .Turn1 { by: 1 }) }
     }
 }
 

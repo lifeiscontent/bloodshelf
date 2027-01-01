@@ -23,8 +23,9 @@ Package {
             "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "asset", "mediaSelectionGroupForMediaCharacteristic:", "options", "count", "objectAtIndex:", "selectMediaOption:inMediaSelectionGroup:", "setPreferredMaximumResolution:", "addOutput:", "playerWithPlayerItem:",
             "play", "pause", "rate", "setRate:", "timeControlStatus", "isPlaybackLikelyToKeepUp", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
+            "dictionary", "VTPixelRotationSessionCreate", "VTSessionSetProperty", "VTPixelRotationSessionRotateImage", "VTPixelRotationSessionInvalidate", "CFRelease", "CVPixelBufferCreate", "CVBufferPropagateAttachments",
             "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
         ]
-        macos: Link { frameworks: ["AVFoundation", "CoreMedia", "CoreVideo", "QuartzCore", "CoreFoundation"] }
+        macos: Link { frameworks: ["AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
     }
 }

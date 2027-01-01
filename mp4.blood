@@ -18,6 +18,12 @@ pub struct MediaInfo {
     pub audio_codec: str = "",
     /// The pictures have more light than a usual screen shows.
     pub hdr: bool = false,
+    /// A camera or a phone made the file.
+    pub filmed: bool = false,
+    /// When it was made, on the clock of the camera, in seconds.
+    pub taken_at: Option<i64> = .None,
+    /// The quarter turns to the right that make the picture upright. `width` and `height` are those of the upright picture.
+    pub turn: u64 = 0,
 }
 
 /// The file is not an MP4 file, or its metadata is damaged.
@@ -148,9 +154,55 @@ priv fn read_track(data: [u8], trak: Mp4Box, mut info: MediaInfo) fails { BadMed
             need(tkhd, 8)?
             info.width = (std.bytes.load_u32_be(data, tkhd.end - 8) / 65536).to_i64()
             info.height = (std.bytes.load_u32_be(data, tkhd.end - 4) / 65536).to_i64()
+            info.turn = read_turn(data, tkhd)
+            if info.turn % 2 == 1 {
+                let wide = info.width
+                info.width = info.height
+                info.height = wide
+            }
         }
     } else if handler == SOUN && info.audio_codec.is_empty() {
         info.audio_codec = codec
+    }
+}
+
+/// `©mak`, `©mod`, `©xyz` (the place), and the boxes of GoPro and of Canon.
+priv const CAMERA_BOXES: [u32; 6] = [0xa96d616b, 0xa96d6f64, 0xa978797a, 0x4649524d, 0x47504d46, 0x434e5448]
+priv const KEYS: u32 = 0x6b657973
+/// The seconds between the start of 1904, where MP4 starts to count, and the start of 1970.
+priv const MP4_EPOCH: i64 = 2_082_844_800
+
+/// The time in `mvhd`. Many programs write no time there.
+priv fn read_made(data: [u8], b: Mp4Box) -> Option<i64> {
+    if b.end - b.body < 12 { return .None }
+    let at = if data[b.body] == 1 { std.bytes.load_u32_be(data, b.body + 8) } else { std.bytes.load_u32_be(data, b.body + 4) }
+    let seconds = at.to_i64() - MP4_EPOCH
+    // No phone made a video before 1995.
+    if seconds > 788_918_400 { .Some(seconds) } else { .None }
+}
+
+/// Reads the names that phones give: a list of keys, and a list of values with the numbers of the keys.
+priv fn read_camera(data: [u8], meta: Mp4Box, mut info: MediaInfo) fails { BadMedia } {
+    // The box has four bytes before its parts in MP4, and none in QuickTime.
+    let quick = meta.end - meta.body >= 8 && std.bytes.load_u32_be(data, meta.body + 4) == HDLR
+    let from = if quick { meta.body } else { meta.body + 4 }
+    let .Some(keys) = find_box(data, from, meta.end, KEYS)? else { return }
+    let at = keys.body + 8
+    let number: u64 = 0
+    while at + 8 <= keys.end {
+        let size = std.bytes.load_u32_be(data, at).to_u64()
+        if size < 8 || size > keys.end - at { return }
+        let name = std.text.from_utf8_lossy(data[at + 8..at + size])
+        at += size
+        number += 1
+        if name == "com.apple.quicktime.make" || name == "com.android.version" || name == "com.android.manufacturer" { info.filmed = true }
+        if name != "com.apple.quicktime.creationdate" { continue }
+        let .Some(values) = find_box(data, from, meta.end, ILST)? else { return }
+        let .Some(value) = find_box(data, values.body, values.end, number.to_u32())? else { continue }
+        let .Some(d) = find_box(data, value.body, value.end, DATA)? else { continue }
+        if d.end - d.body < 27 { continue }
+        // Such as `2020-01-31T17:45:00+0100`. The time is on the clock of the person, as in a photo.
+        if date_in_name(std.text.from_utf8_lossy(data[d.body + 8..d.body + 27])) is .Some(t) { info.taken_at = .Some(t) }
     }
 }
 
@@ -162,8 +214,19 @@ pub fn parse_moov(data: [u8]) -> MediaInfo fails { BadMedia } {
         let b = box_header(data[at..data.len()], at, data.len())?
         if b.kind == MVHD {
             info.duration_ms = read_duration(data, b)?
+            if info.taken_at.is_none() { info.taken_at = read_made(data, b) }
         } else if b.kind == TRAK {
             read_track(data, b, mut info)?
+        } else if b.kind == META {
+            read_camera(data, b, mut info)?
+        } else if b.kind == UDTA {
+            // Some Android phones and older cameras put their names here. Some programs also move the names of a phone here.
+            for name in CAMERA_BOXES {
+                let made: Option<Option<Mp4Box>> = try find_box(data, b.body, b.end, name)
+                if made is .Some(.Some(_)) { info.filmed = true }
+            }
+            let inner: Option<Option<Mp4Box>> = try find_box(data, b.body, b.end, META)
+            if inner is .Some(.Some(meta)) { read_camera(data, meta, mut info)? }
         }
         at = b.end
     }

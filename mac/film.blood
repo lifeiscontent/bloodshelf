@@ -14,6 +14,10 @@ pub struct Pixels { priv raw: u64 }
 @repr(transparent) @derive(Copy)
 priv struct Unready { priv raw: u64 }
 
+/// The part of the system that turns pictures in the GPU.
+@repr(transparent) @derive(Copy)
+priv struct Turner { priv raw: u64 }
+
 pub extern service Av {
     @objc_class("NSString") priv fn string_class() -> objc.ObjcClass
     @objc_class("NSURL") priv fn url_class() -> objc.ObjcClass
@@ -59,6 +63,14 @@ pub extern service Av {
     priv fn set_mode(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
     priv fn host_time() -> f64 = "CACurrentMediaTime"
     priv fn run_loop(mode: objc.Id<objc.AnyObj>, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
+    @objc("dictionary") priv fn no_options(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    priv fn make_turner(allocator: Option<std.ffi.Ptr<u8>>, mut out: u64) -> i32 = "VTPixelRotationSessionCreate"
+    priv fn set_turner(t: Turner, name: objc.Id<objc.AnyObj>, value: objc.Id<objc.AnyObj>) -> i32 = "VTSessionSetProperty"
+    priv fn turn_pixels(t: Turner, from: Pixels, to: Pixels) -> i32 = "VTPixelRotationSessionRotateImage"
+    priv fn end_turner(t: Turner) = "VTPixelRotationSessionInvalidate"
+    priv fn release_turner(t: Turner) = "CFRelease"
+    priv fn make_pixels(allocator: Option<std.ffi.Ptr<u8>>, width: u64, height: u64, format: u32, attributes: objc.Id<objc.AnyObj>, mut out: u64) -> i32 = "CVPixelBufferCreate"
+    priv fn copy_notes(from: Pixels, to: Pixels) = "CVBufferPropagateAttachments"
     priv fn release_pixels(p: Pixels) = "CVPixelBufferRelease"
     priv fn pixels_width(p: Pixels) -> u64 = "CVPixelBufferGetWidth"
     priv fn pixels_height(p: Pixels) -> u64 = "CVPixelBufferGetHeight"
@@ -74,11 +86,14 @@ pub linear struct Film {
     priv player: objc.Retained<objc.AnyObj>,
     priv item: objc.Retained<objc.AnyObj>,
     priv output: objc.Retained<objc.AnyObj>,
+    /// The quarter turns to the right that make the pictures upright, and what makes them.
+    priv turn: i64,
+    priv turner: Option<Turner>,
 }
 
 /// Opens the film at `address`. `cookie` is what the server wants to see, or nothing. The result is
-/// `None` when `address` is not an address.
-pub fn Film.open(address: str, cookie: str) -> Option<Film> needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+/// `None` when `address` is not an address. The pictures need `turn` quarter turns to the right.
+pub fn Film.open(address: str, cookie: str, turn: i64) -> Option<Film> needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     provide { std.mem.Arena } {
         let made: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(address)
         let .Some(text) = made else { return .None }
@@ -92,7 +107,7 @@ pub fn Film.open(address: str, cookie: str) -> Option<Film> needs { Av, objc.Obj
                 .None => .None,
                 .Some(url) => {
                     defer objc.end_autoreleased(move url)
-                    .Some(open_url(url, proof_text))
+                    .Some(open_url(url, proof_text, turn))
                 },
             }
         }
@@ -137,13 +152,48 @@ pub fn close_directory(path: str) -> bool needs { Av } {
     }
 }
 
-priv fn open_url(url: objc.Id<objc.AnyObj>, cookie: std.ffi.CStr) -> Film needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+priv fn turner_for(turn: i64) -> Option<Turner> needs { Av, objc.AutoreleasePool } {
+    let raw: u64 = 0
+    if Av.make_turner(.None, mut raw) != 0 || raw == 0 { return .None }
+    let t = Turner { raw }
+    let name = Av.string(Av.string_class(), c"Rotation")
+    let value = Av.string(Av.string_class(), match turn { 1 => c"RotationCW90", 2 => c"Rotation180", _ => c"RotationCCW90" })
+    let _ = Av.set_turner(t, name, value)
+    objc.end_autoreleased(move value)
+    objc.end_autoreleased(move name)
+    .Some(t)
+}
+
+/// Gives the picture upright, and gives the other one back.
+priv fn upright(p: Pixels, t: Turner, turn: i64) -> Pixels needs { Av, objc.AutoreleasePool } {
+    let (w, h) = p.size()
+    // The window can draw only a picture that it can share with the GPU.
+    let none = Av.no_options(Av.dictionary_class())
+    let name = Av.string(Av.string_class(), c"IOSurfaceProperties")
+    let attributes = Av.dictionary(Av.dictionary_class(), none, name)
+    let raw: u64 = 0
+    let made = Av.make_pixels(.None, if turn == 2 { w } else { h }, if turn == 2 { h } else { w }, BGRA, attributes, mut raw)
+    objc.end_autoreleased(move attributes)
+    objc.end_autoreleased(move name)
+    objc.end_autoreleased(move none)
+    if made != 0 || raw == 0 { return p }
+    let out = Pixels { raw }
+    if Av.turn_pixels(t, p, out) != 0 {
+        out.release()
+        return p
+    }
+    Av.copy_notes(p, out)
+    p.release()
+    out
+}
+
+priv fn open_url(url: objc.Id<objc.AnyObj>, cookie: std.ffi.CStr, turn: i64) -> Film needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     let output = make_output()
     let asset = make_asset(url, cookie)
     let item = Av.item(Av.item_class(), asset)
     let player = Av.player(Av.player_class(), item)
     objc.with_id(output) { id => Av.add_output(item, id) }
-    let film = Film { player: objc.retain(player), item: objc.retain(item), output }
+    let film = Film { player: objc.retain(player), item: objc.retain(item), output, turn, turner: if turn == 0 { .None } else { turner_for(turn) } }
     objc.end_autoreleased(move item)
     objc.end_autoreleased(move asset)
     objc.end_autoreleased(move player)
@@ -212,11 +262,12 @@ pub fn Film.seek(f: Film, seconds: f64) needs { Av } {
 }
 
 /// The picture for this moment, if it is a new one. Give it back with `release`.
-pub fn Film.picture(f: Film) -> Option<Pixels> needs { Av } {
-    objc.with_id(f.output) { o =>
+pub fn Film.picture(f: Film) -> Option<Pixels> needs { Av, objc.AutoreleasePool } {
+    let found: Option<Pixels> = objc.with_id(f.output) { o =>
         let now = Av.time_now(o, Av.host_time())
-        if Av.has_pixels(o, now) { Av.copy_pixels(o, now, .None) } else { .None }
+        if Av.has_pixels(o, now) { Av.copy_pixels(o, now, .None) } else { Option<Pixels>.None }
     }
+    if found is .Some(p) && f.turner is .Some(t) { .Some(upright(p, t, f.turn)) } else { found }
 }
 
 pub fn Pixels.size(p: Pixels) -> (u64, u64) needs { Av } { (Av.pixels_width(p), Av.pixels_height(p)) }
@@ -225,7 +276,11 @@ pub fn Pixels.address(p: Pixels) -> u64 { p.raw }
 
 pub fn Film.close(move f: Film) needs { Av, objc.ObjcArc } {
     f.pause()
-    let Film { player, item, output } = f
+    let Film { player, item, output, turner, .. } = f
+    if turner is .Some(t) {
+        Av.end_turner(t)
+        Av.release_turner(t)
+    }
     objc.release(move output)
     objc.release(move item)
     objc.release(move player)

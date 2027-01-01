@@ -172,7 +172,7 @@ priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.E
     let out: Vec<Wanted> = []
     // The place of each work in `out`.
     let places: std.Map<str, u64> = std.Map.new()
-    for w in sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 ORDER BY title".query_as<Work>()? {
+    for w in sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 AND home = 0 ORDER BY title".query_as<Work>()? {
         let key = work_key(w)
         let details = stored_details(w)?.is_none()
         if details {
