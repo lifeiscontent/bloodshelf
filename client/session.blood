@@ -33,6 +33,8 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     s.loaded = false
+    s.viewings.clear()
+    s.viewings_at = 0.0
     s.sends.clear()
     s.shelf = 0
     s.pick = 0
@@ -183,7 +185,19 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Next { item } => {
             // The person can leave the player while the server looks for the next episode.
-            if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
+            if s.film.len() > 0 && s.together.id != 0 {
+                tell(mut s, "film", if item.finished { 0.0 } else { item.resume_ms.to_f64() / 1000.0 }, item.id)
+            } else if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
+        },
+        .Viewings { list } => { s.viewings = move list },
+        .Moment { moment, trip, told } => take_moment(mut s, move moment, trip, told),
+        .Parted { id } => { if id == s.together.id { lose_place(mut s, mut l) } },
+        .Missed => {
+            s.joining = false
+            s.together.asked = false
+            s.together.telling = false
+            s.together.next_at = s.now + ASK_EVERY
+            if s.together.id == 0 { s.together = Together { note: "The server did not answer. Try again.", note_at: s.now } }
         },
         .Trouble { text } => {
             if s.fixing.id != 0 {
@@ -346,6 +360,12 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Choose { work } => {
             l.ask(.Choose { id: s.fixing.id, work })
+            .Nothing
+        },
+        .Watch { id, viewing } => {
+            let here = s.film.len() > 0 && s.film[0].item.id == id
+            let at = if here { (s.film[0].position * 1000.0).to_i64() } else if find_item(s.home, id) is .Some(i) { i.resume_ms } else { 0i64 }
+            l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
             .Nothing
         },
         .Folder | .Share | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,

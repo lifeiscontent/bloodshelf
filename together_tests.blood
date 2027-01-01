@@ -1,0 +1,50 @@
+namespace bootleg
+
+priv fn at_ms(ms: u64) -> u64 { ms * MILLISECOND }
+
+priv fn two_people() -> Viewing {
+    Viewing { id: 1, item: 5, position_ms: 60_000, members: [
+        Member { id: 1, person: 1, name: "Ada", heard: 0, jump: 0, ready: false },
+        Member { id: 2, person: 2, name: "Bo", heard: 0, jump: 0, ready: false },
+    ] }
+}
+
+test "the film moves only while each person is ready, and all go to the same place" {
+    let v = two_people()
+    let ready = Said { jump: 1, ready: true }
+    let .Some(first) = v.hear(1, 1, ready, at_ms(100)) else { fail std.NotFound {} }
+    assert !first.moving && first.waiting == ["Bo"]
+    let .Some(second) = v.hear(2, 2, ready, at_ms(300)) else { fail std.NotFound {} }
+    assert second.moving && second.starts_in_ms == 700 && second.position_ms == 60_000
+    let .Some(later) = v.hear(1, 1, ready, at_ms(3_000)) else { fail std.NotFound {} }
+    assert later.position_ms == 62_000 && later.starts_in_ms == 0
+
+    // The network of Bo is slow: the film waits for him.
+    let .Some(slow) = v.hear(2, 2, Said { jump: 1 }, at_ms(4_000)) else { fail std.NotFound {} }
+    assert !slow.moving && slow.playing && slow.position_ms == 63_000
+
+    // An app that was ready before the jump is not ready after it.
+    let .Some(jump) = v.hear(2, 2, Said { act: "seek", position_ms: 600_000, jump: 1, ready: true }, at_ms(5_000)) else { fail std.NotFound {} }
+    assert !jump.moving && jump.jump == 2 && jump.position_ms == 600_000 && jump.news.who == "Bo"
+    let _ = v.hear(1, 1, Said { jump: 2, ready: true }, at_ms(5_200))
+    let .Some(again) = v.hear(2, 2, Said { jump: 2, ready: true }, at_ms(5_400)) else { fail std.NotFound {} }
+    assert again.moving
+
+    // The film stops for both, at the place where Ada stopped it.
+    let .Some(stop) = v.hear(1, 1, Said { act: "pause", position_ms: 601_500, jump: 2, ready: true }, at_ms(8_000)) else { fail std.NotFound {} }
+    assert !stop.playing && !stop.moving && stop.position_ms == 601_500
+}
+
+test "a person who leaves or disappears does not stop the others, and nobody can speak for another person" {
+    let v = two_people()
+    assert v.hear(2, 1, Said {}, at_ms(10)) is .None
+    let _ = v.hear(2, 2, Said { jump: 1, ready: true }, at_ms(20))
+    // Ada says nothing any more.
+    let .Some(alone) = v.hear(2, 2, Said { jump: 1, ready: true }, at_ms(9_000)) else { fail std.NotFound {} }
+    assert alone.moving && alone.people == ["Bo"] && alone.news == (News { count: 1, who: "Ada", did: "leave" })
+    // Both apps ask for the next episode. Only the first question changes the film.
+    let next = Said { act: "film", item_id: 6, jump: 1, ready: true }
+    let _ = v.hear(2, 2, next, at_ms(9_100))
+    let .Some(twice) = v.hear(2, 2, next, at_ms(9_200)) else { fail std.NotFound {} }
+    assert twice.item_id == 6 && twice.jump == 2
+}

@@ -45,6 +45,9 @@ pub extern service Av {
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
     @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)
     @objc("rate") priv fn rate(p: objc.Id<objc.AnyObj>) -> f32
+    @objc("setRate:") priv fn set_rate(p: objc.Id<objc.AnyObj>, rate: f32)
+    @objc("timeControlStatus") priv fn control_status(p: objc.Id<objc.AnyObj>) -> i64
+    @objc("isPlaybackLikelyToKeepUp") priv fn keeps_up(item: objc.Id<objc.AnyObj>) -> bool
     @objc("status") priv fn status(item: objc.Id<objc.AnyObj>) -> i64
     @objc("setVolume:") priv fn set_volume(p: objc.Id<objc.AnyObj>, volume: f32)
     @objc("currentTime") priv fn current_time(p: objc.Id<objc.AnyObj>) -> CmTime
@@ -151,6 +154,15 @@ pub fn Film.play(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.play(p
 pub fn Film.pause(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.pause(p) } }
 pub fn Film.is_playing(f: Film) -> bool needs { Av } { objc.with_id(f.player) { p => Av.rate(p) > 0.0f32 } }
 pub fn Film.set_volume(f: Film, volume: f32) needs { Av } { objc.with_id(f.player) { p => Av.set_volume(p, volume) } }
+/// Plays at this speed. 1 is the usual speed, and 0 is a pause.
+pub fn Film.set_rate(f: Film, rate: f32) needs { Av } {
+    objc.with_id(f.player) { p => if std.f32.abs(Av.rate(p) - rate) > 0.004 { Av.set_rate(p, rate) } }
+}
+pub fn Film.rate(f: Film) -> f32 needs { Av } { objc.with_id(f.player) { p => Av.rate(p) } }
+/// The player has the pictures for the next seconds.
+pub fn Film.has_enough(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 1 && Av.keeps_up(i) } }
+/// The film must play, but the player waits for pictures.
+pub fn Film.is_stuck(f: Film) -> bool needs { Av } { objc.with_id(f.player) { p => Av.control_status(p) == 1 } }
 /// AVPlayer cannot play this film.
 pub fn Film.failed(f: Film) -> bool needs { Av } { objc.with_id(f.item) { i => Av.status(i) == 2 } }
 

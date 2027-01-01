@@ -147,7 +147,7 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }
-    provide { SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), MediaServer } {
+    provide { TogetherLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), MediaServer } {
         // The scan can take minutes. Thus a bad certificate and a port that is not free are found before it.
         let pair = Certificate { chain: args.certificate.clone(), key: args.key.clone() }
         if pair.chain.len() > 0 { check_certificate(pair)? }

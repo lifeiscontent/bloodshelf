@@ -32,6 +32,8 @@ pub struct Start {
     pub script: Vec<Step> = [],
     /// Runs without a window.
     pub hidden: bool = false,
+    /// Writes the time, the place of the film and its speed, again and again. A test compares two apps with it.
+    pub trace: bool = false,
     pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
 }
 
@@ -56,7 +58,7 @@ pub fn main() -> u8 {
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bootleg_client.Files } {
+pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bootleg_client.Files } {
     let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
@@ -88,7 +90,7 @@ priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs 
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.Host } {
+priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size, find_fonts())
@@ -115,6 +117,8 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     let to_field = false
     // The sound that the player must change to, or a negative number.
     let sound: i64 = -1
+    let shown_note = ""
+    let traced = 0.0
     let step: u64 = 0
     let step_at = host_now()
     if s.own.able && s.own.folder.len() > 0 {
@@ -173,7 +177,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
                         if script.len() > 0 { film[0].set_volume(0.0f32) }
-                        film[0].play()
+                        if s.together.id == 0 { film[0].play() }
                     }
                     saved = s.now
                     sound = -1
@@ -193,6 +197,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
                     bootleg_client.save(s, mut l)
+                    bootleg_client.part(mut s, mut l)
                     close_all(mut film)
                     sh.clear_external(bootleg_client.FILM)
                     s.film.clear()
@@ -264,6 +269,21 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 w.invalidate()
             }
         }
+        let screen: Option<bootleg_client.Screen> = if film.is_empty() { .None } else { .Some(bootleg_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
+        if bootleg_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
+            if steer.seek is .Some(to) { film[0].seek(to) }
+            film[0].set_rate(steer.rate)
+        }
+        if start.trace && film.len() > 0 && s.now - traced > 0.1 {
+            traced = s.now
+            std.sys.Stdio.eprintln("at ${host_now()} ${film[0].position()} ${film[0].rate()} ${bootleg_client.trace_of(s)}")
+        }
+        // A message about the other people comes and goes also while the film stands.
+        let note = bootleg_client.together_note(s)
+        if note != shown_note {
+            shown_note = note
+            w.invalidate()
+        }
         l.send(asks)
         let kind = w.step_host_with(s, mut sh, bootleg_client.draw)
         if !(kind is ui.engine.FrameKind.Idle) {
@@ -290,6 +310,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
         }
     }
     bootleg_client.save(s, mut l)
+    bootleg_client.part(mut s, mut l)
     l.send(asks)
     Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }

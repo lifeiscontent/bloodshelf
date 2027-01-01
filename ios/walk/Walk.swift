@@ -23,6 +23,14 @@ final class Walk: XCTestCase {
         it.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
+    /// A button of the player of Apple. The buttons go away after some time. A tap above the film brings them back.
+    func press(_ name: String) {
+        let it = app.buttons[name]
+        if !it.exists || !it.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap() }
+        XCTAssertTrue(it.waitForExistence(timeout: 3), name)
+        it.tap()
+    }
+
     func drag(_ from: (Double, Double), _ to: (Double, Double)) {
         app.coordinate(withNormalizedOffset: CGVector(dx: from.0, dy: from.1))
             .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to.0, dy: to.1)))
@@ -138,6 +146,37 @@ final class Walk: XCTestCase {
         app.tap()
         XCTAssertTrue(part("Close").waitForExistence(timeout: 3))
         picture("private")
+    }
+
+    /// A person with the phone watches together with Ada, who uses the Mac app. They use the buttons of the player
+    /// of Apple. The server must have the person Bo, and Ada must wait in a viewing: see `SHOTS_TOGETHER`.
+    func testTogether() {
+        app.launch()
+        touch("For example")
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost:8676") + "\n")
+        XCTAssertTrue(part("Sign in").waitForExistence(timeout: 10))
+        sleep(1)
+        app.typeText("bo\n")
+        sleep(1)
+        app.typeText("correct-horse\n")
+        XCTAssertTrue(part("Watch with Ada").waitForExistence(timeout: 30))
+        picture("someone")
+        touch("Watch with Ada")
+        sleep(2)
+        picture("together-page")
+        touch("Watch with Ada")
+        sleep(10)
+        picture("together")
+        press("Play/Pause")
+        sleep(5)
+        picture("together-pause")
+        press("Play/Pause")
+        sleep(6)
+        press("Skip Forward")
+        sleep(8)
+        picture("together-skip")
+        press("Close Button")
+        sleep(3)
     }
 
     /// A person on a different device says yes to the code of the phone. Then the phone says yes to a new

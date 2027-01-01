@@ -212,6 +212,11 @@ pub enum Ask {
     Choose { id: i64, work: i64 }
     /// Sends the next pieces of a file. Without `from`, it asks the server where to start.
     Send { path: str, name: str, size: u64, from: Option<u64>, pause: bool }
+    /// The viewings that the person can join.
+    Viewings
+    /// Joins the viewing `id`, or starts a new one for `id` 0.
+    JoinViewing { id: i64, item_id: i64, position_ms: i64 }
+    Say { id: i64, member: i64, said: Said }
     Next { id: i64 }
     Save { id: i64, position_ms: i64 }
 }
@@ -249,6 +254,13 @@ pub enum Answer {
     Matches { id: i64, name: str, found: Vec<Match>, note: str }
     /// `note` is empty when the item has its new details.
     Chose { id: i64, note: str }
+    Viewings { list: Vec<OpenViewing> }
+    /// `trip` is the time that the question and the answer needed, in seconds.
+    Moment { moment: Moment, trip: f64, told: bool }
+    /// The server does not know the viewing `id`, or this app in it.
+    Parted { id: i64 }
+    /// The server did not answer a question about a viewing.
+    Missed
     Next { item: Item }
     Trouble { text: str }
 }
@@ -453,6 +465,15 @@ priv fn problem_of(res: http.ClientResponse) -> str {
     if told is .Some(p) { p.message.clone() } else { "The server cannot do this now. Try again." }
 }
 
+/// Asks where the film of a viewing is, and measures how long the answer needs.
+priv fn moment_of(to: Server, id: i64, told: bool, move req: http.ClientRequest) -> Answer needs { http.Client, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    let from = std.sys.Clock.now()
+    let res = send(to, move req)?
+    if res.status == 403 || res.status == 404 { return .Parted { id } }
+    let moment = res.filter_status_ok()?.json<Moment>()?
+    .Moment { moment, trip: (std.sys.Clock.now() - from).to_f64() / 1_000_000_000.0, told }
+}
+
 priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, Files, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
@@ -526,6 +547,9 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/match").with_json_body(std.json.encode(Chosen { id: work })))?
             .Some(.Chose { id, note: if res.status < 300 { "" } else { problem_of(res) } })
         },
+        .Viewings => .Some(.Viewings { list: get(to, "/api/together")?.json<Vec<OpenViewing>>()? }),
+        .JoinViewing { id, item_id, position_ms } => .Some(moment_of(to, id, false, http.ClientRequest.post("${to.address}/api/together").with_json_body(std.json.encode(NewViewing { id, item_id, position_ms })))?),
+        .Say { id, member, said } => .Some(moment_of(to, id, said.act.len() > 0, http.ClientRequest.put("${to.address}/api/together/$id/$member").with_json_body(std.json.encode(said)))?),
         .Next { id } => {
             let res = get(to, "/api/items/$id/next")?
             if res.body.is_empty() { return .None }
@@ -544,7 +568,8 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings
+    let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }
     let waits = if ask is .Claim { token } { token.clone() } else { "" }
     if waits.len() > 0 { std.sys.Clock.sleep(std.time.seconds(CLAIM_PAUSE)) }
@@ -561,6 +586,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
         // One picture that is absent is not a trouble.
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
+            else if together { .Some(.Missed) }
             // The server can come back while the person looks for their other device.
             else if sends.len() > 0 { .Some(.Sent { sent: Sent { path: sends, away: true } }) }
             else if waits.len() > 0 { .Some(.Unclaimed { token: waits }) }

@@ -8,9 +8,9 @@
 #import <AVFoundation/AVFoundation.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick };
 // The times between two reports of the position, in seconds.
-static const double kReportEvery = 5;
+static const double kReportEvery = 5, kTickEvery = 0.25;
 
 @class Player;
 
@@ -21,6 +21,7 @@ static const double kReportEvery = 5;
 @property(nonatomic) NSMutableArray<BOOL (^)(void)> *late;
 @property(nonatomic) Player *player;
 @property(nonatomic) BOOL small;
+@property(nonatomic) UILabel *note;
 - (void)closed;
 @end
 
@@ -73,6 +74,15 @@ static int32_t milliseconds(CMTime t) {
         [_surface.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor]
     ]];
     shown = self;
+    // The pages follow the other people with this, and they look for people who watch.
+    __weak typeof(self) ticked = self;
+    __block int quiet = 0;
+    [NSTimer scheduledTimerWithTimeInterval:kTickEvery repeats:YES block:^(NSTimer *t) {
+        if (!ticked) { [t invalidate]; return; }
+        if (ticked.player) [ticked tick];
+        else if (++quiet % 20 == 0 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            [ticked.surface send:PhoneTick mods:0 a:-1 b:0 text:nil];
+    }];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
                                                name:UIApplicationDidBecomeActiveNotification object:nil];
 }
@@ -96,6 +106,50 @@ static int32_t milliseconds(CMTime t) {
     [self flush];
 }
 
+// The place, the speed and the state of the player. An old tick has no value, thus it does not wait.
+- (void)tick {
+    AVPlayer *p = _player.player;
+    AVPlayerItem *item = p.currentItem;
+    int32_t about = (int32_t)(p.rate * 100 + 0.5f) & 0xffff;
+    if (item.status == AVPlayerItemStatusReadyToPlay && item.playbackLikelyToKeepUp) about |= 1 << 16;
+    if (p.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) about |= 1 << 17;
+    [_surface send:PhoneTick mods:0 a:milliseconds(p.currentTime) b:about text:nil];
+}
+
+- (void)steer:(float)rate to:(int64_t)ms {
+    AVPlayer *p = _player.player;
+    if (ms >= 0) {
+        CMTime near = CMTimeMake(100, 1000);
+        [p seekToTime:CMTimeMake(ms, 1000) toleranceBefore:near toleranceAfter:near];
+    }
+    p.rate = rate;
+}
+
+- (void)show:(NSString *)words {
+    UIView *over = _player.contentOverlayView;
+    if (!over) return;
+    if (_note.superview != over) {
+        [_note removeFromSuperview];
+        _note = [UILabel new];
+        _note.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        _note.textColor = UIColor.whiteColor;
+        _note.textAlignment = NSTextAlignmentCenter;
+        _note.backgroundColor = [UIColor colorWithRed:0x11 / 255.0 green:0x10 / 255.0 blue:0x12 / 255.0 alpha:0.86];
+        _note.layer.cornerRadius = 16;
+        _note.layer.masksToBounds = YES;
+        _note.translatesAutoresizingMaskIntoConstraints = NO;
+        [over addSubview:_note];
+        [NSLayoutConstraint activateConstraints:@[
+            [_note.centerXAnchor constraintEqualToAnchor:over.centerXAnchor],
+            [_note.topAnchor constraintEqualToAnchor:over.safeAreaLayoutGuide.topAnchor constant:64],
+            [_note.heightAnchor constraintEqualToConstant:32]
+        ]];
+    }
+    _note.text = words.length ? [NSString stringWithFormat:@"    %@    ", words] : @"";
+    _note.hidden = words.length == 0;
+    if (words.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, words);
+}
+
 - (void)flush {
     while (_late.count && _late.firstObject()) [_late removeObjectAtIndex:0];
 }
@@ -113,7 +167,7 @@ static int32_t milliseconds(CMTime t) {
     }];
 }
 
-- (void)play:(NSURL *)address cookie:(NSString *)cookie title:(NSString *)title from:(int64_t)ms {
+- (void)play:(NSURL *)address cookie:(NSString *)cookie title:(NSString *)title from:(int64_t)ms go:(BOOL)go {
     [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
     [AVAudioSession.sharedInstance setActive:YES error:nil];
     NSDictionary *options = nil;
@@ -133,7 +187,7 @@ static int32_t milliseconds(CMTime t) {
     // The next episode uses the player that is already there.
     if (_player) {
         [_player.player replaceCurrentItemWithPlayerItem:item];
-        [_player.player play];
+        if (go) [_player.player play];
         return;
     }
     Player *p = [Player new];
@@ -150,7 +204,7 @@ static int32_t milliseconds(CMTime t) {
                                                 usingBlock:^(CMTime t) {
         if (milliseconds(t) > 0) [me tell:PhoneMoved at:milliseconds(t) text:nil];
     }];
-    [self presentViewController:p animated:YES completion:^{ [p.player play]; }];
+    [self presentViewController:p animated:YES completion:^{ if (go) [p.player play]; }];
 }
 
 - (void)ended:(NSNotification *)note {
@@ -196,10 +250,17 @@ static NSString *text(const uint8_t *bytes, size_t length) {
 }
 
 void media_phone_play(const uint8_t *address, size_t address_length, const uint8_t *cookie, size_t cookie_length,
-                      const uint8_t *title, size_t title_length, int64_t from_ms) {
+                      const uint8_t *title, size_t title_length, int64_t from_ms, bool go) {
     NSURL *url = [NSURL URLWithString:text(address, address_length)];
     NSString *proof = text(cookie, cookie_length), *name = text(title, title_length);
-    dispatch_async(dispatch_get_main_queue(), ^{ if (url) [shown play:url cookie:proof title:name from:from_ms]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ if (url) [shown play:url cookie:proof title:name from:from_ms go:go]; });
+}
+
+void media_phone_steer(float rate, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown steer:rate to:to_ms]; }); }
+
+void media_phone_note(const uint8_t *words, size_t length) {
+    NSString *note = text(words, length);
+    dispatch_async(dispatch_get_main_queue(), ^{ [shown show:note]; });
 }
 
 // An answer of the server. network.blood reads it, then drops it.

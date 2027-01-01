@@ -1,0 +1,297 @@
+/// Watches a film together with people in other places. The server knows where the film is. This part asks it
+/// again and again, and tells the player what to do.
+namespace bootleg_client
+
+/// The last thing that a person did. `count` is different for each.
+@derive(std.Json, Eq, Show)
+pub struct News { pub count: i64 = 0, pub who: str = "", pub did: str = "" }
+
+/// Where the film is, as the server tells it.
+@derive(std.Json, Eq, Show)
+pub struct Moment {
+    pub id: i64 = 0,
+    /// The number of the answer. An answer with a lower number is older.
+    pub turn: i64 = 0,
+    pub member: i64 = 0,
+    pub item_id: i64 = 0,
+    pub position_ms: i64 = 0,
+    pub playing: bool = false,
+    pub moving: bool = false,
+    pub starts_in_ms: i64 = 0,
+    pub jump: i64 = 0,
+    pub people: Vec<str> = [],
+    pub waiting: Vec<str> = [],
+    pub news: News = News {},
+}
+
+/// A viewing that the person can join.
+@derive(std.Json, Eq, Show)
+pub struct OpenViewing { pub id: i64, pub item_id: i64, pub people: Vec<str> }
+
+@derive(std.Json)
+priv struct NewViewing { id: i64, item_id: i64, position_ms: i64 }
+
+/// What the app tells the server. `act` is empty when the person did nothing.
+@derive(std.Json, Eq, Show)
+pub struct Said { pub act: str = "", pub position_ms: i64 = 0, pub item_id: i64 = 0, pub jump: i64 = 0, pub ready: bool = false }
+
+pub struct Together {
+    /// The server's numbers for the viewing and for this app. They are 0 when the person watches alone.
+    pub id: i64 = 0,
+    pub member: i64 = 0,
+    pub moment: Moment = Moment {},
+    /// The time when `moment` was true.
+    pub at: f64 = 0.0,
+    /// What the person did, and the server does not know yet.
+    pub acts: Vec<Said> = [],
+    /// The server did not answer yet. `telling` is for a question with something that the person did. It does not
+    /// wait for the other question, because the others must see a pause immediately.
+    pub asked: bool = false,
+    pub telling: bool = false,
+    /// The player does something that the app did not order, and it is not clear yet if the person did it.
+    pub unsure: bool = false,
+    pub next_at: f64 = 0.0,
+    pub sought_at: f64 = 0.0,
+    /// The player goes to the correct place with a different speed: 1 is faster, -1 is slower, 0 is usual.
+    pub nudge: i64 = 0,
+    /// The player waits for pictures since this time, or 0.
+    pub stuck_at: f64 = 0.0,
+    /// The app lost its place, and it tries to get a new one.
+    pub back: bool = false,
+    /// A short message about the other people, and the time when it came.
+    pub note: str = "",
+    pub note_at: f64 = 0.0,
+}
+
+/// What the player shows now.
+@derive(Copy)
+pub struct Screen { pub position: f64, pub ready: bool, pub stuck: bool }
+
+/// What the player must do. A rate of 0 is a pause.
+@derive(Copy, Eq, Show)
+pub struct Steer { pub rate: f32, pub seek: Option<f64> }
+
+/// The time between two questions, in seconds.
+priv const ASK_EVERY: f64 = 0.5
+priv const LOOK_EVERY: f64 = 10.0
+/// An answer that needed more seconds than this does not tell the place of the film.
+priv const LATE: f64 = 3.0
+/// The player is at the correct place when it is this near to it.
+priv const NEAR: f64 = 0.35
+/// A different speed starts above the first number and ends below the second one. Each change of the speed makes the
+/// player wait for a moment, thus it must not change often.
+priv const NUDGE_FROM: f64 = 0.15
+priv const NUDGE_TO: f64 = 0.03
+priv const NUDGE: f64 = 0.05
+/// Above this, the film jumps. Below this, it only plays a little faster or slower, which nobody sees.
+priv const FAR: f64 = 2.5
+/// A short wait for pictures is usual at a start.
+priv const STUCK_AFTER: f64 = 1.0
+priv const NOTE_TIME: f64 = 4.0
+
+priv fn seconds_of(ms: i64) -> f64 { ms.to_f64() / 1000.0 }
+
+/// The time since the film started to move. It is negative before the start.
+priv fn Together.ran(t: Together, now: f64) -> f64 { now - t.at - seconds_of(t.moment.starts_in_ms) }
+
+/// The place where the film must be now.
+pub fn Together.place(t: Together, now: f64) -> f64 {
+    let from = seconds_of(t.moment.position_ms)
+    if t.moment.moving { from + std.f64.max(t.ran(now), 0.0) } else { from }
+}
+
+/// What the player must do to be at the place where the film must be.
+priv fn steer(mut t: Together, screen: Screen, now: f64) -> Steer {
+    let place = t.place(now)
+    let gap = place - screen.position
+    if !(t.moment.moving && t.ran(now) >= 0.0) {
+        t.nudge = 0
+        let wrong = std.f64.abs(gap) > NEAR && now - t.sought_at > 1.5
+        return Steer { rate: 0.0, seek: if wrong { .Some(place) } else { .None } }
+    }
+    if std.f64.abs(gap) > FAR && now - t.sought_at > 3.0 { return Steer { rate: 1.0, seek: .Some(place + 0.2) } }
+    if gap * t.nudge.to_f64() < NUDGE_TO { t.nudge = 0 }
+    if std.f64.abs(gap) > NUDGE_FROM { t.nudge = if gap > 0.0 { 1 } else { -1 } }
+    Steer { rate: (1.0 + NUDGE * t.nudge.to_f64()).to_f32(), seek: .None }
+}
+
+/// The person did something in the player. The server tells it to the others.
+priv fn tell(mut s: State, act: str, seconds: f64, item_id: i64) {
+    if s.together.id == 0 { return }
+    s.together.acts.push(Said { act: act.clone(), position_ms: (seconds * 1000.0).to_i64(), item_id })
+    s.together.next_at = 0.0
+}
+
+/// The person used the player of the phone, which does not ask the app. This finds out what they did. `before` is
+/// what the player showed `time` seconds ago, and `steered` is what the app told it to do.
+pub fn watch_player(mut s: State, before: Glance, now: Glance, time: f64, steered: f32) {
+    s.together.unsure = false
+    if s.together.id == 0 || s.film.is_empty() || s.together.telling || s.together.acts.len() > 0 { return }
+    // At its end, the film stops without a person.
+    if s.film[0].length > 0.0 && now.position > s.film[0].length - 1.0 { return }
+    let went = now.position - before.position
+    if std.f64.abs(went - time * before.rate.to_f64()) > JUMPED && s.now - s.together.sought_at > 2.0 { tell(mut s, "seek", now.position, 0) }
+    else if (now.rate > 0.0) != (steered > 0.0) {
+        // The player can need a moment to do what the app told it. Until this is clear, the app must not steer,
+        // because that can undo what the person did.
+        if before.rate != now.rate {
+            s.together.unsure = true
+            return
+        }
+        s.film[0].playing = now.rate > 0.0
+        tell(mut s, if now.rate > 0.0 { "play" } else { "pause" }, now.position, 0)
+    }
+}
+
+/// The place and the speed of the player of the phone.
+@derive(Copy, Eq, Show)
+pub struct Glance { pub position: f64, pub rate: f32 }
+
+/// A person moved the film when its place is this different from the usual one.
+priv const JUMPED: f64 = 1.5
+
+/// Asks the server when it is time, and tells what the player must do. The result is `None` when the person
+/// watches alone, and while the server does not know yet what the person did.
+pub fn follow(mut s: State, mut l: Line, screen: Option<Screen>) -> Option<Steer> {
+    let now = s.now
+    if s.together.id == 0 {
+        if s.film.is_empty() && s.loaded && now > s.viewings_at && s.account.role != "guest" {
+            s.viewings_at = now + LOOK_EVERY
+            l.ask(.Viewings)
+        }
+        return .None
+    }
+    if s.film.is_empty() { return .None }
+    let found = screen ?? Screen { position: -1.0, ready: false, stuck: false }
+    if found.stuck { if s.together.stuck_at == 0.0 { s.together.stuck_at = now } } else { s.together.stuck_at = 0.0 }
+    let place = s.together.place(now)
+    let moves = s.together.moment.moving && s.together.ran(now) >= 0.0
+    let over = s.film[0].length > 0.0 && place > s.film[0].length - 0.3
+    let same = s.together.moment.item_id == s.film[0].item.id
+    let tells = s.together.acts.len() > 0 && !s.together.telling
+    if tells || !s.together.asked && now >= s.together.next_at {
+        let said = if tells { s.together.acts[0].clone() } else { Said {} }
+        if tells { let _: Option<Said> = try s.together.acts.remove(0) }
+        said.jump = s.together.moment.jump
+        let here = if moves { s.together.stuck_at == 0.0 || now - s.together.stuck_at < STUCK_AFTER } else { std.f64.abs(place - found.position) < NEAR }
+        said.ready = same && (over || found.ready && here)
+        if tells { s.together.telling = true } else { s.together.asked = true }
+        l.ask(.Say { id: s.together.id, member: s.together.member, said })
+    }
+    if s.together.unsure || s.together.telling || s.together.acts.len() > 0 || over || !same { return .None }
+    s.film[0].playing = s.together.moment.playing
+    let now_do = steer(mut s.together, found, now)
+    if now_do.seek.is_some() { s.together.sought_at = now }
+    .Some(now_do)
+}
+
+/// Puts an answer of the server into the state. `trip` is the time that the question and the answer needed.
+priv fn take_moment(mut s: State, move m: Moment, trip: f64, told: bool) {
+    if s.together.id != 0 && (m.id != s.together.id || m.member != s.together.member) && !s.together.back { return }
+    let first = s.together.id == 0
+    // A person who closed the player in the meantime does not want to come back.
+    if first && !s.joining { return }
+    s.joining = false
+    s.together.id = m.id
+    s.together.member = m.member
+    if told { s.together.telling = false } else { s.together.asked = false }
+    s.together.back = false
+    s.together.next_at = s.now + ASK_EVERY
+    // After a break in the network, nobody knows when the server wrote this answer. A new question is better.
+    if !told && !first && trip > LATE {
+        s.together.next_at = s.now
+        return
+    }
+    if s.together.telling || s.together.acts.len() > 0 || m.turn < s.together.moment.turn { return }
+    let news = m.news.count != s.together.moment.news.count && !first
+    s.together.at = s.now - trip / 2.0
+    s.together.moment = move m
+    if news {
+        let told = words_of(s.together.moment.news, s.together.moment.position_ms)
+        let mine = if find_me(s) is .Some(me) { me.name == s.together.moment.news.who } else { false }
+        if !mine && told.len() > 0 {
+            s.together.note = told
+            s.together.note_at = s.now
+            wake(mut s)
+        }
+    }
+    let item = s.together.moment.item_id
+    if s.film.is_empty() || s.film[0].item.id != item { start_at(mut s, item, s.together.moment.position_ms) }
+}
+
+/// The server does not know this app any more. After a long break in the network, the app comes back one time.
+priv fn lose_place(mut s: State, mut l: Line) {
+    let id = s.together.id
+    if id != 0 && !s.together.back {
+        s.together.back = true
+        s.together.acts.clear()
+        l.ask(.JoinViewing { id, item_id: 0, position_ms: 0 })
+        return
+    }
+    s.joining = false
+    s.together = Together { note: if id == 0 { "" } else { "You watch alone now." }, note_at: s.now }
+}
+
+/// Tells the server that this person goes away.
+pub fn part(mut s: State, mut l: Line) {
+    if s.together.id != 0 { l.ask(.Say { id: s.together.id, member: s.together.member, said: Said { act: "leave" } }) }
+    s.together = Together {}
+    s.joining = false
+    s.viewings_at = s.now + 1.0
+}
+
+priv fn words_of(n: News, ms: i64) -> str {
+    match n.did {
+        "play" => "${n.who} pressed Play",
+        "pause" => "${n.who} pressed Pause",
+        "seek" => "${n.who} went to ${clock_text(seconds_of(ms))}",
+        "film" => "${n.who} started the next one",
+        "join" => "${n.who} is here",
+        "leave" => "${n.who} left",
+        _ => "",
+    }
+}
+
+/// Puts names in a sentence. The name of the person on this device goes away one time.
+priv fn others(s: State, names: Vec<str>) -> str {
+    let out: Vec<str> = []
+    let me = if find_me(s) is .Some(p) { p.name.clone() } else { "" }
+    let left = false
+    for n in names { if n == me && !left { left = true } else { out.push(n.clone()) } }
+    if out.len() > 2 { "${out[0]} and ${out.len() - 1} others" } else { std.text.join(out, " and ") }
+}
+
+/// The place of the film for a test that compares two apps.
+pub fn trace_of(s: State) -> str { "${s.together.place(s.now)} ${s.together.nudge} ${s.together.moment.moving} ${s.together.telling} ${s.together.stuck_at > 0.0}" }
+
+/// What the player shows about the other people now. An empty text is nothing.
+pub fn together_note(s: State) -> str {
+    let t = s.together
+    if t.note.len() > 0 && s.now - t.note_at < NOTE_TIME { return t.note.clone() }
+    if t.id == 0 { return "" }
+    let waits = others(s, t.moment.waiting)
+    if !t.moment.playing || t.moment.moving || t.moment.waiting.is_empty() { return "" }
+    if waits.len() > 0 { return "Waiting for $waits" }
+    // All the others are ready, and this device is the slow one.
+    let ready = others(s, t.moment.people)
+    if ready.len() > 0 { return "Loading the film for you and $ready" }
+    ""
+}
+
+priv fn together_names(s: State) -> str {
+    if s.together.id == 0 { return "" }
+    let names = others(s, s.together.moment.people)
+    if names.is_empty() { "Nobody else is here yet" } else { "With $names" }
+}
+
+/// The viewing of a film, or of an episode of its show, that the person can join.
+priv fn viewing_of(s: State, id: i64) -> Option<OpenViewing> {
+    for v in s.viewings {
+        if v.item_id == id { return .Some(v.clone()) }
+        let .Some(show) = find_show(s.home, v.item_id) else { continue }
+        if show.episodes.any({ e => e.id == id }) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn join_word(v: OpenViewing) -> str { "Watch with ${if v.people.len() > 2 { "${v.people[0]} and others" } else { std.text.join(v.people, " and ") }}" }

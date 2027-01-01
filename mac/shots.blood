@@ -15,6 +15,9 @@
 /// device that shows that code.
 /// With `SHOTS_FILMS`, it sends that film or that directory to the server.
 /// With `SHOTS_LIMITS`, the owner changes what the person 2 sees, and the age of the film.
+/// With `SHOTS_TOGETHER`, it watches the film together with a different app that runs this script too. `start` is
+/// for the first app, and `join` is for the second one. With `stay`, the app waits for another device, and
+/// with `watch` it joins and then only watches. Each app writes where its film is.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
@@ -137,6 +140,38 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 0.5, shot: "$dir/age.png", msg: .Some(.Submit) },
                 bootleg_mac.Step { seconds: 2.0, shot: "$dir/age-saved.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_TOGETHER") is .Some(part) {
+            let first = part == "start"
+            // Another device comes, and does all the rest.
+            if part == "stay" {
+                script.push(bootleg_mac.Step { seconds: 2.0, msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) })
+                for n in 0u64..20 { script.push(bootleg_mac.Step { seconds: 5.0, shot: "$dir/stay-$n.png" }) }
+            }
+            let steps: Vec<bootleg_mac.Step> = if first { [
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/together-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) },
+                bootleg_mac.Step { seconds: 4.0, shot: "$dir/together-alone.png" },
+                // The second app comes, and makes the film stop and go to a different place.
+                bootleg_mac.Step { seconds: 21.0, shot: "$dir/together-paused.png" },
+                bootleg_mac.Step { seconds: 5.0, msg: .Some(.Jump { by: 30.0 }) },
+                bootleg_mac.Step { seconds: 8.0, msg: .Some(.Wake) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/together-with.png" },
+                bootleg_mac.Step { seconds: 12.0, shot: "$dir/together-left.png" },
+            ] } else { [
+                bootleg_mac.Step { seconds: 12.0, shot: "$dir/join-home.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/join-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) },
+                bootleg_mac.Step { seconds: 12.0, msg: .Some(.Toggle) },
+                bootleg_mac.Step { seconds: 4.0, msg: .Some(.Toggle) },
+                bootleg_mac.Step { seconds: 11.0, shot: "$dir/join-jump.png" },
+                bootleg_mac.Step { seconds: 4.0, msg: .Some(.Back) },
+            ] }
+            // The second app only watches, for example while its network has a break.
+            if part == "watch" {
+                script.push(bootleg_mac.Step { seconds: 12.0, msg: .Some(.Open { id: film ?? 0 }) })
+                script.push(bootleg_mac.Step { seconds: 1.0, msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) })
+                for n in 0u64..12 { script.push(bootleg_mac.Step { seconds: 5.0, shot: "$dir/watch-$n.png" }) }
+            }
+            if part == "start" || part == "join" { for step in steps { script.push(step.clone()) } }
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
                 bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
@@ -199,6 +234,6 @@ pub fn main() -> u8 {
             bootleg_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
             bootleg_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, trace: std.sys.Env.var("SHOTS_TOGETHER").is_some(), size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

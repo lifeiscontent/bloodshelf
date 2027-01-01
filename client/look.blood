@@ -276,6 +276,14 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
         place(mut v, "tonight", "Tonight", page.is_none(), phone, .Tonight)
         place(mut v, "library", "Library", library, phone, .Library)
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        // The page of a film has its own button.
+        if s.viewings.len() > 0 && !(page is .Some(.Details { .. }) || page is .Some(.Show { .. })) {
+            let w = s.viewings[0]
+            if phone { icon_button(mut v, "join", join_word(w), "person.2.fill", 38.0, PINK, .Open { id: w.item_id }) } else {
+                button_as(mut v, "join", "person.2.fill", join_word(w), .Small, .Hug, 32.0, .Watch { id: w.item_id, viewing: w.id })
+                v.spacer("space-4", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+            }
+        }
         if !phone { search_field(mut v, s, 240.0, 32.0, 13.0, if over { ui.Color.from_rgb(0x111012, 0.82) } else { LIFT2 }) } else if !library { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
         v.spacer("space-3", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         v.row("you", ui.Box.hug()) { mut v =>

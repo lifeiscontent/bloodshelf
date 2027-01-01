@@ -5,7 +5,11 @@ namespace bootleg_ios
 extern service Phone {
     /// Calls `media_work` with `ticket` in a different thread, then sends the event `ANSWER`.
     fn work(ticket: u64) = "media_phone_work"
-    fn play(address: [u8], cookie: [u8], title: [u8], from_ms: i64) = "media_phone_play"
+    fn play(address: [u8], cookie: [u8], title: [u8], from_ms: i64, go: bool) = "media_phone_play"
+    /// Changes the speed of the player. 0 is a pause. A negative `to_ms` is no new place.
+    fn steer(rate: f32, to_ms: i64) = "media_phone_steer"
+    /// Shows a short message over the film. An empty text removes it.
+    fn note(text: [u8]) = "media_phone_note"
 }
 
 /// The events of `phone.m` itself. The numbers are far from those of Blood.
@@ -17,6 +21,12 @@ priv const MOVED: u32 = 1003
 priv const ENDED: u32 = 1004
 /// The text is the ticket of an answer, its high byte first.
 priv const ANSWER: u32 = 1005
+
+/// What the player does now, some times each second. `a` is its place in milliseconds, or -1 without a player. `b` has
+/// the speed in hundredths, then `READY` and `STUCK`.
+priv const TICK: u32 = 1006
+priv const READY: i32 = 1 << 16
+priv const STUCK: i32 = 1 << 17
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
@@ -32,6 +42,11 @@ priv struct App {
     down_x: f32 = 0.0
     down_y: f32 = 0.0
     far: f32 = 0.0
+    /// The player at the last tick, the time of that tick, and the speed that the app wants.
+    glance: bootleg_client.Glance = bootleg_client.Glance { position: 0.0, rate: 0.0 }
+    glance_at: f64 = 0.0
+    steered: f32 = 0.0
+    note: str = ""
     /// The settings changed, and the phone must keep them.
     changed: bool = false
 }
@@ -111,7 +126,9 @@ priv fn carry(mut a: App, album: bootleg_client.Album) -> bool needs { ui.Window
                     // stays there. Thus the person can use the pages.
                     if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
                     let name = if a.s.film.len() > 0 { bootleg_client.name_of(a.s.film[0].item) } else { "" }
-                    Phone.play(std.bytes.of_str("${a.line.to.address}/media/$id/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms)
+                    Phone.play(std.bytes.of_str("${a.line.to.address}/media/$id/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, a.s.together.id == 0)
+                    a.steered = 0.0
+                    a.glance_at = 0.0
                 }
             },
         }
@@ -125,6 +142,34 @@ priv fn at_position(mut a: App, ms: i32) {
     if a.s.film.is_empty() || ms < 0 { return }
     a.s.film[0].ready = true
     a.s.film[0].position = ms.to_f64() / 1000.0
+}
+
+/// Keeps the player together with those of the other people.
+priv fn tick(mut a: App, place: i32, about: i32) needs { Phone } {
+    let screen: Option<bootleg_client.Screen> = .None
+    let rate: f32 = 0.0
+    if place >= 0 && a.s.film.len() > 0 {
+        let now = bootleg_client.Glance { position: place.to_f64() / 1000.0, rate: (about & 0xffff).to_f32() / 100.0 }
+        a.s.film[0].length = a.s.film[0].item.duration_ms.to_f64() / 1000.0
+        if a.glance_at > 0.0 { bootleg_client.watch_player(mut a.s, a.glance, now, a.s.now - a.glance_at, a.steered) }
+        // The person decided: this is not a difference from what the app wants any more.
+        if a.s.together.acts.len() > 0 { a.steered = now.rate }
+        rate = now.rate
+        a.glance = now
+        a.glance_at = a.s.now
+        screen = .Some(bootleg_client.Screen { position: now.position, ready: about & READY != 0, stuck: about & STUCK != 0 })
+    }
+    if bootleg_client.follow(mut a.s, mut a.line, screen) is .Some(steer) && screen.is_some() {
+        a.steered = steer.rate
+        if steer.seek.is_some() || std.f32.abs(steer.rate - rate) > 0.004 {
+            Phone.steer(steer.rate, match steer.seek { .Some(to) => (to * 1000.0).to_i64(), .None => -1 })
+        }
+    }
+    let note = bootleg_client.together_note(a.s)
+    if note != a.note {
+        a.note = note
+        Phone.note(std.bytes.of_str(a.note))
+    }
 }
 
 priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone } {
@@ -152,6 +197,8 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
                 a.surface.window.invalidate()
             }
         }
+    } else if ev.kind == TICK {
+        tick(mut a, ev.a, ev.b)
     } else if ev.kind == MOVED {
         at_position(mut a, ev.a)
         bootleg_client.save(a.s, mut a.line)
@@ -162,6 +209,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     } else if ev.kind == CLOSED {
         at_position(mut a, ev.a)
         bootleg_client.save(a.s, mut a.line)
+        bootleg_client.part(mut a.s, mut a.line)
         a.s.film.clear()
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // UIKit has the whole text of the field, and not only the new letters.

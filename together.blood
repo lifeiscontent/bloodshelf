@@ -1,0 +1,262 @@
+/// Lets people in different places watch one film at the same time. The apps follow the server: it knows
+/// where the film is, and if it moves.
+///
+/// The film moves only while each app has its pictures ready. Thus a slow connection stops the film for all
+/// people, and nobody misses a part. The server tells a start a short time before it comes, because the
+/// answer needs time to get to each person. An app asks again two times each second.
+///
+/// The server keeps this only in its memory. After a restart, a person starts a new viewing.
+namespace bootleg
+
+priv const VIEWINGS_ROUTE: u32 = 73
+priv const JOIN_VIEWING_ROUTE: u32 = 74
+priv const SAY_ROUTE: u32 = 75
+/// A start is this long after the moment when the last app is ready.
+priv const START_AFTER: u64 = 700_000_000
+/// An app that says nothing for this time is gone.
+priv const SILENT: u64 = 8_000_000_000
+priv const MILLISECOND: u64 = 1_000_000
+priv const MOST_VIEWINGS: u64 = 50
+priv const MOST_MEMBERS: u64 = 20
+
+/// One app that watches. `jump` is the last jump that the app made.
+priv struct Member { id: i64, person: i64, name: str, heard: u64, jump: i64, ready: bool }
+
+/// People who watch one film together. `since` is the time when the film is at `position_ms`. It is `None`
+/// while the film stands.
+pub struct Viewing {
+    id: i64,
+    item: i64,
+    position_ms: i64,
+    since: Option<u64> = .None,
+    /// A person wants the film to play. It can still stand, because an app is not ready.
+    wanted: bool = true,
+    /// The number of times that the film went to a different place.
+    jump: i64 = 1,
+    members: Vec<Member> = [],
+    /// The number of answers. An app can get two answers in the wrong order.
+    turn: i64 = 0,
+    news: News = News {},
+}
+
+/// The last thing that a person did. `count` is different for each.
+@derive(std.Json, Eq, Show)
+pub struct News { pub count: i64 = 0, pub who: str = "", pub did: str = "" }
+
+/// What an app says. `act` is `play`, `pause`, `seek`, `film`, `leave`, or empty when the person did nothing.
+@derive(std.Json)
+pub struct Said {
+    pub act: str = "",
+    pub position_ms: i64 = 0,
+    /// The film of the act `film`.
+    pub item_id: i64 = 0,
+    pub jump: i64 = 0,
+    pub ready: bool = false,
+}
+
+/// What the server answers. The film is at `position_ms` now. It starts after `starts_in_ms` when `moving` is true.
+@derive(std.Json, Eq, Show)
+pub struct Moment {
+    pub id: i64,
+    pub turn: i64,
+    pub member: i64,
+    pub item_id: i64,
+    pub position_ms: i64,
+    pub playing: bool,
+    pub moving: bool,
+    pub starts_in_ms: i64,
+    pub jump: i64,
+    pub people: Vec<str>,
+    /// The people whose app is not ready.
+    pub waiting: Vec<str>,
+    pub news: News,
+}
+
+/// A viewing that a person can join.
+@derive(std.Json, Eq, Show)
+pub struct OpenViewing { pub id: i64, pub item_id: i64, pub people: Vec<str> }
+
+/// `id` is the viewing to join, or 0 to start a new one.
+@derive(std.Json)
+priv struct NewViewing {
+    id: i64 = 0,
+    item_id: i64 = 0,
+    position_ms: i64 = 0,
+}
+
+priv fn Viewing.place(v: Viewing, now: u64) -> i64 {
+    match v.since {
+        .Some(at) => v.position_ms + (if now > at { ((now - at) / MILLISECOND).to_i64() } else { 0 }),
+        .None => v.position_ms,
+    }
+}
+
+priv fn Viewing.tell(mut v: Viewing, who: str, did: str) { v.news = News { count: v.news.count + 1, who: who.clone(), did: did.clone() } }
+
+/// Starts or stops the film when the apps changed.
+priv fn Viewing.settle(mut v: Viewing, now: u64) {
+    let gone: Vec<str> = [m.name.clone() for m in v.members if now > m.heard + SILENT]
+    if gone.len() > 0 {
+        v.members = [Member { id: m.id, person: m.person, name: m.name.clone(), heard: m.heard, jump: m.jump, ready: m.ready } for m in v.members if now <= m.heard + SILENT]
+        v.tell(gone[0], "leave")
+    }
+    let moves = v.wanted && !v.members.any({ m => !m.ready || m.jump != v.jump })
+    if moves && v.since.is_none() { v.since = .Some(now + START_AFTER) }
+    if !moves && v.since.is_some() {
+        v.position_ms = v.place(now)
+        v.since = .None
+    }
+}
+
+priv fn Viewing.moment(mut v: Viewing, member: i64, now: u64) -> Moment {
+    v.turn += 1
+    Moment {
+        id: v.id, turn: v.turn, member, item_id: v.item, position_ms: v.place(now), playing: v.wanted, moving: v.since.is_some(),
+        starts_in_ms: match v.since { .Some(at) if at > now => ((at - now) / MILLISECOND).to_i64(), _ => 0 },
+        jump: v.jump, people: [m.name.clone() for m in v.members], waiting: [m.name.clone() for m in v.members if !m.ready || m.jump != v.jump], news: v.news.clone(),
+    }
+}
+
+/// Does what the person of one app did. The result is `None` when the app is not in this viewing.
+pub fn Viewing.hear(mut v: Viewing, member: i64, person: i64, said: Said, now: u64) -> Option<Moment> {
+    let .Some(n) = v.members.find_index({ m => m.id == member && m.person == person }) else { return .None }
+    let name = v.members[n].name.clone()
+    v.members[n].heard = now
+    v.members[n].jump = said.jump
+    v.members[n].ready = said.ready
+    let to = std.num.max(said.position_ms, 0)
+    match said.act {
+        "play" | "pause" => {
+            v.position_ms = if said.act == "pause" { to } else { v.place(now) }
+            v.since = .None
+            v.wanted = said.act == "play"
+            v.tell(name, said.act)
+        },
+        // Two apps can go to the next episode at the same time. The second one changes nothing.
+        "film" if said.item_id == v.item => {},
+        "seek" | "film" => {
+            if said.act == "film" {
+                v.item = said.item_id
+                v.wanted = true
+            }
+            v.position_ms = to
+            v.since = .None
+            v.jump += 1
+            v.tell(name, said.act)
+        },
+        "leave" => {
+            let _: Option<Member> = try v.members.remove(n)
+            v.tell(name, "leave")
+        },
+        _ => {},
+    }
+    v.settle(now)
+    .Some(v.moment(member, now))
+}
+
+pub shareable service Together {
+    fn list() -> Vec<OpenViewing>
+    /// Adds an app to the viewing `id`, or starts a new one for `id` 0. The result is `None` when that viewing is at its end.
+    fn join(id: i64, item: i64, position_ms: i64, person: i64, name: str) -> Option<Moment>
+    fn say(id: i64, member: i64, person: i64, said: Said) -> Option<Moment>
+}
+
+/// All viewings. `last` is the last number of a viewing or a member.
+priv struct Viewings { all: Vec<Viewing> = [], last: i64 = 0 }
+
+/// Removes the viewings that nobody watches.
+priv fn Viewings.clean(mut t: Viewings, now: u64) {
+    let n: u64 = 0
+    while n < t.all.len() {
+        t.all[n].settle(now)
+        if t.all[n].members.is_empty() { let _: Option<Viewing> = try t.all.remove(n) } else { n += 1 }
+    }
+}
+
+pub layer TogetherLive: Together needs { std.sys.Clock } {
+    let all: std.sync.Shared<std.sync.Mutex<Viewings>> = std.sync.Shared.new_mutex<Viewings>(Viewings {})
+
+    fn list() -> Vec<OpenViewing> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(all, { mut t =>
+            t.clean(now)
+            [OpenViewing { id: v.id, item_id: v.item, people: [m.name.clone() for m in v.members] } for v in t.all]
+        })
+    }
+
+    fn join(id: i64, item: i64, position_ms: i64, person: i64, name: str) -> Option<Moment> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(all, { mut t =>
+            t.clean(now)
+            t.last += 1
+            let member = t.last
+            if id == 0 && t.all.len() < MOST_VIEWINGS {
+                t.last += 1
+                t.all.push(Viewing { id: t.last, item, position_ms: std.num.max(position_ms, 0) })
+            }
+            let wanted = if id == 0 { t.last } else { id }
+            match t.all.find_index({ v => v.id == wanted && v.members.len() < MOST_MEMBERS }) {
+                .Some(n) => {
+                    t.all[n].members.push(Member { id: member, person, name: name.clone(), heard: now, jump: 0, ready: false })
+                    t.all[n].tell(name, "join")
+                    t.all[n].settle(now)
+                    .Some(t.all[n].moment(member, now))
+                },
+                .None => .None,
+            }
+        })
+    }
+
+    fn say(id: i64, member: i64, person: i64, said: Said) -> Option<Moment> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(all, { mut t =>
+            match t.all.find_index({ v => v.id == id }) {
+                .Some(n) => t.all[n].hear(member, person, said, now),
+                .None => .None,
+            }
+        })
+    }
+}
+
+priv fn add_together_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/together", VIEWINGS_ROUTE)?
+    b.add(.Post, "/api/together", JOIN_VIEWING_ROUTE)?
+    b.add(.Put, "/api/together/{id}/{member}", SAY_ROUTE)?
+}
+
+priv fn moment_response(m: Option<Moment>) -> http.Response {
+    match m {
+        .Some(found) => http.Response.json(200, found),
+        .None => http.Response.error_json(404, "gone", "This viewing is at its end."),
+    }
+}
+
+/// A person gets only the viewings of films that they can see. A guest sees only themselves, thus a guest
+/// cannot watch together.
+priv fn answer_together(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, Together } fails { sql.Error } {
+    if v.role == "guest" {
+        let none: Vec<OpenViewing> = []
+        if req.route_id() == VIEWINGS_ROUTE { return http.Response.json(200, none) }
+        return http.Response.error_json(403, "guest", "A guest cannot watch together.")
+    }
+    if req.route_id() == VIEWINGS_ROUTE {
+        let out: Vec<OpenViewing> = []
+        for o in Together.list() { if item_path(o.item_id, v.person)?.is_some() { out.push(o.clone()) } }
+        return http.Response.json(200, out)
+    }
+    if req.route_id() == JOIN_VIEWING_ROUTE {
+        let new = std.json.decode_bytes<NewViewing>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        let item = new.item_id
+        if new.id != 0 { for o in Together.list() { if o.id == new.id { item = o.item_id } } }
+        if item_path(item, v.person)?.is_none() { return moment_response(.None) }
+        let name = sql"SELECT name FROM people WHERE id = ${v.person}".scalar_opt<str>()? ?? ""
+        return moment_response(Together.join(new.id, item, new.position_ms, v.person, name))
+    }
+    let said = std.json.decode_bytes<Said>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+    let (id, member) = (item_id(req) ?? 0, std.num.parse_i64(req.param(1) ?? "") ?? 0)
+    if said.act == "film" && item_path(said.item_id, v.person)?.is_none() { return not_found() }
+    let now = Together.say(id, member, v.person, said)
+    // A different person can choose an episode that this person cannot see.
+    if now is .Some(m) { if item_path(m.item_id, v.person)?.is_none() { return moment_response(.None) } }
+    moment_response(now)
+}

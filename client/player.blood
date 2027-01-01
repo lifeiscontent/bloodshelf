@@ -3,7 +3,8 @@ namespace bootleg_client
 
 priv const PLAYER_SIDE: f32 = 32.0
 
-priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size, lines: u64) {
+priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
+    let lines = s.lines
     let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
     v.stack("player", ui.Box { style: black, ..ui.Box.fill() }) { mut v =>
         v.on_input({ move e => match e.kind {
@@ -18,7 +19,8 @@ priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size, lines: u64) 
             v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("film", ui.Size { w, h: w / shape }, ui.ImageId.external(FILM)) }
         }
         let calm = f.quiet && f.playing && !f.choices && f.trouble.is_empty()
-        if !calm { controls(mut v, f, size) }
+        if !calm { controls(mut v, s, f, size) }
+        note_over(mut v, together_note(s), calm)
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm) }
         if f.choices { choices(mut v, f, lines) }
@@ -90,7 +92,17 @@ priv fn key_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, move m
     }
 }
 
-priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
+/// Tells what the other people do. It is visible without the controls too.
+priv fn note_over(mut v: ui.View<Msg>, note: str, calm: bool) {
+    if note.is_empty() { return }
+    v.col("note", ui.Box { align: .Center, pad: insets(0.0, if calm { 30.0 } else { 74.0 }, 0.0, 0.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x111012, 0.86)), radius: 16.0, fade_enter: true, fade_exit: true })
+        let ink = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, 15.0), color: .Some(INK) })
+        v.row("pill", ui.Box { w: .Hug, pad: ui.Insets.xy(16.0, 7.0), style: st }) { mut v => v.text("text", note, ink) }
+    }
+}
+
+priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
     // The controls are above the picture of the film.
     let over = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true })
     v.col("controls", ui.Box { style: over, ..ui.Box.fill() }) { mut v =>
@@ -103,6 +115,14 @@ priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
                 write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { f.item.title }, face(BOLD, 16.0), INK)
                 if f.trouble.is_empty() && f.item.season.is_some() { write(mut v, "place", if f.item.episode_name.is_empty() { place_of(f.item) } else { "${place_of(f.item)}, ${f.item.episode_name}" }, face(MEDIUM, 13.5), TEXT) }
             }
+            v.rect("top-gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            let names = together_names(s)
+            if names.len() > 0 {
+                v.row("people", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    icon(mut v, "person.2.fill", 16.0, PINK)
+                    write(mut v, "names", names, face(BOLD, 14.0), INK)
+                }
+            } else if s.account.role != "guest" { key_button(mut v, "together", "Watch together", "person.2.fill", .Watch { id: f.item.id, viewing: 0 }) }
         }
         v.rect("middle", ui.Box.fill())
         let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })

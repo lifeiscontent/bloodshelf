@@ -17,7 +17,7 @@ test "ratings of different countries become ages" {
 
 test "a person with limits cannot see or play the other films, and cannot go around the limits" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
     } {
         open_library()?
@@ -47,6 +47,10 @@ test "a person with limits cannot see or play the other films, and cannot go aro
         // The kid watches on the device of Ada.
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
         for path in ["/media/$fox", "/media/$fox/film.m3u8", "/media/$fox/picture/0", "/media/$fox/poster", "/api/items/$fox/details", "/api/items/$fox/stream"] { assert s.call(ask(.Get, path, ada, "")).status == 404 }
+        // Ada watches Fox with other people. The kid does not see that, and cannot join.
+        let .Some(viewing) = Together.join(0, fox, 0, 1, "Ada") else { fail std.NotFound {} }
+        assert std.text.from_utf8_lossy(s.call(ask(.Get, "/api/together", ada, "")).body) == "[]"
+        assert s.call(ask(.Post, "/api/together", ada, "{\"id\":${viewing.id}}")).status == 404
         assert s.call(ask(.Put, "/api/items/$fox/position", ada, "{\"position_ms\":9}")).status == 404
         assert s.call(ask(.Put, at, ada, "{\"age\":-1,\"all\":true}")).status == 403
         assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":0}")).status == 403

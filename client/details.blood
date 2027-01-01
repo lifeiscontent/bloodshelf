@@ -50,6 +50,10 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
         v.row("row", ui.Box { gap: 8.0 }) { mut v =>
             if !phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Hug, high, .Play { id: play.id, fresh: false }) }
             if play.resume_ms > 0 { button_as(mut v, "again", "", "Start over", .Other, if phone { .Fill } else { .Hug }, high, .Play { id: play.id, fresh: true }) }
+            if s.account.role != "guest" {
+                let (word, viewing) = match viewing_of(s, i.id) { .Some(w) => (join_word(w), w.id), .None => ("Watch together", 0i64) }
+                button_as(mut v, "together", "person.2.fill", word, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing })
+            }
             if is_owner(s) && !phone { button_as(mut v, "fix", "", "Wrong title?", .Other, .Hug, high, .Fix { id: i.id }); button_as(mut v, "age", "", age_word(i), .Other, .Hug, high, .Ask { ask: .Age { id: i.id } }) }
         }
     }

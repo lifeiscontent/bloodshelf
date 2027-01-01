@@ -63,6 +63,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - The server measures how fast its processor is, and offers only the qualities that it can make while the film plays. A server with one slow core sends the films as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues a film where you stopped, and plays the next episode.
+- In the apps for the Mac and the iPhone, people in different places can watch a film together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.

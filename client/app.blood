@@ -92,11 +92,13 @@ pub enum Msg {
     FindMatches
     /// The work 0 is none of them.
     Choose { work: i64 }
+    /// Watches the item `id` with other people. `viewing` is the one to join, or 0 for a new one.
+    Watch { id: i64, viewing: i64 }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, SignOut { id: i64 }, Short, AddFilms }
+pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -234,6 +236,12 @@ pub struct State {
     /// The largest quality that the person wants. 0 is no limit.
     pub lines: u64 = 0,
     pub fixing: Fixing = Fixing {},
+    pub together: Together = Together {},
+    /// The viewings that the person can join, and the time of the next question about them.
+    pub viewings: Vec<OpenViewing> = [],
+    pub viewings_at: f64 = 0.0,
+    /// The person wants to watch together, and the server did not answer yet.
+    pub joining: bool = false,
     pub orders: Vec<Order> = [],
     pub now: f64 = 0.0,
 }
@@ -546,7 +554,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Toggle => {
             if s.film.len() > 0 {
                 s.film[0].playing = !s.film[0].playing
-                s.orders.push(if s.film[0].playing { .Play } else { .Pause })
+                // Together, all people start at the same moment. The server tells when.
+                if s.together.id == 0 || !s.film[0].playing { s.orders.push(if s.film[0].playing { .Play } else { .Pause }) }
+                let at = s.film[0].position
+                tell(mut s, if s.film[0].playing { "play" } else { "pause" }, at, 0)
             }
             wake(mut s)
         },
@@ -554,6 +565,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.film.len() > 0 {
                 s.film[0].position = std.f64.clamp(s.film[0].position + by.to_f64(), 0.0, std.f64.max(s.film[0].length - 0.5, 0.0))
                 s.orders.push(.Seek { seconds: s.film[0].position })
+                let at = s.film[0].position
+                tell(mut s, "seek", at, 0)
             }
             wake(mut s)
         },
@@ -561,6 +574,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.film.len() > 0 {
                 s.film[0].position = part.to_f64() * s.film[0].length
                 s.orders.push(.Seek { seconds: s.film[0].position })
+                let at = s.film[0].position
+                tell(mut s, "seek", at, 0)
             }
             wake(mut s)
         },
@@ -703,6 +718,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.orders.push(.Choose { work })
             }
         },
+        .Watch { id, viewing } => {
+            if !s.joining && s.together.id == 0 {
+                s.joining = true
+                s.orders.push(.Watch { id, viewing })
+            }
+        },
         .Genre { name } => {
             s.menu = .None
             if s.walls.len() > 0 { s.walls[s.walls.len() - 1].genre = name.clone() }
@@ -772,7 +793,12 @@ pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Tr
 /// Opens the player with the item `id`.
 pub fn start(mut s: State, id: i64, fresh: bool) {
     let .Some(item) = find_item(s.home, id) else { return }
-    let from_ms = if fresh { 0i64 } else { item.resume_ms }
+    start_at(mut s, id, if fresh { 0i64 } else { item.resume_ms })
+}
+
+/// Opens the player with the item `id` at this place.
+priv fn start_at(mut s: State, id: i64, from_ms: i64) {
+    let .Some(item) = find_item(s.home, id) else { return }
     s.film = [Playing { item, position: from_ms.to_f64() / 1000.0, woke: s.now }]
     s.orders.push(.Open { id, from_ms })
     if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
@@ -792,7 +818,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Some(.Match { .. }) => draw_match(mut v, s, size),
             .Some(.Wall { n }) => draw_wall(mut v, s, n, size),
             // The player of the phone is above the page.
-            .Some(.Player) => { if s.film.len() > 0 && !is_phone(size) { draw_player(mut v, s.film[0], size, s.lines) } },
+            .Some(.Player) => { if s.film.len() > 0 && !is_phone(size) { draw_player(mut v, s, s.film[0], size) } },
         }
         if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }
         draw_bar(mut v, s, size, page)
