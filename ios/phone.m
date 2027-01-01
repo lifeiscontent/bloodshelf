@@ -1,5 +1,5 @@
-// Holds the pages of Blood in a window of UIKit, runs the questions for the server in other threads,
-// and plays the films with the player of Apple.
+// Holds the pages of Blood in a window of UIKit, sends the questions to the server in other
+// threads, and plays the films with the player of Apple.
 //
 // The adapter of Blood is a part of this file, because it has no fonts of its own yet: see
 // `blood_ui_font` below.
@@ -200,6 +200,115 @@ void media_phone_play(const uint8_t *address, size_t address_length, const uint8
     NSURL *url = [NSURL URLWithString:text(address, address_length)];
     NSString *proof = text(cookie, cookie_length), *name = text(title, title_length);
     dispatch_async(dispatch_get_main_queue(), ^{ if (url) [shown play:url cookie:proof title:name from:from_ms]; });
+}
+
+// An answer of the server. network.blood reads it, then drops it.
+@interface Reply : NSObject
+@property(nonatomic) NSHTTPURLResponse *head;
+@property(nonatomic) NSData *body;
+@property(nonatomic) NSUInteger at;
+@end
+@implementation Reply
+@end
+
+// The pages send the cookies and read them. A new address could belong to a different computer, thus
+// the cookies do not go there.
+@interface Stay : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation Stay
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))done { done(nil); }
+@end
+
+static NSURLSession *network(void) {
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        c.HTTPShouldSetCookies = NO;
+        c.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        c.URLCache = nil;
+        session = [NSURLSession sessionWithConfiguration:c delegate:[Stay new] delegateQueue:nil];
+    });
+    return session;
+}
+
+static NSMutableDictionary<NSNumber *, Reply *> *replies(void) {
+    static NSMutableDictionary *all;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ all = [NSMutableDictionary new]; });
+    return all;
+}
+
+static Reply *reply(uint32_t question) {
+    NSMutableDictionary *all = replies();
+    @synchronized(all) { return all[@(question)]; }
+}
+
+static BOOL is_bad_certificate(NSError *e) {
+    return [e.domain isEqualToString:NSURLErrorDomain] && e.code <= NSURLErrorSecureConnectionFailed && e.code >= NSURLErrorClientCertificateRequired;
+}
+
+int64_t media_phone_ask(const uint8_t *method, size_t method_length, const uint8_t *address, size_t address_length,
+                        const uint8_t *headers, size_t headers_length, const uint8_t *body, size_t body_length, uint64_t ms) {
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:text(address, address_length)];
+        if (!url) return -1;
+        NSMutableURLRequest *ask = [NSMutableURLRequest requestWithURL:url];
+        ask.HTTPMethod = text(method, method_length);
+        if (ms) ask.timeoutInterval = ms / 1000.0;
+        if (body_length) ask.HTTPBody = [NSData dataWithBytes:body length:body_length];
+        for (NSString *line in [text(headers, headers_length) componentsSeparatedByString:@"\n"]) {
+            NSRange colon = [line rangeOfString:@": "];
+            if (colon.length) [ask setValue:[line substringFromIndex:NSMaxRange(colon)] forHTTPHeaderField:[line substringToIndex:colon.location]];
+        }
+        Reply *r = [Reply new];
+        __block NSError *failure = nil;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [[network() dataTaskWithRequest:ask completionHandler:^(NSData *data, NSURLResponse *head, NSError *error) {
+            r.head = (NSHTTPURLResponse *)head;
+            r.body = data ?: [NSData data];
+            failure = error;
+            dispatch_semaphore_signal(done);
+        }] resume];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (failure || ![r.head isKindOfClass:NSHTTPURLResponse.class]) return is_bad_certificate(failure) ? -2 : -1;
+        static uint32_t last;
+        NSMutableDictionary *all = replies();
+        @synchronized(all) {
+            all[@(++last)] = r;
+            return last;
+        }
+    }
+}
+
+uint32_t media_phone_status(uint32_t question) { return (uint32_t)reply(question).head.statusCode; }
+
+uint64_t media_phone_cookies(uint32_t question, uint8_t *out, size_t length) {
+    @autoreleasepool {
+        NSHTTPURLResponse *head = reply(question).head;
+        if (!head) return 0;
+        NSMutableString *lines = [NSMutableString new];
+        for (NSHTTPCookie *c in [NSHTTPCookie cookiesWithResponseHeaderFields:head.allHeaderFields forURL:head.URL])
+            [lines appendFormat:@"%@=%@\n", c.name, c.value];
+        NSData *bytes = [lines dataUsingEncoding:NSUTF8StringEncoding];
+        if (bytes.length > length) return 0;
+        [bytes getBytes:out length:bytes.length];
+        return bytes.length;
+    }
+}
+
+uint64_t media_phone_read(uint32_t question, uint8_t *out, size_t length) {
+    Reply *r = reply(question);
+    NSUInteger count = MIN(length, r.body.length - r.at);
+    [r.body getBytes:out range:NSMakeRange(r.at, count)];
+    r.at += count;
+    return count;
+}
+
+void media_phone_drop(uint32_t question) {
+    NSMutableDictionary *all = replies();
+    @synchronized(all) { [all removeObjectForKey:@(question)]; }
 }
 
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>

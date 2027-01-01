@@ -56,9 +56,11 @@ pub shareable service Guard {
     fn was_right(key: i64)
     /// The code that the first owner needs. It is empty when only this computer can connect.
     fn setup_code() -> str
+    /// True when people connect with HTTPS.
+    fn is_secure() -> bool
 }
 
-pub layer GuardLive(move setup: str): Guard needs { std.sys.Clock } {
+pub layer GuardLive(move setup: str, secure: bool): Guard needs { std.sys.Clock } {
     let all: std.sync.Shared<std.sync.Mutex<std.Map<i64, Tries>>> = std.sync.Shared.new_mutex<std.Map<i64, Tries>>(std.Map.new())
 
     fn try_once(key: i64, longest: u64) -> bool {
@@ -80,6 +82,7 @@ pub layer GuardLive(move setup: str): Guard needs { std.sys.Clock } {
 
     fn was_right(key: i64) { std.sync.Shared.with_mutex(all, { mut m => let _ = m.remove(key) }) }
     fn setup_code() -> str { setup.clone() }
+    fn is_secure() -> bool { secure }
 }
 
 /// Who sent a request.
@@ -207,14 +210,14 @@ priv fn secrets_of(id: i64) -> Option<Secrets> needs { sql.Db } fails { sql.Erro
     .Some(Secrets { id, role: rows[0].role.clone(), password: rows[0].password.clone(), pin: rows[0].pin.clone() })
 }
 
-priv fn add_device(person: i64, name: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+priv fn add_device(person: i64, name: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
     let token = new_token()?
     let now = now_seconds()
     let short = clean_name(name, MAX_DEVICE_NAME) ?? "Unknown device"
     let _ = sql"INSERT INTO devices(token, name, account, person, made_at, seen_at) VALUES(${token_hash(token)}, $short, $person, $person, $now, $now)".exec()?
     let _ = sql"DELETE FROM devices WHERE seen_at <= ${now - IDLE_SECONDS}".exec()?
-    // The server has no TLS, thus the cookie cannot be `Secure`.
-    let options = http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: false }
+    // A browser does not send a `Secure` cookie without HTTPS.
+    let options = http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: Guard.is_secure() }
     .Welcome { cookie: http.Cookie.format(TOKEN_COOKIE, token, options) ?? "" }
 }
 
@@ -283,7 +286,7 @@ priv fn invite_of(code: str) -> Option<Invite> needs { sql.Db, std.sys.Clock } f
 }
 
 /// Uses an invitation. A person who exists gets a new password, and all their devices must sign in again.
-pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
     let old = "This invitation is old, or someone used it. Ask for a new one."
     let .Some(i) = invite_of(code)? else { return .Refused { reason: old } }
     let problem = password_problem(who.password)
@@ -321,7 +324,7 @@ priv fn need_for(account: i64, account_role: str, id: i64, role: str, has: Locks
 pub fn change_person(v: Visitor, id: i64, secret: str) -> Entry needs { sql.Db, Guard } fails { sql.Error } {
     let .Some(to) = secrets_of(id)? else { return .Refused { reason: "This person is not here." } }
     if v.device == 0 {
-        return .Welcome { cookie: http.Cookie.format(PERSON_COOKIE, "$id", http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: false }) ?? "" }
+        return .Welcome { cookie: http.Cookie.format(PERSON_COOKIE, "$id", http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: Guard.is_secure() }) ?? "" }
     }
     let account_role = if secrets_of(v.account)? is .Some(a) { a.role.clone() } else { "guest" }
     let need = need_for(v.account, account_role, id, to.role, Locks { password: to.password.len() > 0, pin: to.pin.len() > 0 })

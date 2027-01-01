@@ -1,0 +1,70 @@
+/// Talks to the server with the network code of the iPhone. It has HTTPS, trusts what the phone trusts,
+/// and follows the network of the phone, for example a VPN.
+namespace bootleg_ios
+
+/// The questions in `phone.m`. Each one that `ask` opens must go to `drop`.
+shareable extern service Network {
+    /// Waits for the answer. The result is the number of the question, or one of the failures below.
+    fn ask(method: [u8], address: [u8], headers: [u8], body: [u8], ms: u64) -> i64 = "media_phone_ask"
+    fn status(question: u32) -> u32 = "media_phone_status"
+    /// Gives the cookies that the server sets, one on each line. The result is their size.
+    fn cookies(question: u32, mut out: [u8]) -> u64 = "media_phone_cookies"
+    /// Gives the next part of the answer. The result is 0 at its end.
+    fn read(question: u32, mut out: [u8]) -> u64 = "media_phone_read"
+    fn drop(question: u32) = "media_phone_drop"
+}
+
+/// The certificate of the server is not correct. Other failures are lower than 0 too.
+priv const BAD_CERTIFICATE: i64 = -2
+priv const MAX_COOKIES: u64 = 16_384
+
+priv fn no_answer(req: http.ClientRequest, code: i64) -> http.ClientError {
+    http.ClientError.Request {
+        method: req.method,
+        url: req.url.clone(),
+        kind: if code == BAD_CERTIFICATE { .Tls { kind: .BadCert, detail: "" } } else { .Connect { detail: "" } },
+    }
+}
+
+pub layer PhoneClient: http.Client needs { Network } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let headers = ""
+        for h in req.headers.entries() { headers.push("${h.name}: ${req.headers.get(h.name) ?? ""}\n") }
+        let body: Vec<u8> = match req.body {
+            .Empty => [],
+            .Bytes { data } => data.clone(),
+            .Text { data } | .Json { data } => std.bytes.of_str(data),
+        }
+        if req.body is .Json { .. } { headers.push("Content-Type: application/json\n") }
+        let got = Network.ask(std.bytes.of_str(std.text.ascii_upper_str(std.text.show(req.method).replace("Method.", ""))), std.bytes.of_str(req.url), std.bytes.of_str(headers), body, req.timeout.total_ms)
+        if got < 0 { fail no_answer(req, got) }
+        let question = got.to_u32()
+        let found = http.ClientHeaders.new()
+        let space: Vec<u8> = Vec.filled(MAX_COOKIES, 0)
+        let size = std.num.min(Network.cookies(question, mut space[0..]), MAX_COOKIES)
+        let lines: Option<str> = try std.text.from_utf8(space[0..size].to_vec())
+        for line in (lines ?? "").split("\n") {
+            if line.len() > 0 { found.append("Set-Cookie", line) ?? () }
+        }
+        http.OpenedResponse.new(Network.status(question).to_u16(), move found, http.BodyHandle.mint(cap, question, 0))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some((question, _)) = http.BodyHandle.parts(cap, handle) else { fail http.invalid_body_handle_error(.Get, "", "") }
+        let data: Vec<u8> = Vec.filled(max_bytes, 0)
+        let size = Network.read(question, mut data[0..])
+        data.truncate(size)
+        http.ClientBodyChunk { data: move data, done: size == 0 }
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        if http.BodyHandle.unpack(cap, move handle) is .Some((question, _)) { Network.drop(question) }
+    }
+
+    /// The app asks one question in each thread, thus it does not use this.
+    fn execute_all(reqs: [http.ClientRequest], _max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        [.Err(no_answer(r, -1)) for r in reqs]
+    }
+}

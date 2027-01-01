@@ -8,12 +8,20 @@
 /// With `SHOTS_FOLDER`, it chooses that directory for the server inside the app and makes the owner. The
 /// variable `SHOTS_DATA` is the directory for the catalogue, and the fifth word must be absent.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
+/// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
+priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if file.is_empty() { std.sys.TlsRoots.system_roots()? } else { .Pem { bytes: std.bytes.Bytes.from_vec(std.sys.Fs.read(file)?) } }
+    }
+}
+
 pub fn main() -> u8 {
+    let root = provide { std.sys.Host } { std.sys.Env.var("SHOTS_ROOT") ?? "" }
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bootleg_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
-        std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
         ui.desktop.DesktopSys, ui.desktop.Host.Live,
     } {
         let args = std.os.args()

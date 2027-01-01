@@ -68,7 +68,7 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
 pub fn work(ticket: u64) -> u64 {
     let got: Option<bootleg_client.Asked> = std.hot.try_box_into_inner<bootleg_client.Asked>(ticket)
     let .Some(asked) = move got else { return 0 }
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { PhoneClient } {
         if bootleg_client.answer_to(move asked) is .Some(found) { std.hot.box_new_shared(move found) } else { 0u64 }
     }
 }

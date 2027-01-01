@@ -1,0 +1,84 @@
+/// HTTPS with the certificate of the owner.
+namespace bootleg
+
+/// The time between two looks at the files of the certificate.
+priv const RENEW_PAUSE: std.time.Duration = std.time.Duration { ns: 60_000_000_000 }
+
+/// The files of a certificate. `chain` has the certificate first, and then those that sign it.
+pub struct Certificate { pub chain: str, pub key: str }
+
+/// Where the server listens.
+@derive(Copy)
+pub struct Place { pub host: u32, pub port: u16 }
+
+/// The server cannot use the certificate.
+pub struct BadCertificate { pub why: str }
+
+priv fn identity_of(c: Certificate) -> tls.ServerIdentity needs { std.sys.Fs } fails { BadCertificate } {
+    try {
+        let chain = std.sys.Fs.read(c.chain)?
+        let key = std.sys.Fs.read(c.key)?
+        tls.ServerIdentity.from_pem(chain, key, [])?
+    } catch {
+        std.sys.IoError { kind, path } => fail BadCertificate { why: "${kind.message()}: $path" },
+        tls.ServerConfigError.KeyMismatch => fail BadCertificate { why: "the key belongs to a different certificate" },
+        e => fail BadCertificate { why: std.text.show(e) },
+    }
+}
+
+/// Fails when the server cannot use the certificate.
+pub fn check_certificate(c: Certificate) needs { std.sys.Fs } fails { BadCertificate } { identity_of(c)?.wipe() }
+
+/// Tells when the two files changed.
+priv fn stamps_of(c: Certificate) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chain = std.sys.Fs.stat(c.chain)?
+    let key = std.sys.Fs.stat(c.key)?
+    "${chain.modified.ns} ${key.modified.ns}"
+}
+
+/// Stops the server when there is a new certificate. The two files do not change at the same time, thus
+/// the old certificate stays until the new ones belong together.
+priv fn wait_for_renewal(c: Certificate, old: str, server: http.ServerHandle, renewed: std.sync.Atomic<bool>) needs { std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        std.tasks.sleep(RENEW_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        let now: Option<str> = try stamps_of(c)
+        let changed = if now is .Some(stamps) { stamps != old } else { false }
+        if !changed { continue }
+        let made: Option<tls.ServerIdentity> = try identity_of(c)
+        if move made is .Some(id) {
+            id.wipe()
+            renewed.store(true, .Release)
+            server.shutdown()
+            return
+        }
+    }
+}
+
+priv fn open_keys(c: Certificate) -> tls.Server needs { std.sys.Fs, tls.Tls } fails { BadCertificate } {
+    let id = identity_of(c)?
+    let ids: Vec<tls.ServerIdentity> = Vec.new_linear<tls.ServerIdentity>()
+    ids.push_linear(move id)
+    tls.Tls.open_server(tls.ServerConfig { identities: move ids, fallback: .Some(0), alpn: ["http/1.1"] }) catch { _ => fail BadCertificate { why: "the TLS library refused it" } }
+}
+
+/// Serves with encryption until a signal comes. It opens the certificate again when that changes.
+pub fn serve_https(c: Certificate, place: Place, signals: std.sys.SignalWatcher) needs { http.App, std.sys.Host, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict, BadCertificate } {
+    let renewed = std.sync.Atomic.new<bool>(true)
+    while renewed.load(.Acquire) {
+        renewed.store(false, .Release)
+        let stamps = stamps_of(c)?
+        let keys = open_keys(c)?
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: place.host, port: place.port }) catch {
+            e => {
+                tls.Tls.close_server(move keys)
+                fail e
+            },
+        }
+        defer handle.release()
+        scope {
+            let watcher = fork { wait_for_renewal(c, stamps, handle, renewed) }
+            defer std.tasks.Task.cancel(move watcher)
+            provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_tls_on_signals(move keys, signals)? }
+        }
+    }
+}

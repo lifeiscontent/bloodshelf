@@ -21,11 +21,20 @@ sh scripts/build.sh
 
 Then open `http://localhost:8666`, or use the app for the Mac or the iPhone.
 
-To use other devices, add `--lan`. The server then shows a setup code. Use the code to make your account, which owns the server. The connection has no encryption, thus use it only on a network that you trust.
+To use other devices, add `--lan`. The server then shows a setup code. Use the code to make your account, which owns the server. Without a certificate, the connection has no encryption. Then use it only on a network that you trust.
 
 ```
 ./bootleg --lan ~/Movies
 ```
+
+To use the server from the internet, you need a name for it and a certificate for that name, for example from Let's Encrypt. Bootleg then uses HTTPS. It reads the two files again when they change, thus a renewed certificate does not need a restart.
+
+```
+./bootleg --lan --port 443 --address https://films.example.com \
+    --certificate fullchain.pem --key privkey.pem ~/Movies
+```
+
+When a different program on the same computer does the HTTPS, such as Caddy, use `--address` without the other three options.
 
 If you forget your password, start the server with `--recover YOUR_NAME`. It shows a link that gives you a new one.
 
@@ -57,7 +66,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 - It has no music, photos or live TV.
 - It has no app for a TV, Android, Windows or Linux.
-- It does not encrypt the connection.
+- It does not get a certificate for you.
 - In the browser, a film does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bootleg/issues) tell what this waits for. The apps do all of this.
 - It cannot play DTS and TrueHD sound, or AVI and TS files.
 

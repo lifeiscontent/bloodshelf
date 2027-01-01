@@ -90,12 +90,13 @@ final class Walk: XCTestCase {
     }
 
     /// A person uses an invitation, signs out and signs in again. The server at localhost:8668 must have an
-    /// owner, and the variable `INVITE` must have the code of an invitation to the home.
+    /// owner, and the variable `INVITE` must have the code of an invitation to the home. The variable
+    /// `SERVER` can have a different address, for example `https://localhost:8790`.
     func testAccount() throws {
         let code = try XCTUnwrap(ProcessInfo.processInfo.environment["INVITE"])
         app.launch()
         touch("For example")
-        app.typeText("localhost:8668\n")
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost:8668") + "\n")
         touch("I have an invitation")
         sleep(1)
         app.typeText(code.lowercased() + "\n")
@@ -103,7 +104,7 @@ final class Walk: XCTestCase {
         app.typeText("Bo\n")
         sleep(1)
         app.typeText("a test vial\n")
-        XCTAssertTrue(part("Two Tongues").waitForExistence(timeout: 15))
+        XCTAssertTrue(part("Play").waitForExistence(timeout: 15))
 
         touch("People")
         touch("Account")
@@ -121,7 +122,7 @@ final class Walk: XCTestCase {
         sleep(1)
         picture("wrong")
         app.typeText("a test vial\n")
-        XCTAssertTrue(part("Two Tongues").waitForExistence(timeout: 15))
+        XCTAssertTrue(part("Play").waitForExistence(timeout: 15))
 
         // The player must also have the proof of the sign-in.
         touch("Play")

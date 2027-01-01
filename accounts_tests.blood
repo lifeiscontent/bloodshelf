@@ -16,7 +16,7 @@ priv fn cookie_in(e: Entry) -> str {
 test "each route needs a sign-in, and a device that signs out is a stranger again" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
-        GuardLive("K7QF-29XM-T4B0"), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], ""), MediaServer, http.Exchange.FromApp,
+        GuardLive("K7QF-29XM-T4B0", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], ""), MediaServer, http.Exchange.FromApp,
     } {
         open_library()?
         let s = http.TestServer.new()?
@@ -43,7 +43,7 @@ test "each route needs a sign-in, and a device that signs out is a stranger agai
 test "a page of a different site cannot use the server" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
-        GuardLive(""), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], ""), MediaServer, http.Exchange.FromApp,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], ""), MediaServer, http.Exchange.FromApp,
     } {
         open_library()?
         let s = http.TestServer.new()?
@@ -56,7 +56,7 @@ test "a page of a different site cannot use the server" {
 }
 
 test "the watch history of the first person goes to the owner, and there is one owner" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
         open_library()?
         let first = person_of("")?
         let .Some(v) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
@@ -68,7 +68,7 @@ test "the watch history of the first person goes to the owner, and there is one 
 }
 
 test "a person in the home cannot become a person with a secret, and a guest stays who they are" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
         open_library()?
         let .Some(ada) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
         let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
@@ -95,7 +95,7 @@ test "a person in the home cannot become a person with a secret, and a guest sta
 }
 
 test "an invitation works one time, and a new password signs the other devices out" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
         open_library()?
         let old = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone(), device: "Mac" })?)
         let token = invite("home", 0)?
@@ -119,7 +119,7 @@ test "an invitation works one time, and a new password signs the other devices o
 }
 
 test "ten wrong guesses stop all guesses for a person, and not for the others" {
-    provide { std.sys.Clock.Live, GuardLive("") } {
+    provide { std.sys.Clock.Live, GuardLive("", false) } {
         for _ in 0..MAX_TRIES { assert Guard.try_once(1, PIN_PAUSE) }
         assert !Guard.try_once(1, PIN_PAUSE)
         assert Guard.try_once(2, PIN_PAUSE)

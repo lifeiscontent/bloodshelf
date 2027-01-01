@@ -195,13 +195,20 @@ priv const MAX_PIXELS: u64 = 40_000_000
 /// The colour of the page, into which the large picture fades.
 pub const NIGHT: u32 = 0x0F2429
 
-/// Makes a full address from what a person types.
+/// Makes a full address from what a person types. A name alone is a server in the home, which has no
+/// HTTPS.
 pub fn full_address(typed: str) -> str {
     let clean = typed.trim()
     while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
-    if clean.is_empty() { return "" }
+    if clean.is_empty() || clean.starts_with("https://") { return clean.clone() }
     let host = if clean.starts_with("http://") { clean[7..].clone() } else { clean }
     if host.contains(":") { "http://$host" } else { "http://$host:8666" }
+}
+
+test "a name is a server in the home, and https stays" {
+    assert full_address(" media.local/ ") == "http://media.local:8666"
+    assert full_address("http://10.0.0.2:9000") == "http://10.0.0.2:9000"
+    assert full_address("https://films.example.com/") == "https://films.example.com"
 }
 
 priv fn send(to: Server, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
@@ -389,12 +396,20 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
     let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
-    let made: Option<Option<Answer>> = try do_ask(to, move ask)
+    let unsafe_server = false
+    let made: Option<Option<Answer>> = try { .Some(do_ask(to, move ask)?) } catch {
+        http.ClientError.Request { kind: .Tls { .. }, .. } => {
+            unsafe_server = true
+            .None
+        },
+        _ => .None,
+    }
     let answer: Option<Answer> = match move made {
         .Some(got) => move got,
         // One picture that is absent is not a trouble.
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
+            else if unsafe_server { .Some(.Trouble { text: "The connection to ${to.address} is not safe, because its certificate is not correct. Ask the owner of the server." }) }
             else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
     }
     if move answer is .Some(found) { .Some(Answered { turn: to.turn, answer: move found }) } else { .None }

@@ -8,7 +8,6 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
-    ffi: Ffi { symbols: ["media_phone_work", "media_phone_play", "media_work", "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"] }
+    ffi: Ffi { symbols: ["media_phone_work", "media_phone_play", "media_phone_ask", "media_phone_status", "media_phone_cookies", "media_phone_read", "media_phone_drop", "media_work", "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"] }
 }
