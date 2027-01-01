@@ -29,7 +29,7 @@ spctl --assess --type execute --verbose=2 "$app" 2>&1 | tee "$work/spctl.txt"
 grep -q 'source=Notarized Developer ID' "$work/spctl.txt" || fail "Gatekeeper does not see a notarized app."
 xcrun stapler validate "$app"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ] || fail "The app is not version $version."
-sh "$(dirname "$0")/smoke-server.sh" "$(mkdir "$work/server" && cp "$app/Contents/Helpers/bootleg-server" "$work/server/bootleg" && cp "$app/Contents/Resources/bootleg.wasm" "$work/server/" && echo "$work/server")"
+sh "$(dirname "$0")/smoke-server.sh" "$(mkdir "$work/server" && cp "$app/Contents/Helpers/bootleg-server" "$work/server/bootleg" && cp "$app/Contents/Resources/bootleg.wasm" "$app/Contents/Resources/InstrumentSans.woff2" "$work/server/" && echo "$work/server")"
 mkdir "$work/home"
 HOME="$work/home" "$app/Contents/MacOS/bootleg" >"$work/launch.log" 2>&1 &
 pid=$!

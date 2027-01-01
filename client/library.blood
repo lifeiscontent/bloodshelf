@@ -1,0 +1,121 @@
+/// The library: each film and show, with a search, a genre and an order.
+namespace bootleg_client
+
+/// The place of the page that moves up and down.
+pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }
+
+priv const EVERY_GENRE: str = "Every genre"
+priv const SORTS: [(Sort, str); 4] = [(Sort.Name, "Name"), (Sort.Added, "Just added"), (Sort.Year, "Newest"), (Sort.Rating, "Best rated")]
+priv fn sort_name(by: Sort) -> str { for o in SORTS { if o.0 == by { return o.1.clone() } }; "" }
+
+priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
+    if s.walls.is_empty() { return }
+    let wall = s.walls[s.walls.len() - 1]
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let g = grid_of(s.works.len(), size.w, size.h, s.wall_at)
+    v.scroll("wall-$n", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 14.0, side, 20.0) }) { mut v =>
+            if phone && is_library(s) { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
+            v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                    write(mut v, "text", title_of_wall(wall), face(BOLD, 28.0), INK)
+                    write(mut v, "count", "${s.works.len()}", face(MEDIUM, 28.0), QUIET)
+                }
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                let kinds = wall.group is .All || wall.group is .Films || wall.group is .Shows
+                if kinds { draw_kinds(mut v, wall) }
+                if !phone { draw_menus(mut v, s, wall, kinds, .Hug) }
+            }
+            if phone { v.row("menus", ui.Box { gap: 8.0 }) { mut v => draw_menus(mut v, s, wall, !(wall.group is .Search { .. }), .Fill) } }
+        }
+        if s.works.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if wall.group is .Search { .. } { "Nothing here has that name." } else { "There is nothing here." }, face(REGULAR, 15.0), QUIET) }
+        }
+        // Empty space has the place of the rows that are far from the screen.
+        let row = g.card * 1.5 + UNDER
+        let gap = gap_of(size.w)
+        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
+        for y in g.first..g.end {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                for x in 0..g.columns {
+                    let at = y * g.columns + x
+                    if at < s.works.len() { card(mut v, s, x, s.works[at], g.card, if s.works[at].show { "Show" } else if s.works[at].year > 0 { "${s.works[at].year}" } else { "" }) }
+                }
+            }
+        }
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 + s.under })
+    }
+}
+
+priv fn draw_kinds(mut v: ui.View<Msg>, wall: Wall) {
+    v.row("kinds", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: 9.0 }) }) { mut v =>
+        for k in [(Group.All, "All"), (Group.Films, "Films"), (Group.Shows, "Shows")] {
+            let on = wall.group == k.0
+            let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
+            v.row(k.1, ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+                v.on_click(.Kind { group: k.0.clone() })
+                v.describe_label(k.1)
+                write(mut v, "text", k.1, face(MEDIUM, 14.0), if on { INK } else { QUIET })
+            }
+        }
+    }
+}
+
+priv fn draw_menus(mut v: ui.View<Msg>, s: State, wall: Wall, genres: bool, w: ui.Sizing) {
+    if genres && s.genres.len() > 1 { menu_button(mut v, "genre", "Genre", if wall.genre.is_empty() { EVERY_GENRE } else { wall.genre }, w, .Genre) }
+    if s.works.len() > 1 { menu_button(mut v, "sort", "Order", sort_name(s.sort), w, .Sort) }
+}
+
+priv fn menu_button(mut v: ui.View<Msg>, key: str, name: str, text: str, w: ui.Sizing, menu: Menu) {
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    v.row(key, ui.Box { w, h: .Fixed { pt: if w is .Fill { 40.0 } else { 32.0 } }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Menu { open: menu })
+        v.describe_label("$name, $text")
+        write(mut v, "text", text, face(MEDIUM, 14.0), INK)
+        if w is .Fill { v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) }
+        icon(mut v, "chevron.down", 9.0, QUIET)
+    }
+}
+
+/// The open menu, above the library.
+priv fn draw_menu(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if s.walls.is_empty() { return }
+    let phone = is_phone(size)
+    let wall = s.walls[s.walls.len() - 1]
+    let names: Vec<(str, bool, Msg)> = []
+    if s.menu == .Genre {
+        names.push((EVERY_GENRE, wall.genre.is_empty(), .Genre { name: "" }))
+        for g in s.genres { names.push((g.clone(), g == wall.genre, .Genre { name: g.clone() })) }
+    } else { for o in SORTS { names.push((o.1.clone(), o.0 == s.sort, .Arrange { by: o.0 })) } }
+    let away = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(CLEAR) })
+    v.stack("menu-place", ui.Box { style: away, ..ui.Box.fill() }) { mut v =>
+        v.on_click(.Menu { open: s.menu })
+        v.row("place", ui.Box { justify: .End, pad: insets(side_of(size), s.over + BAR + (if phone { 158.0 } else { 52.0 }), side_of(size), 0.0) }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 12.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
+            v.row("menu", ui.Box { w: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+                let high: f32 = if phone { 40.0 } else { 32.0 }
+                let most = std.num.max(((size.h - 220.0 - s.over) / high).to_u64(), 4)
+                // The columns have the same length.
+                let columns = (names.len() + most - 1) / most
+                most = (names.len() + columns - 1) / columns
+                let n: u64 = 0
+                while n < names.len() {
+                    let end = std.num.min(n + most, names.len())
+                    v.col_ix(n, ui.Box { w: .Fixed { pt: 176.0 } }) { mut v => for i in n..end { choice(mut v, i, names[i].0, names[i].1, high, names[i].2.clone()) } }
+                    n = end
+                }
+            }
+        }
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, high: f32, move msg: Msg) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 7.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    v.row_at("choice", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        if on { icon(mut v, "checkmark", 11.0, PINK) } else { v.spacer("icon", .Fixed { pt: 11.0 }, .Fixed { pt: 11.0 }) }
+        write(mut v, "name", name, face(if on { BOLD } else { MEDIUM }, 14.0), if on { INK } else { TEXT })
+    }
+}

@@ -1,0 +1,183 @@
+/// The page of a film or a show, and the page that corrects a wrong title.
+namespace bootleg_client
+
+/// Each film has its own place, thus a new page starts at the top.
+pub fn details_place(id: i64) -> ui.Id { ui.key("root").child("details-$id") }
+
+priv fn is_owner(s: State) -> bool { s.account.role == "owner" }
+
+priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(i) = find_item(s.home, id) else { return }
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let show: Option<Series> = if i.season.is_some() { find_show(s.home, id) } else { .None }
+    let play = if show is .Some(x) { next_of(s.home, x) } else { i.clone() }
+    let plot = one_line(plot_of(s, id))
+    backdrop(mut v, s, id, size)
+    let key = "details-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        let high = if phone { size.w * 1.25 } else { std.f32.max(size.h - 250.0, 380.0) }
+        v.stack("lead", ui.Box { w: .Fill, h: .Fixed { pt: high } }) { mut v =>
+            scene(mut v, s, id, size, std.f32.min(high * 1.12, size.h * 0.78))
+            v.col("front", ui.Box { justify: .End, pad: ui.Insets.xy(side, 0.0), ..ui.Box.fill() }) { mut v =>
+                stage_words(mut v, i.title, if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, if phone { "" } else { shorten(plot, 480) }, size)
+                if !phone { details_buttons(mut v, s, i, play, size) }
+            }
+        }
+        if phone {
+            v.col("more", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                details_buttons(mut v, s, i, play, size)
+                v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 18.0 })
+                if plot.len() > 0 { prose(mut v, "plot", plot, 15.5, TEXT) }
+            }
+        }
+        draw_credits(mut v, s, i, size)
+        if show is .Some(x) { draw_episodes(mut v, s, x, size) } else { draw_beside(mut v, s, i, size) }
+        if phone && is_owner(s) { v.row("fix-place", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => button(mut v, "fix", "Wrong title?", .Small, .Fix { id }) } }
+        if about_of(s, id).from_tmdb {
+            v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
+        }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + s.under })
+    }
+}
+
+priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size: ui.Size) {
+    let phone = is_phone(size)
+    let high: f32 = if phone { 48.0 } else { 40.0 }
+    v.col("actions", ui.Box { gap: 8.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v =>
+        if phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Fill, high, .Play { id: play.id, fresh: false }) }
+        v.row("row", ui.Box { gap: 8.0 }) { mut v =>
+            if !phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Hug, high, .Play { id: play.id, fresh: false }) }
+            if play.resume_ms > 0 { button_as(mut v, "again", "", "Start over", .Other, if phone { .Fill } else { .Hug }, high, .Play { id: play.id, fresh: true }) }
+            if is_owner(s) && !phone { button_as(mut v, "fix", "", "Wrong title?", .Other, .Hug, high, .Fix { id: i.id }) }
+        }
+    }
+}
+
+/// A label, and names that each lead to more works. The names go to a new line when there is no space.
+priv fn credit(mut v: ui.View<Msg>, label: str, names: Vec<str>, wide: f32, msg_of: |str| -> Option<Msg>) {
+    if names.is_empty() { return }
+    v.col(label, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+        write(mut v, "label", label, face(MEDIUM, 14.0), QUIET)
+        let n: u64 = 0
+        while n < names.len() {
+            let end = n
+            let used: f32 = 0.0
+            while end < names.len() && (end == n || used + names[end].len().to_f32() * 7.2 <= wide) {
+                used += names[end].len().to_f32() * 7.2 + 8.0
+                end += 1
+            }
+            v.row_ix(n, ui.Box { w: .Hug }) { mut v =>
+                for at in n..end {
+                    v.row_ix(at, ui.Box { w: .Hug }) { mut v =>
+                        let name = if at + 1 < names.len() { "${names[at]}, " } else { names[at].clone() }
+                        write(mut v, "name", name, face(REGULAR, 14.0), INK)
+                        if msg_of(names[at]) is .Some(m) { v.on_click(move m) }
+                    }
+                }
+            }
+            n = end
+        }
+    }
+}
+
+priv fn draw_credits(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
+    let phone = is_phone(size)
+    let pad = insets(side_of(size), 30.0, side_of(size), 0.0)
+    if phone { v.col("credits", ui.Box { gap: 18.0, pad }) { mut v => all_credits(mut v, s, i, size.w - 40.0) } } else { v.row("credits", ui.Box { gap: 44.0, pad }) { mut v => all_credits(mut v, s, i, 420.0) } }
+}
+
+priv fn all_credits(mut v: ui.View<Msg>, s: State, i: Item, wide: f32) {
+    let about = about_of(s, i.id)
+    let actors: Vec<str> = [about.actors[n].clone() for n in 0..std.num.min(about.actors.len(), 8)]
+    credit(mut v, if genres_of(i).len() == 1 { "Genre" } else { "Genres" }, genres_of(i), wide, { name => .Some(.OpenWall { wall: Wall { group: .All, genre: name.clone() } }) })
+    if i.collection.len() > 0 && group_of(s.home, .Collection { name: i.collection.clone() }, []).len() > 1 {
+        credit(mut v, "Part of", [i.collection.clone()], wide, { name => .Some(.OpenWall { wall: Wall { group: .Collection { name: name.clone() } } }) })
+    }
+    if about.makers.len() > 0 { credit(mut v, if i.season.is_some() { "Made by" } else { "Director" }, [about.makers.clone()], wide, { _name => .None }) }
+    credit(mut v, "With", actors, wide, { name => .Some(.OpenWall { wall: Wall { group: .Actor { name: name.clone() } } }) })
+}
+
+priv fn draw_beside(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
+    let works = beside(s.home, i)
+    if works.is_empty() { return }
+    let side = side_of(size)
+    let g = grid_of(works.len(), size.w, size.h, 0.0)
+    let rows: u64 = if is_phone(size) { 2 } else { 1 }
+    v.col("beside", ui.Box { gap: 8.0, pad: insets(side, 34.0, side, 0.0) }) { mut v =>
+        write(mut v, "title", "More like this", face(BOLD, 16.0), INK)
+        for y in 0..std.num.min(rows, g.rows) {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: g.card * 1.5 + UNDER - 8.0 }, gap: gap_of(size.w) }) { mut v =>
+                for x in 0..g.columns {
+                    let at = y * g.columns + x
+                    if at < works.len() { card(mut v, s, x, works[at], g.card, if works[at].year > 0 { "${works[at].year}" } else { "" }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_episodes(mut v: ui.View<Msg>, s: State, show: Series, size: ui.Size) {
+    let side = side_of(size)
+    let season: i64 = -1
+    for n in 0..show.episodes.len() {
+        let e = show.episodes[n]
+        if (e.season ?? 0) != season {
+            season = e.season ?? 0
+            v.col_at("season", n, ui.Box { pad: insets(side, 34.0, side, 4.0) }) { mut v => write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, 16.0), INK) }
+        }
+        v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v => episode(mut v, s, e, std.f32.min(size.w - side * 2.0 + 24.0, 940.0), is_phone(size)) }
+    }
+}
+
+priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32, phone: bool) {
+    let st = v.style(ui.Style { radius: 14.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let (shot, high) = if phone { (124.0f32, 70.0f32) } else { (184.0f32, 104.0f32) }
+    v.row("episode", ui.Box { w: .Fixed { pt: w }, gap: if phone { 14.0 } else { 20.0 }, align: .Center, pad: ui.Insets.all(12.0), style: st }) { mut v =>
+        v.on_click(.Play { id: e.id, fresh: false })
+        v.describe_label("Play episode ${e.episode ?? 0}, ${title_of(e)}")
+        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+            let picture = picture_of(s, still_key(e.id))
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            progress(mut v, shot, seen_of(e))
+        }
+        v.col("about", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            write(mut v, "name", "${e.episode ?? 0}. ${title_of(e)}", face(BOLD, 15.0), INK)
+            write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "${length_text(e.duration_ms - e.resume_ms)} left" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.5), QUIET)
+            if e.episode_plot.len() > 0 && !phone { prose(mut v, "plot", shorten(one_line(e.episode_plot), 190), 13.5, QUIET) }
+        }
+    }
+}
+
+pub fn match_place() -> ui.Id { ui.key("root").child("match").child("top").child("form").child("name") }
+
+/// Lets a person choose the correct work.
+priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let f = s.fixing
+    let phone = is_phone(size)
+    let wide = std.f32.min(size.w - side_of(size) * 2.0, 640.0)
+    let side = (size.w - wide) / 2.0
+    v.scroll("match", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 32.0, side, 14.0) }) { mut v =>
+            write(mut v, "title", "What is “${f.title}”?", ui.Font { line_height: 34.0, ..face(BOLD, 28.0) }, INK)
+            prose(mut v, "help", "Choose the correct title. Bootleg then gets its picture, plot and actors from TMDB. Your file does not change.", 15.0, QUIET)
+            v.row("form", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("name", "Title", f.text, ui.FieldSpec { w: .Fixed { pt: wide - 92.0 }, h: .Fixed { pt: 44.0 }, style: v.style(field_style(f.text)) }, { move text => .FixName { text } })
+                v.on_key(.Enter, ui.Mods {}, .FindMatches)
+                button_as(mut v, "search", "", "Search", .Main, .Fixed { pt: 84.0 }, 44.0, .FindMatches)
+            }
+            if f.note.len() > 0 { write(mut v, "note", f.note, face(MEDIUM, 15.0), INK) }
+        }
+        for n in 0..f.found.len() {
+            let m = f.found[n]
+            v.col_at("line", n, ui.Box { pad: insets(side, 4.0, side, 4.0) }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3), radius: 14.0, opacity: if f.busy { 0.5 } else { 1.0 } })
+                v.col("work", ui.Box { w: .Fixed { pt: wide }, gap: 4.0, pad: ui.Insets.xy(16.0, 14.0), style: st }) { mut v =>
+                    v.on_click(.Choose { work: m.id })
+                    write(mut v, "name", if m.year.len() > 0 { "${m.name} (${m.year})" } else { m.name }, face(BOLD, 15.0), INK)
+                    if m.plot.len() > 0 { prose(mut v, "plot", shorten(one_line(m.plot), if phone { 110 } else { 190 }), 13.5, QUIET) }
+                }
+            }
+        }
+        v.row("end", ui.Box { pad: insets(side, 12.0, side, 40.0 + s.under) }) { mut v => button(mut v, "none", "None of these", .Other, .Choose { work: 0 }) }
+    }
+}

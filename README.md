@@ -6,7 +6,7 @@ It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use
 
 ## Use the app for the Mac
 
-The app has the server inside it. Open the app and choose the directory with your films and shows. To use other devices, open the page of the people and choose "Let other devices watch". The app then shows the address for them. The server stops when you close the app.
+The app has the server inside it. Open the app and choose the directory with your films and shows. To use other devices, open your page with the tile at the top right, and choose "Let them watch". The app then shows the address for them. The server stops when you close the app.
 
 There is no download yet. To build the app, see [The apps](#the-apps).
 
@@ -63,7 +63,7 @@ sh scripts/bundle-ios.sh DIRECTORY      makes Bootleg.app for the iPhone simulat
 
 `scripts/release-mac.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
 
-The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity.
+The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity. [docs/DESIGN.md](docs/DESIGN.md) tells how the pages look and why.
 
 ## What it cannot do yet
 
@@ -84,4 +84,4 @@ sh e2e/run.sh
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The typeface is Instrument Sans, which has the [SIL Open Font License](fonts/OFL.txt).

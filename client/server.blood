@@ -144,6 +144,8 @@ pub enum Shape {
     Poster, Wide, Scene
     /// The picture at the top of a page of a phone. It fades into the page at its lower end.
     Tall
+    /// A small, dark picture without edges. It gives the page the colours of the film.
+    Glow
 }
 
 pub enum Ask {
@@ -205,9 +207,6 @@ pub enum Answer {
 }
 
 priv const MAX_PIXELS: u64 = 40_000_000
-/// The colour of the page, into which the large picture fades.
-pub const NIGHT: u32 = 0x0F2429
-
 /// Makes a full address from what a person types. A name alone is a server in the home, which has no
 /// HTTPS.
 pub fn full_address(typed: str) -> str {
@@ -286,14 +285,13 @@ priv fn decode_picture(data: [u8]) -> Option<(u64, u64, Vec<u8>)> {
 /// Cuts the middle of a picture to `shape`, and gives it as RGBA of the size that the window needs.
 @overflow(wrap)
 priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u8>) {
-    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64) }
+    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64), .Glow => (96u64, 60u64) }
     // The largest part of the picture with the new shape.
     let cut_w = std.num.min(w, h * to_w / to_h)
     let cut_h = std.num.min(h, w * to_h / to_w)
     let left = (w - cut_w) / 2
     let top = (h - cut_h) / 4
     let out: Vec<u8> = Vec.with_capacity(to_w * to_h * 4)
-    let night: [f32; 3] = [((NIGHT >> 16) & 255).to_f32(), ((NIGHT >> 8) & 255).to_f32(), (NIGHT & 255).to_f32()]
     for y in 0..to_h {
         let y0 = top + y * cut_h / to_h
         let y1 = std.num.max(top + (y + 1) * cut_h / to_h, y0 + 1)
@@ -302,19 +300,59 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
             let x0 = left + x * cut_w / to_w
             let x1 = std.num.max(left + (x + 1) * cut_w / to_w, x0 + 1)
             let across = x.to_f32() / to_w.to_f32()
-            // How much of the picture stays, for text on the left and at the bottom.
-            let calm = 1.0 - 0.78 * smooth(down, 0.22, 0.5) * (1.0 - smooth(across, 0.5, 0.9))
-            let keep = if shape is .Tall { (1.0 - smooth(down, 0.5, 0.97)) * (0.72 + 0.28 * smooth(down, 0.0, 0.14)) } else if shape is .Scene { calm * ( smooth(across, 0.0, 0.62) * 0.92 * smooth(1.0 - down, 0.0, 0.5) + 0.08 * smooth(1.0 - down, 0.02, 0.4) * smooth(across, 0.0, 0.15)) } else { 1.0f32 }
+            // The page is visible through the edges, where the words are.
+            let keep = match shape {
+                .Tall => 1.0 - smooth(down, 0.42, 0.97),
+                .Scene => smooth(across, 0.02, 0.72) * smooth(1.0 - down, 0.05, 0.55),
+                .Poster | .Wide | .Glow => 1.0f32,
+            }
             for c in 0..3u64 {
                 let sum: u64 = 0
                 for sy in y0..y1 { for sx in x0..x1 { sum += rgb[(sy * w + sx) * 3 + c].to_u64() } }
-                let level = (sum / ((y1 - y0) * (x1 - x0))).to_f32()
-                out.push((level * keep + night[c] * (1.0 - keep)).to_u8())
+                out.push((sum / ((y1 - y0) * (x1 - x0))).to_u8())
             }
-            out.push(255u8)
+            out.push((keep * 255.0).to_u8())
         }
     }
-    (to_w, to_h, out)
+    (to_w, to_h, if shape is .Glow { soften(out, to_w, to_h) } else { out })
+}
+
+/// The brightness of the glow. White words must be easy to read on it.
+priv const GLOW: f32 = 0.34
+
+/// Removes all edges from a small picture, and makes it dark with more colour.
+@overflow(wrap)
+priv fn soften(from: [u8], w: u64, h: u64) -> Vec<u8> {
+    let now: Vec<f32> = [b.to_f32() for b in from]
+    let next = now.clone()
+    let reach: i64 = 9
+    // Three passes of a mean along each line, then along each column, are almost a Gaussian blur.
+    for pass in 0..6u64 {
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..3u64 {
+                    let sum: f32 = 0.0
+                    for d in 0 - reach..reach + 1 {
+                        let sx = if pass % 2 == 0 { std.num.clamp(x.to_i64() + d, 0, w.to_i64() - 1).to_u64() } else { x }
+                        let sy = if pass % 2 == 1 { std.num.clamp(y.to_i64() + d, 0, h.to_i64() - 1).to_u64() } else { y }
+                        sum += now[(sy * w + sx) * 4 + c]
+                    }
+                    next[(y * w + x) * 4 + c] = sum / (reach * 2 + 1).to_f32()
+                }
+            }
+        }
+        now = next.clone()
+    }
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for n in 0..w * h {
+        let (r, g, b) = (now[n * 4], now[n * 4 + 1], now[n * 4 + 2])
+        let grey = 0.21 * r + 0.72 * g + 0.07 * b
+        // Without this, a light picture makes a light page.
+        let level = GLOW * (1.0 - 0.35 * grey / 255.0)
+        for c in [r, g, b] { out.push((std.f32.clamp((grey + (c - grey) * 1.5) * level, 0.0, 255.0) * 0.8 + 3.5).to_u8()) }
+        out.push(255u8)
+    }
+    out
 }
 
 /// Goes from 0 to 1 between `from` and `to`, without a corner.

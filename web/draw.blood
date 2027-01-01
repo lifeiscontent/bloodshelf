@@ -1,14 +1,15 @@
-/// The frame around each page, the library and the walls of films.
+/// The frame around each page, the stage with its shelves, and the library.
 namespace bootleg_web
 
 pub fn title_of(s: State) -> str {
     let item: Option<Item> = match s.route { .Film(id) | .Show(id) | .Watch(id) | .Fix(id) => if s.home is .Some(h) { find_item(h, id) } else { .None }, _ => .None }
     let name = match s.route {
+        .Library => "Library",
         .Films => "Films",
         .Shows => "Shows",
         .Genre(n) | .Collection(n) | .Actor(n) => n.clone(),
         .Search(_) => "Search",
-        .Account => "Account",
+        .Account => "You",
         .Show(_) => if item is .Some(i) { i.title.clone() } else { "" },
         .Film(_) | .Watch(_) | .Fix(_) => if item is .Some(i) { name_of(i) } else { "" },
         _ => "",
@@ -24,125 +25,147 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         if s.problem.len() > 0 && s.ask.is_none() {
             v.div(key: "problem", class: "problem", role: "alert") { v =>
                 v.p { v => v.text(s.problem) }
-                if s.home.is_none() { v.button("again", "Load the page again", .Again, class: "plain") }
+                if s.home.is_none() { v.button("again", "Try again", .Again, class: "small") }
             }
         }
         match s.route {
             .Account => draw_account(s, mut v),
             .Lost => draw_lost(mut v),
-            _ => if s.home is .Some(h) { draw_library(s, h, mut v) } else if s.problem.is_empty() { draw_empty_racks(mut v) },
+            _ => if s.home is .Some(h) { draw_places(s, h, mut v) } else if s.problem.is_empty() { draw_waiting(mut v) },
         }
     }
     draw_ask(s, mut v)
 }
 
-priv fn draw_brand(mut v: web.View<Msg>) {
-    v.link("/", class: "brand") { v =>
-        v.span(class: "mark", decorative: true) { _v => () }
+const PLAY: str = "M2.5 1.2 12 7l-9.5 5.8z"
+const GLASS: str = "M6 .8a5.2 5.2 0 1 0 3.1 9.4l3 3 1.1-1.1-3-3A5.2 5.2 0 0 0 6 .8Zm0 1.6a3.6 3.6 0 1 1 0 7.2 3.6 3.6 0 0 1 0-7.2Z"
+const LEFT: str = "M9.3 1.5 3.8 7l5.5 5.5 1.2-1.2L6.2 7l4.3-4.3z"
+
+/// An icon in a square of 14 units.
+pub fn draw_icon(mut v: web.View<Msg>, path: str) {
+    v.el("svg", decorative: true) { v =>
+        v.attr("viewBox", "0 0 14 14")
+        v.attr("width", "14")
+        v.attr("height", "14")
+        v.el("path") { v => v.attr("d", path) }
+    }
+}
+
+/// The mark is two cases on a shelf, and one that leans out.
+pub fn draw_brand(mut v: web.View<Msg>) {
+    v.link("/", class: "brand", label: "Bootleg") { v =>
+        v.el("svg", decorative: true) { v =>
+            v.attr("viewBox", "0 0 18 18")
+            v.attr("width", "18")
+            v.attr("height", "18")
+            v.el("path") { v => v.attr("d", "M1 4a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1zM5.3 2a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1z") }
+            v.el("rect") { v => for a in [("x", "11.5"), ("y", "2.2"), ("width", "3.4"), ("height", "14"), ("rx", "1"), ("fill", "#ff5c7f"), ("transform", "rotate(-14 13 16)")] { v.attr(a.0, a.1) } }
+        }
         v.text("Bootleg")
     }
 }
 
+priv fn draw_find(s: State, key: str, mut v: web.View<Msg>) {
+    let text = if s.route is .Search(t) { t.clone() } else { "" }
+    v.div(class: "search") { v =>
+        draw_icon(mut v, GLASS)
+        v.field(key, "Search", text, kind: .Search, class: "find", placeholder: "Search", autocomplete: "off") { move t => .Search(move t) }
+        v.el("kbd", decorative: true) { v => v.text(if s.props.device.ends_with("Mac") { "⌘K" } else { "Ctrl K" }) }
+    }
+}
+
 priv fn draw_bar(s: State, mut v: web.View<Msg>) {
-    v.header(key: "bar", class: "bar") { v =>
+    let over = s.route is .Home || s.route is .Film(_) || s.route is .Show(_)
+    v.header(key: "bar", class: if over { "bar over" } else { "bar" }) { v =>
         draw_brand(mut v)
-        v.nav(class: "places", label: "Library") { v =>
-            let here = address_of(s.route)
-            for p in [("/films", "Films"), ("/shows", "Shows")] {
-                v.link(p.0) { v => if here == p.0 { v.aria(.Current("page")) }; v.text(p.1) }
+        let library = s.route is .Library || s.route is .Films || s.route is .Shows || s.route is .Genre(_) || s.route is .Search(_)
+        v.nav(class: "places", label: "Bootleg") { v =>
+            for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library)] {
+                v.link(p.0) { v => if p.2 { v.aria(.Current("page")) }; v.text(p.1) }
             }
         }
-        let text = if s.route is .Search(t) { t.clone() } else { "" }
-        v.field("find", "Find a video", text, kind: .Search, class: "find", placeholder: "Find a video", autocomplete: "off") { move t => .Search(move t) }
-        v.link("/account", class: "who", label: "Account") { v =>
+        draw_find(s, "find", mut v)
+        // The library has its own field on a phone.
+        if !library { v.link("/search?q=", class: "seek", label: "Search") { v => draw_icon(mut v, GLASS) } }
+        let name = if s.people.find({ p => p.id == s.me.person }) is .Some(p) { p.name.clone() } else { "" }
+        let label = if name.is_empty() { "You" } else { "You, $name" }; v.link("/account", class: "face who", label: label) { v =>
             if s.route is .Account { v.aria(.Current("page")) }
-            v.text(if s.people.find({ p => p.id == s.me.person }) is .Some(p) { p.name } else { "Account" })
+            draw_face(name, mut v)
         }
     }
 }
 
-priv fn draw_lost(mut v: web.View<Msg>) {
+/// The tile of a person: the first letter of the name on the colour of the name.
+pub fn draw_face(name: str, mut v: web.View<Msg>) {
+    v.el("i", decorative: true) { v => v.attr("style", "--tint: ${tint_of(name)}"); v.text(initial_of(name)) }
+}
+
+pub fn draw_lost(mut v: web.View<Msg>) {
     v.section(class: "sheet") { v =>
-        v.h1 { v => v.text("There is no page here") }
-        v.p { v => v.text("The address is wrong, or the video is not in the library now.") }
-        v.link("/", class: "solid") { v => v.text("Go to the library") }
+        v.h1 { v => v.text("There is nothing at this address") }
+        v.p { v => v.text("The video is not in the library now, or the address has a mistake.") }
+        v.link("/library", class: "solid") { v => v.text("Open the library") }
     }
 }
 
-/// Keeps the place of the library while the first answer is on its way.
-priv fn draw_empty_racks(mut v: web.View<Msg>) {
-    v.div(class: "waiting", label: "The library loads") { v =>
+/// Keeps the place of the shelf while the first answer is on its way.
+priv fn draw_waiting(mut v: web.View<Msg>) {
+    v.div(class: "stage waiting", label: "The library loads") { v =>
         v.aria(.Busy(true))
-        v.div(class: "scene hero") { _v => () }
-        v.section(class: "rack") { v =>
-            v.ul(class: "row") { v => for n in 0..7u64 { let key = "w$n"; v.li(key: key) { v => v.div(class: "art") { _v => () } } } }
-        }
+        v.div(class: "words") { _v => () }
+        v.ul(class: "shelf") { v => for n in 0..24u64 { let key = "w$n"; v.li(key: key) { v => v.span(class: "spine") { v => v.attr("style", "--tint: 300") } } } }
     }
 }
 
-pub fn draw_vial(mut v: web.View<Msg>, seen: i64) {
-    v.span(class: "vial", decorative: true) { v =>
-        v.attr("style", "--fill: $seen%")
-        v.el("i") { _v => () }
-    }
+pub fn draw_facts(facts: [str], mut v: web.View<Msg>) {
+    v.p(class: "facts") { v => for f in facts { v.span { v => v.text(f) } } }
 }
 
-priv fn tint_of(name: str) -> u64 {
-    let n: u64 = 7
-    for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 360 }
-    n
+/// A long name gets smaller letters.
+pub fn draw_title(name: str, mut v: web.View<Msg>) { v.h1(class: if name.len() > 18 { "long" } else { "" }) { v => v.text(name) } }
+
+pub fn draw_seen(mut v: web.View<Msg>, seen: i64) {
+    if seen > 0 && seen < 100 { v.span(class: "seen", decorative: true) { v => v.attr("style", "--seen: $seen%") } }
 }
 
-priv fn draw_card(mut v: web.View<Msg>, w: Work, wide: bool) {
-    let address = if wide { address_of(.Watch(w.first.id)) } else if w.show { address_of(.Show(w.first.id)) } else { address_of(.Film(w.first.id)) }
-    let label = if w.seen > 0 { "${w.name}, ${w.seen}% watched" } else { w.name.clone() }
-    v.link(address, class: if wide { "card wide" } else { "card" }, label: label) { v =>
-        v.span(class: "art") { v =>
-            // A film without a picture always gets the same colour.
+priv fn label_of(w: Work) -> str { if w.seen > 0 { "${w.name}, ${w.seen}% watched" } else { w.name.clone() } }
+
+priv fn draw_picture_of(mut v: web.View<Msg>, id: i64) {
+    v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/media/$id/card") }
+}
+
+pub fn draw_card(mut v: web.View<Msg>, w: Work) {
+    v.link(page_of(w), class: "card", label: label_of(w)) { v =>
+        v.span(class: "poster") { v =>
             v.attr("style", "--tint: ${tint_of(w.name)}")
-            v.el("img") { v =>
-                v.attr("alt", "")
-                v.attr("loading", "lazy")
-                v.attr("src", if wide { "/media/${w.first.id}/scene" } else { "/media/${w.first.id}/card" })
-            }
-            if w.seen > 0 { draw_vial(mut v, w.seen) }
+            draw_picture_of(mut v, w.first.id)
+            draw_seen(mut v, w.seen)
         }
         v.span(class: "name") { v => v.text(w.name) }
         v.span(class: "facts") { v => v.text(w.facts) }
     }
 }
 
-priv fn draw_rack(mut v: web.View<Msg>, title: str, address: str, works: [Work], wide: bool) {
-    if works.len() == 0 { return }
-    let key = "rack-$title"; v.section(key: key, class: "rack", label: title) { v =>
-        v.h2 { v =>
-            if address.is_empty() { v.text(title) } else {
-                v.link(address) { v => v.text(title); v.span { v => v.text("See all") } }
-            }
+priv fn draw_places(s: State, h: Home, mut v: web.View<Msg>) {
+    let works = works_of(h)
+    if works.len() == 0 {
+        v.section(class: "sheet") { v =>
+            v.h1 { v => v.text("Your shelf is empty") }
+            v.p { v => v.text("Put MP4 or MKV files in the directory of the server. They show here after half a minute.") }
         }
-        v.ul(class: "row") { v =>
-            for w in works { let key = "c${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w, wide) } }
-        }
+        return
     }
-}
-
-priv fn first_of(move works: Vec<Work>, order: Order, most: u64) -> Vec<Work> {
-    sort_works(mut works, order)
-    if works.len() > most { works.truncate(most) }
-    works
-}
-
-priv fn draw_library(s: State, h: Home, mut v: web.View<Msg>) {
     match s.route {
-        .Home => draw_home(s, h, mut v),
-        .Films => draw_wall(s, "Films", "There are no films in the library.", [w.clone() for w in works_of(h) if !w.show], mut v),
-        .Shows => draw_wall(s, "Shows", "There are no shows in the library.", [w.clone() for w in works_of(h) if w.show], mut v),
-        .Genre(g) => draw_wall(s, g, "No video has this genre.", [w.clone() for w in works_of(h) if genres_of(w.first).contains(g)], mut v),
-        .Collection(name) => draw_wall(s, name, "No film is in this collection.", [w.clone() for w in works_of(h) if w.first.collection == name], mut v),
-        .Actor(name) => draw_wall(s, name, if s.is_loading(.Actor) { "Searching the library." } else { "No video has this actor." }, [w.clone() for w in works_of(h) if w.ids.any({ id => s.actor_items.contains(id) })], mut v),
+        .Home => draw_stage(s, h, mut v),
+        .Library => draw_wall(s, h, "Library", "", works, mut v),
+        .Films => draw_wall(s, h, "Library", "There are no films in the library.", [w.clone() for w in works if !w.show], mut v),
+        .Shows => draw_wall(s, h, "Library", "There are no shows in the library.", [w.clone() for w in works if w.show], mut v),
+        .Genre(g) => draw_wall(s, h, g, "No video has this genre.", [w.clone() for w in works if genres_of(w.first).contains(g)], mut v),
+        .Collection(name) => draw_wall(s, h, name, "No film is in this collection.", [w.clone() for w in works if w.first.collection == name], mut v),
+        .Actor(name) => draw_wall(s, h, name, if s.is_loading(.Actor) { "Searching the library." } else { "No video has this actor." }, [w.clone() for w in works if w.ids.any({ id => s.actor_items.contains(id) })], mut v),
         .Search(text) => {
             let wanted = std.text.ascii_lower_str(text.trim())
-            draw_wall(s, if wanted.is_empty() { "All videos" } else { "Found videos" }, "No video has that name.", [w.clone() for w in works_of(h) if is_match(h, w, wanted)], mut v)
+            draw_wall(s, h, if wanted.is_empty() { "Library" } else { "Results" }, "Nothing here has that name.", [w.clone() for w in works if is_match(h, w, wanted)], mut v)
         },
         .Film(id) | .Show(id) | .Fix(id) => if find_item(h, id) is .Some(i) { draw_sheet(s, h, i, mut v) } else { draw_lost(mut v) },
         _ => draw_lost(mut v),
@@ -157,73 +180,104 @@ priv fn is_match(h: Home, w: Work, wanted: str) -> bool {
     s.episodes.any({ e => std.text.ascii_lower_str(e.episode_name).contains(wanted) })
 }
 
-priv fn draw_wall(s: State, title: str, empty: str, move works: Vec<Work>, mut v: web.View<Msg>) {
+priv fn draw_wall(s: State, h: Home, title: str, empty: str, move works: Vec<Work>, mut v: web.View<Msg>) {
     sort_works(mut works, s.order)
     v.section(key: "wall", class: "wall") { v =>
         v.div(class: "head") { v =>
-            v.h1 { v => v.text(title) }
-            if works.len() > 1 {
-                v.div(class: "orders", role: "group", label: "Order") { v =>
-                    for o in [(Order.Name, "Name"), (Order.Added, "Added last"), (Order.Year, "Year"), (Order.Rating, "Rating")] {
-                        v.el("button", class: "pick", key: o.1) { v =>
+            draw_find(s, "find-here", mut v)
+            v.h1 { v => v.text(title); v.span { v => v.text("${works.len()}") } }
+            let genre = if s.route is .Genre(g) { g.clone() } else { "" }
+            if s.route is .Library || s.route is .Films || s.route is .Shows || genre.len() > 0 {
+                v.nav(class: "kinds", label: "Kind") { v =>
+                    for k in [("/library", "All", s.route is .Library || genre.len() > 0), ("/films", "Films", s.route is .Films), ("/shows", "Shows", s.route is .Shows)] {
+                        v.link(k.0) { v => if k.2 { v.aria(.Current("page")) }; v.text(k.1) }
+                    }
+                }
+                v.select(key: "genre", label: "Genre") { v =>
+                    v.on_change { move g => .Genre(move g) }
+                    v.option("", "Every genre", genre.is_empty())
+                    for g in genres_in(works_of(h)) { v.option(g, g, g == genre) }
+                }
+            }
+            v.select(key: "order", label: "Order") { v =>
+                v.on_change { move o => .Sort(move o) }
+                for o in ORDERS { v.option(o.1, o.1, s.order == o.0) }
+            }
+        }
+        if works.len() == 0 { v.p(class: "note", role: "status") { v => v.text(empty) } }
+        v.ul(class: "grid") { v => for w in works { let key = "w${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w) } } }
+    }
+}
+
+/// The picture of the video `id`, and its colour on the ground.
+pub fn draw_scene(mut v: web.View<Msg>, turn: u64, id: i64, gone: bool) {
+    for class in ["glow", "art"] {
+        let key = "$class$turn"; let classes = if gone { "$class gone" } else { class.clone() }; v.el("img", key: key, class: classes) { v => v.attr("alt", ""); v.attr("src", "/media/$id/scene") }
+    }
+}
+
+/// One work on the stage, and below it the shelf that it comes from.
+priv fn draw_stage(s: State, h: Home, mut v: web.View<Msg>) {
+    let shelves = shelves_of(h)
+    let .Some(at) = stage_of(s, shelves) else { return }
+    let w = shelves[at.0].works[at.1].clone()
+    let i = if w.show && find_show(h, w.first.id) is .Some(x) { current_of(h, x) } else { w.first.clone() }
+    v.section(key: "stage", class: "stage", label: "Tonight") { v =>
+        if s.turn > 0 { draw_scene(mut v, s.turn - 1, s.last, true) }
+        draw_scene(mut v, s.turn, w.first.id, false)
+        v.div(class: "words") { v =>
+            let key = "t${s.turn}"; v.div(key: key, class: "turn") { v =>
+                draw_title(w.name, mut v)
+                draw_facts(if w.show { let two: Vec<str> = [w.facts.clone(), std.text.join(genres_of(w.first), ", ")]; two } else { facts_of(i) }, mut v)
+                let plot = if !w.show && i.episode_plot.len() > 0 { i.episode_plot.clone() } else if s.about == w.first.id { s.details.plot.clone() } else { "" }
+                v.p(class: "plot") { v => v.text(plot) }
+            }
+            v.div(class: "actions") { v =>
+                draw_play(i, mut v)
+                v.link(page_of(w), class: "plain") { v => v.text(if w.show { "Episodes" } else { "Details" }) }
+            }
+        }
+        v.div { v =>
+            v.nav(class: "tabs", label: "Shelves") { v =>
+                for n in 0..shelves.len() {
+                    v.el("button", key: shelves[n].name) { v =>
+                        v.attr("type", "button")
+                        if n == at.0 { v.aria(.Current("true")) }
+                        v.on_click(.Shelf(n))
+                        v.text(shelves[n].name)
+                    }
+                }
+            }
+            let key = "s${at.0}"; v.ul(key: key, class: "shelf turn", label: shelves[at.0].name) { v =>
+                for n in 0..shelves[at.0].works.len() {
+                    let x = shelves[at.0].works[n].clone()
+                    let key = "c${x.first.id}"; v.li(key: key) { v =>
+                        v.el("button", class: "spine", label: label_of(x)) { v =>
                             v.attr("type", "button")
-                            v.aria(.Pressed(s.order == o.0))
-                            v.on_click(.Sort(o.0))
-                            v.text(o.1)
+                            v.attr("title", x.name)
+                            v.attr("style", "--tint: ${tint_of(x.name)}")
+                            if n == at.1 { v.aria(.Current("true")) }
+                            v.on_click(.Pick(x.first.id))
+                            v.el("b") { v => v.text(x.name) }
+                            draw_picture_of(mut v, x.first.id)
+                            draw_seen(mut v, x.seen)
                         }
                     }
                 }
             }
         }
-        if works.len() == 0 { v.p(class: "note", role: "status") { v => v.text(empty) } }
-        v.ul(class: "grid") { v => for w in works { let key = "w${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w, false) } } }
     }
 }
 
-priv fn draw_home(s: State, h: Home, mut v: web.View<Msg>) {
-    let works = works_of(h)
-    if works.len() == 0 {
-        v.section(class: "sheet") { v =>
-            v.h1 { v => v.text("The library is empty") }
-            v.p { v => v.text("Add MP4 or MKV files to the directory of the server. They show here after half a minute.") }
-        }
-        return
-    }
-    let best = first_of([w.clone() for w in works], .Rating, 1)
-    draw_hero(s, if h.up_next.len() > 0 { h.up_next[0].clone() } else { best[0].first.clone() }, mut v)
-    draw_rack(mut v, "Keep watching", "", [film_work(i) for i in h.up_next], true)
-    // A small library is easy to see at once. These racks are for a larger one.
-    if works.len() >= 12 { draw_rack(mut v, "Added last", "", first_of([w.clone() for w in works], .Added, 20), false) }
-    draw_rack(mut v, "Shows", "/shows", first_of([w.clone() for w in works if w.show], .Name, 20), false)
-    draw_rack(mut v, "Films", "/films", first_of([w.clone() for w in works if !w.show], .Name, 20), false)
-    let genres: Vec<str> = []
-    for w in works { for g in genres_of(w.first) { if !genres.contains(g) { genres.push(g.clone()) } } }
-    let shown: u64 = 0
-    for g in genres {
-        let same: Vec<Work> = [w.clone() for w in works if genres_of(w.first).contains(g)]
-        if same.len() < 6 || shown == 6 { continue }
-        shown += 1
-        draw_rack(mut v, g, address_of(.Genre(g.clone())), first_of(same, .Rating, 20), false)
-    }
-}
-
-priv fn draw_hero(_s: State, i: Item, mut v: web.View<Msg>) {
-    v.section(key: "hero", class: "scene hero", label: name_of(i)) { v =>
-        let key = "h${i.id}"; v.el("img", key: key) { v => v.attr("alt", ""); v.attr("src", "/media/${i.id}/scene") }
-        v.div(class: "words") { v =>
-            v.h1 { v => v.text(name_of(i)) }
-            v.p(class: "facts") { v => v.text(facts_of(i)) }
-            if i.episode_plot.len() > 0 { v.p(class: "plot") { v => v.text(i.episode_plot) } }
-            v.div(class: "actions") { v =>
-                draw_play(i, mut v)
-                v.link(address_of(if i.season is .Some(_) { .Show(i.id) } else { .Film(i.id) }), class: "plain") { v => v.text("Details") }
-            }
-        }
-    }
+/// The episode that the person watches now. A new show starts at its first episode.
+pub fn current_of(h: Home, x: Series) -> Item {
+    if h.up_next.find({ u => x.episodes.any({ e => e.id == u.id }) }) is .Some(u) { u.clone() } else { x.episodes[0].clone() }
 }
 
 pub fn draw_play(i: Item, mut v: web.View<Msg>) {
-    v.link(address_of(.Watch(i.id)), key: "play", class: "solid") { v =>
-        v.text(if i.resume_ms > 0 { "Resume at ${clock_of(i.resume_ms)}" } else { "Play" })
+    let word = if i.resume_ms > 0 { "Resume" } else { "Play" }
+    let label = "$word ${name_of(i)}"; v.link(address_of(.Watch(i.id)), key: "play", class: "solid", label: label) { v =>
+        draw_icon(mut v, PLAY)
+        v.text(word)
     }
 }

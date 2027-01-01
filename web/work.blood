@@ -5,7 +5,16 @@ pub enum Msg {
     Go(Route)
     Answer(web.RequestId, Result<web.Response, web.NetError>)
     Search(str)
-    Sort(Order)
+    Sort(str)
+    Genre(str)
+    Find
+    /// Shows the shelf with this number.
+    Shelf(u64)
+    Pick(i64)
+    /// Goes this many works along the shelf.
+    Along(i64)
+    /// Goes this many shelves down.
+    Down(i64)
     Open(Ask)
     Shut
     Reply(web.Form)
@@ -61,7 +70,7 @@ pub fn app() -> web.App<State, Msg, Props> { web.App.from("bootleg", init, draw,
 pub fn init(move p: Props) -> State {
     State {
         route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], about: 0
-        details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", problem: "", waits: []
+        details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, shelf: 0, pick: 0, last: 0, turn: 0, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", problem: "", waits: []
     }
 }
 
@@ -69,6 +78,16 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.route<Route, Msg> { move r => .Go(move r) }
     sub.responses { id, move r => .Answer(id, move r) }
     if s.route is .Watch(_) || s.route is .Film(_) || s.route is .Show(_) { sub.shortcut("Escape", .Go(.Home), prevent: false) }
+    if !is_in(s) || s.route is .Watch(_) || s.ask.is_some() { return }
+    sub.shortcut("k", .Find, meta: true, ignore_inputs: false)
+    sub.shortcut("k", .Find, ctrl: true, ignore_inputs: false)
+    sub.shortcut("/", .Find)
+    if s.route is .Home {
+        sub.shortcut("ArrowRight", .Along(1), repeat: true)
+        sub.shortcut("ArrowLeft", .Along(-1), repeat: true)
+        sub.shortcut("ArrowDown", .Down(1))
+        sub.shortcut("ArrowUp", .Down(-1))
+    }
 }
 
 pub fn is_in(s: State) -> bool { s.props.state == "in" || s.props.state == "open" }
@@ -107,6 +126,7 @@ priv fn read_about(mut s: State, mut c: web.Cmds<Msg>, id: i64) {
 priv fn prepare(mut s: State, mut c: web.Cmds<Msg>) {
     s.problem = ""
     match s.route {
+        .Home => read_stage(mut s, mut c),
         .Film(id) | .Show(id) => read_about(mut s, mut c, id),
         .Watch(id) => {
             read_about(mut s, mut c, id)
@@ -124,6 +144,24 @@ priv fn prepare(mut s: State, mut c: web.Cmds<Msg>) {
         _ => (),
     }
 }
+
+priv fn read_stage(mut s: State, mut c: web.Cmds<Msg>) {
+    let .Some(h) = s.home else { return }
+    let shelves = shelves_of(h)
+    if stage_of(s, shelves) is .Some(at) { read_about(mut s, mut c, shelves[at.0].works[at.1].first.id) }
+}
+
+/// Puts the work `to` of the shelf `shelf` on the stage.
+priv fn set_stage(mut s: State, mut c: web.Cmds<Msg>, shelves: [Shelf], shelf: u64, to: u64) {
+    if stage_of(s, shelves) is .Some(at) { s.last = shelves[at.0].works[at.1].first.id }
+    s.shelf = shelf
+    s.pick = shelves[shelf].works[to].first.id
+    s.turn += 1
+    read_about(mut s, mut c, s.pick)
+    c.scroll_into_view(.Select(".spine[aria-current]"), web.ScrollIntoViewOptions { smooth: true })
+}
+
+priv fn moved(at: u64, by: i64, count: u64) -> u64 { std.num.clamp(at.to_i64() + by, 0, count.to_i64() - 1).to_u64() }
 
 priv fn find_match(mut s: State, mut c: web.Cmds<Msg>, id: i64, name: str) {
     if name.trim().is_empty() { return }
@@ -147,11 +185,45 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Search(text) => {
             let was_searching = s.route is .Search(_)
-            s.route = if text.is_empty() { .Home } else { .Search(move text) }
+            s.route = if text.is_empty() { .Library } else { .Search(move text) }
             // All letters of one search are one step in the history.
             c.navigate(address_of(s.route), replace: was_searching)
         },
-        .Sort(order) => { s.order = order },
+        .Sort(name) => { s.order = order_of(name) },
+        .Genre(name) => c.navigate(address_of(if name.is_empty() { .Library } else { .Genre(move name) })),
+        .Find => c.focus_target(.Select(".find")),
+        .Shelf(n) => {
+            let .Some(h) = s.home.clone() else { return }
+            let shelves = shelves_of(h)
+            if n < shelves.len() && n != s.shelf { set_stage(mut s, mut c, shelves, n, 0) }
+        },
+        .Pick(id) => {
+            let .Some(h) = s.home.clone() else { return }
+            let shelves = shelves_of(h)
+            let .Some(at) = stage_of(s, shelves) else { return }
+            let .Some(to) = shelves[at.0].works.find_index({ w => w.first.id == id }) else { return }
+            if to == at.1 { c.navigate(page_of(shelves[at.0].works[to])) } else { set_stage(mut s, mut c, shelves, at.0, to) }
+        },
+        .Along(by) => {
+            let .Some(h) = s.home.clone() else { return }
+            let shelves = shelves_of(h)
+            let .Some(at) = stage_of(s, shelves) else { return }
+            let to = moved(at.1, by, shelves[at.0].works.len())
+            if to == at.1 { return }
+            set_stage(mut s, mut c, shelves, at.0, to)
+            // The Return key then plays the work.
+            c.focus_target(.Select(".stage .solid"), web.FocusOptions { prevent_scroll: true })
+        },
+        .Down(by) => {
+            let .Some(h) = s.home.clone() else { return }
+            let shelves = shelves_of(h)
+            let .Some(at) = stage_of(s, shelves) else { return }
+            let to = moved(at.0, by, shelves.len())
+            if to == at.0 { return }
+            set_stage(mut s, mut c, shelves, to, 0)
+            c.scroll_into_view(.Select(".tabs [aria-current]"), web.ScrollIntoViewOptions { smooth: true })
+            c.focus_target(.Select(".stage .solid"), web.FocusOptions { prevent_scroll: true })
+        },
         .Open(ask) => {
             s.ask = .Some(move ask)
             s.problem = ""
@@ -268,6 +340,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
             if r.json<Home>() is .Ok(h) { s.home = .Some(h.clone()) } else { s.problem = "The server sent a library that this page cannot read. Load the page again." }
             c.set_title(title_of(s))
             if first && s.route is .Fix(_) { prepare(mut s, mut c) }
+            if s.route is .Home { read_stage(mut s, mut c) }
         },
         .Me => if r.json<Me>() is .Ok(m) { s.me = m.clone() },
         .People => if r.json<Vec<Person>>() is .Ok(p) { s.people = p.clone() },

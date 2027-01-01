@@ -1,0 +1,312 @@
+/// The look: the colours, the type and the small parts that all pages use. See `docs/DESIGN.md`.
+namespace bootleg_client
+
+/// The frame has no colour of its own. The colour of a page comes from the picture of the film.
+priv const GROUND: ui.Color = ui.Color.from_rgb(0x111012, 1.0)
+priv const LIFT: ui.Color = ui.Color.from_rgb(0x1B1A1D, 1.0)
+priv const LIFT2: ui.Color = ui.Color.from_rgb(0x262428, 1.0)
+priv const LIFT3: ui.Color = ui.Color.from_rgb(0x3A373C, 1.0)
+priv const INK: ui.Color = ui.Color.from_rgb(0xF5F3F4, 1.0)
+priv const TEXT: ui.Color = ui.Color.from_rgb(0xDDD9DB, 1.0)
+priv const QUIET: ui.Color = ui.Color.from_rgb(0xB8B2B6, 1.0)
+/// Only for progress, for the choice of now, and for the mark.
+priv const PINK: ui.Color = ui.Color.from_rgb(0xFF5C7F, 1.0)
+/// Thin white over a picture. The apps blend in linear light, thus the same look needs less white than in a browser.
+priv const VEIL: ui.Color = ui.Color.srgb(255, 255, 255, 0.035)
+priv const VEIL2: ui.Color = ui.Color.srgb(255, 255, 255, 0.075)
+priv const CLEAR: ui.Color = ui.Color.srgb(255, 255, 255, 0.0)
+
+/// The faces that each app loads. The titles are narrow, thus they can be large.
+pub const TITLE: u8 = 16
+pub const BOLD: u8 = 17
+pub const MEDIUM: u8 = 18
+pub const REGULAR: u8 = 19
+/// The names of the faces, and of their files. The number is the weight.
+pub const FACES: [(u8, str, u8); 4] = [(TITLE, "BootlegTitle-Bold", 3u8), (BOLD, "BootlegText-Bold", 2u8), (MEDIUM, "BootlegText-Medium", 1u8), (REGULAR, "BootlegText-Regular", 0u8)]
+
+priv const BAR: f32 = 56.0
+
+priv fn side_for(wide: f32) -> f32 { if wide < 600.0 { 20.0 } else { 40.0 } }
+priv fn side_of(size: ui.Size) -> f32 { side_for(size.w) }
+priv fn insets(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom, specified: true } }
+priv fn between(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+priv fn face(face: u8, size: f32) -> ui.Font { ui.Font { face, size_pt: size, explicit_face: true } }
+
+priv fn write(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// Text of more than one line.
+priv fn prose(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color) { write(mut v, key, text, ui.Font { line_height: std.f32.round(size * 1.48), ..face(REGULAR, size) }, color) }
+
+/// A large title. The Mac cuts a text with narrow space between its lines, thus each line is its own text.
+priv fn title(mut v: ui.View<Msg>, text: str, size: f32, wide: f32) {
+    let font = ui.Font { line_height: std.f32.round(size * 0.94), letter_spacing: -0.02 * size, ..face(TITLE, size) }
+    let lines: Vec<str> = [""]
+    for word in text.split(" ") {
+        let last = lines.len() - 1
+        let longer = if lines[last].is_empty() { word.clone() } else { "${lines[last]} $word" }
+        if lines[last].len() > 0 && v.measure_text(longer, font) > wide { lines.push(word.clone()) } else { lines[last] = longer }
+    }
+    v.col("title", ui.Box { w: .Fixed { pt: wide } }) { mut v => for n in 0..lines.len() { v.row_ix(n, ui.Box { h: .Fixed { pt: std.f32.round(size * 1.2) }, align: .Center }) { mut v => write(mut v, "line", lines[n], font, INK) } } }
+}
+
+/// Short facts in one line, with space between them.
+priv fn facts_line(mut v: ui.View<Msg>, facts: Vec<str>, size: f32, color: ui.Color) {
+    v.row("facts", ui.Box { gap: 14.0 }) { mut v => for n in 0..facts.len() { let key = "fact-$n"; write(mut v, key, facts[n], face(MEDIUM, size), color) } }
+}
+
+priv fn icon(mut v: ui.View<Msg>, symbol: str, size: f32, color: ui.Color) {
+    v.icon("icon", symbol, ui.Size { w: size, h: size }, ui.IconSpec { weight: 3, tint: .Color { color } })
+}
+
+@derive(Copy, Eq)
+priv enum Kind {
+    /// The one thing that the person most probably wants.
+    Main
+    Other
+    /// In a row of a list.
+    Small
+}
+
+priv fn button_as(mut v: ui.View<Msg>, key: str, symbol: str, text: str, kind: Kind, w: ui.Sizing, h: f32, move msg: Msg) {
+    let main = kind == .Main
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: false, radius: if kind == .Small { 8.0 } else { h * 0.27 }, bg: .Some(if main { INK } else { VEIL }),
+        hover_bg: .Some(if main { ui.Color.srgb(255, 255, 255, 1.0) } else { VEIL2 }), pressed_bg: .Some(if main { TEXT } else { VEIL2 }),
+    })
+    let ink = if main { GROUND } else { INK }
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(if kind == .Small { 12.0 } else { 16.0 }, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(text)
+        if symbol.len() > 0 { icon(mut v, symbol, 13.0, ink) }
+        write(mut v, "text", text, face(BOLD, if kind == .Small { 13.0 } else { 15.0 }), ink)
+    }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, text: str, kind: Kind, move msg: Msg) { button_as(mut v, key, "", text, kind, .Hug, if kind == .Small { 32.0 } else { 40.0 }, move msg) }
+
+/// A square button with only an icon.
+priv fn icon_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, size: f32, fill: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: size * 0.28, bg: .Some(fill), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        icon(mut v, symbol, size * 0.42, INK)
+    }
+}
+
+/// The colour that belongs to a name for all time. It is the same as in the web app: the name gives the hue.
+priv fn tint_of(name: str) -> ui.Color {
+    let hue: u64 = 7
+    for i in 0..name.len() { hue = (hue * 31 + name.byte(i).to_u64()) % 360 }
+    // Names that are almost the same get colours that are not.
+    hue = hue * 137 % 360
+    ui.Color.from_rgb((part_of(hue) << 16) | (part_of(hue + 240) << 8) | part_of(hue + 120), 1.0)
+}
+
+/// One part of the colour `hsl(hue 32% 42%)`: red at `hue`, green at `hue + 240` and blue at `hue + 120`.
+priv fn part_of(hue: u64) -> u32 {
+    let k = (hue % 360).to_f32() / 30.0
+    std.f32.round((0.42 - 0.1344 * std.f32.clamp(std.f32.min(k - 3.0, 9.0 - k), -1.0, 1.0)) * 255.0).to_u32()
+}
+
+/// The tile of a person: the first letter of the name on the colour of the name.
+priv fn avatar(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
+    let st = v.style(ui.Style { radius: size * (if size > 50.0 { 0.21 } else { 0.28 }), bg: .Some(tint_of(name)) })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        let letter = ""
+        for c in name.chars() { letter.push_char(c); break }
+        write(mut v, "letter", letter, face(BOLD, size * 0.42), INK)
+    }
+}
+
+/// A case on a shelf, as a box with no picture.
+priv fn blank(mut v: ui.View<Msg>, key: str, w: f32, h: f32, color: ui.Color, radius: f32) {
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(color), radius }) })
+}
+
+/// The case that leans to the left, out of the shelf. The Mac does not turn a box, thus this is a drawing:
+/// two triangles, with a round line along the edge.
+priv fn leaning(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32) {
+    let (sin, cos) = (0.2419f32, 0.9703f32)
+    v.canvas(key, ui.Size { w: w * cos + h * sin, h: h * cos + w * sin }, { mut c, _t =>
+        let p: [ui.canvas.Pt; 4] = [.{ x: 0.0, y: 0.0 }; 4]
+        for n in 0..4u64 {
+            // The place in the case when it stands, from its lower left corner.
+            let x = if n == 0 || n == 3 { radius } else { w - radius }
+            let y = if n < 2 { radius } else { h - radius }
+            p[n] = .{ x: h * sin + x * cos - y * sin, y: h * cos + w * sin - y * cos - x * sin }
+        }
+        c.tri_solid(p[0], p[1], p[2], PINK, 0)
+        c.tri_solid(p[0], p[2], p[3], PINK, 0)
+        for n in 0..4u64 { c.line(p[n], p[(n + 1) % 4], ui.canvas.StrokeStyle { ink: PINK, width: radius * 2.0, caps: ui.CAP_ROUND }) }
+        // This covers the edge between the triangles.
+        c.line(p[0], p[2], ui.canvas.StrokeStyle { ink: PINK, width: radius })
+    })
+}
+
+/// The mark is two cases on a shelf, and one that leans out.
+priv fn mark(mut v: ui.View<Msg>, size: f32) {
+    let u = size / 18.0
+    v.row("mark", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .End, pad: insets(u, 0.0, 0.0, 2.0 * u) }) { mut v =>
+        blank(mut v, "one", 3.0 * u, 13.0 * u, INK, u)
+        v.spacer("gap-1", .Fixed { pt: 1.3 * u }, .Fixed { pt: 1.0 })
+        blank(mut v, "two", 3.0 * u, 15.0 * u, INK, u)
+        v.spacer("gap-2", .Fixed { pt: 0.6 * u }, .Fixed { pt: 1.0 })
+        leaning(mut v, "three", 3.4 * u, 13.4 * u, u)
+    }
+}
+
+/// A shelf without films. It stands at the bottom of the pages that a person sees before the library.
+priv fn blank_shelf(mut v: ui.View<Msg>, size: ui.Size) {
+    let high = std.f32.clamp(size.h * 0.22, 90.0, 190.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("shelf-place", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
+        v.row("shelf", ui.Box { h: .Fixed { pt: high * 1.08 }, align: .End, gap: 5.0, style: clip }) { mut v =>
+            let count = (size.w / 47.0).to_u64() + 2
+            let odd = count * 11 / 20
+            for n in 0..count {
+                let key = "case-$n"
+                if n == odd {
+                    leaning(mut v, key, 42.0, high * 0.96, 5.0)
+                } else {
+                    let (w, h, color) = if n % 7 == 3 { (52.0f32, 0.96f32, 0x1F1D21u32) } else if n % 4 == 1 { (30.0f32, 0.84f32, 0x262428u32) } else if n % 3 == 0 { (42.0f32, 1.0f32, 0x312E33u32) } else { (42.0f32, 0.91f32, 0x262428u32) }
+                    blank(mut v, key, w, high * h, ui.Color.from_rgb(color, 1.0), 5.0)
+                }
+            }
+        }
+    }
+}
+
+/// The line at the lower end of a picture shows how much of the film the person watched.
+priv fn progress(mut v: ui.View<Msg>, w: f32, level: f32) {
+    if level <= 0.0 || level >= 1.0 { return }
+    v.col("progress", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
+        v.canvas("line", ui.Size { w, h: 3.0 }, { mut c, _t =>
+            c.line(.{ x: 0.0, y: 1.5 }, .{ x: w, y: 1.5 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(0, 0, 0, 0.6), width: 3.0 })
+            c.line(.{ x: 0.0, y: 1.5 }, .{ x: w * level, y: 1.5 }, ui.canvas.StrokeStyle { ink: PINK, width: 3.0 })
+        })
+    }
+}
+
+/// A poster with its name. It shows its name also when it has no picture yet.
+priv fn card(mut v: ui.View<Msg>, s: State, n: u64, c: Work, w: f32, under: str) {
+    let hover = v.is_hovered(v.id_at("card", n))
+    let key = "lift-$n"
+    let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
+    v.col_at("card", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
+        v.on_click(if c.series { .OpenShow { id: c.id } } else { .Open { id: c.id } })
+        v.describe_label(c.name)
+        let radius: f32 = 8.0
+        let box = v.style(ui.Style { bg: .Some(LIFT2), radius, clip_children: true, shadow_blur: 24.0 * up, shadow_dy: 10.0 * up, shadow_alpha: 0.5 * up })
+        v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 1.5 }, style: box }) { mut v =>
+            let picture = picture_of(s, poster_key(c.id))
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: w * 1.5 }, picture, v.style(ui.Style { radius, fade_enter: true })) }
+            progress(mut v, w, c.level)
+        }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
+        line_of(mut v, "name", c.name, w, face(BOLD, 14.0), INK)
+        if under.len() > 0 { line_of(mut v, "under", under, w, face(REGULAR, 13.0), QUIET) }
+    }
+}
+
+/// One line of text. It is cut where the space ends.
+priv fn line_of(mut v: ui.View<Msg>, key: str, text: str, w: f32, font: ui.Font, color: ui.Color) {
+    // The mean width of a letter is about half of the size.
+    let most = (w / (font.size_pt * 0.53)).to_u64()
+    let short = text.clone()
+    if text.len() > most { short = shorten_hard(text, most) }
+    write(mut v, key, short, font, color)
+}
+
+priv fn shorten_hard(text: str, most: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() + 1 >= most { break }
+        out.push_char(c)
+    }
+    "${out.trim()}…"
+}
+
+/// Cuts a long text between two words.
+priv fn shorten(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while end > 0 && text.byte(end) != ' ' { end -= 1 }
+    "${text[0..end]}…"
+}
+
+priv fn one_line(text: str) -> str { text.replace("\r", "").replace("\n\n", " ").replace("\n", " ") }
+
+/// The bar at the top: the places of the app, the search and the person.
+priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page>) {
+    let phone = is_phone(size)
+    let sub = page is .Some(.Details { .. }) || page is .Some(.Show { .. }) || page is .Some(.Form { .. }) || page is .Some(.Match { .. }) || s.pages.len() > 1
+    let over = page is .None || page is .Some(.Details { .. }) || page is .Some(.Show { .. })
+    // A picture can be light, thus a shade goes from the bar down to the picture.
+    if over {
+        let shade = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(0.0)), gradient: .Some(ui.Gradient { from: GROUND.with_alpha(0.93), to: GROUND.with_alpha(0.0), vertical: true }) })
+        v.rect("shade", ui.Box { w: .Fill, h: .Fixed { pt: (s.over + BAR) * (if phone { 1.45 } else { 1.2 }) }, style: shade })
+    }
+    let solid = v.spring("solid", if over && !s.low { 0.0 } else { 1.0 }, motion.SNAP)
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(solid)) })
+    v.row("bar", ui.Box { h: .Fixed { pt: s.over + BAR }, align: .Center, gap: 4.0, pad: insets(if phone { 20.0 } else { 24.0 }, s.over, if phone { 20.0 } else { 24.0 }, 0.0), style: st }) { mut v =>
+        if sub {
+            icon_button(mut v, "back", "Back", "chevron.left", if phone { 38.0 } else { 32.0 }, if phone { ui.Color.from_rgb(0x111012, 0.85) } else { VEIL }, .Back)
+            if phone {
+                let id = match page { .Some(.Details { id }) => id, .Some(.Show { id }) => id, _ => 0i64 }
+                if s.low && find_item(s.home, id) is .Some(i) { v.row("place", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => write(mut v, "title", shorten(i.title, 34), face(BOLD, 16.0), INK) } }
+                return
+            }
+            v.spacer("space-0", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+        }
+        mark(mut v, if phone { 20.0 } else { 18.0 })
+        if !phone {
+            v.spacer("space-1", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
+            write(mut v, "name", "Bootleg", face(BOLD, 15.0), INK)
+        }
+        v.spacer("space-2", .Fixed { pt: if phone { 4.0 } else { 12.0 } }, .Fixed { pt: 1.0 })
+        let library = is_library(s)
+        place(mut v, "tonight", "Tonight", page.is_none(), phone, .Tonight)
+        place(mut v, "library", "Library", library, phone, .Library)
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        if !phone { search_field(mut v, s, 240.0, 32.0, 13.0, if over { ui.Color.from_rgb(0x111012, 0.82) } else { LIFT2 }) } else if !library { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
+        v.spacer("space-3", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+        v.row("you", ui.Box.hug()) { mut v =>
+            v.on_click(.Account)
+            v.describe_label("You")
+            avatar(mut v, "face", if find_me(s) is .Some(me) { me.name } else { "" }, 32.0)
+        }
+    }
+}
+
+priv fn place(mut v: ui.View<Msg>, key: str, text: str, on: bool, phone: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: if phone { 34.0 } else { 28.0 } }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(text)
+        write(mut v, "text", text, face(MEDIUM, if phone { 15.5 } else { 14.0 }), if on { INK } else { TEXT })
+    }
+}
+
+/// The field for a search. A letter in it opens the library.
+priv fn search_field(mut v: ui.View<Msg>, s: State, w: f32, h: f32, size: f32, fill: ui.Color) {
+    let text = if s.walls.len() > 0 && s.walls[s.walls.len() - 1].group is .Search { text } { text.clone() } else { "" }
+    let st = v.style(ui.Style { bg: .Some(fill), radius: 9.0, pad: insets(h, 0.0, 10.0, 0.0), color: .Some(if text.is_empty() { QUIET } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, size) })
+    v.stack("search", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.field("field", "Search", text, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }, { move text => .Search { text } })
+        v.row("glass", ui.Box { w: .Fixed { pt: h }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => icon(mut v, "magnifyingglass", size, QUIET) }
+        if text.is_empty() && w < 300.0 {
+            v.row("hint", ui.Box { h: .Fixed { pt: h }, align: .Center, justify: .End, pad: insets(0.0, 0.0, 10.0, 0.0) }) { mut v => write(mut v, "text", "⌘K", face(MEDIUM, 11.5), QUIET) }
+        }
+    }
+}
+
+/// The place of the field for a search.
+pub fn search_place(s: State) -> ui.Id {
+    let root = ui.key("root")
+    (if is_phone(s.size) { root.child("wall-${s.opened}").child("top") } else { root.child("bar") }).child("search").child("field")
+}

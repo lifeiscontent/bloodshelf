@@ -57,7 +57,7 @@ static int32_t milliseconds(CMTime t) {
     _work.maxConcurrentOperationCount = 4;
     _work.qualityOfService = NSQualityOfServiceUserInitiated;
     _late = [NSMutableArray new];
-    self.view.backgroundColor = [UIColor colorWithRed:0x0F / 255.0 green:0x24 / 255.0 blue:0x29 / 255.0 alpha:1];
+    self.view.backgroundColor = [UIColor colorWithRed:0x11 / 255.0 green:0x10 / 255.0 blue:0x12 / 255.0 alpha:1];
     NSURL *home = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                               appropriateForURL:nil create:YES error:nil];
     _surface = [[BloodSurface alloc] initWithFrame:CGRectZero];

@@ -54,6 +54,7 @@ pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 @derive(Eq, Show, web.Wire)
 pub enum Route {
     Home
+    Library
     Films
     Shows
     Genre(str)
@@ -83,7 +84,7 @@ pub fn route_of(address: str) -> Route {
     let parts: Vec<str> = [p.clone() for p in path.split("/") if p.len() > 0]
     if parts.len() == 0 { return .Home }
     if parts.len() == 1 {
-        return match parts[0] { "films" => .Films, "shows" => .Shows, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
+        return match parts[0] { "library" => .Library, "films" => .Films, "shows" => .Shows, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
     }
     if parts.len() > 2 { return .Lost }
     let id: Option<i64> = try std.num.parse_i64(parts[1])
@@ -102,6 +103,7 @@ pub fn route_of(address: str) -> Route {
 pub fn address_of(r: Route) -> str {
     match r {
         .Home => "/",
+        .Library => "/library",
         .Films => "/films",
         .Shows => "/shows",
         .Genre(name) => "/genre/${encoded(name)}",
@@ -134,6 +136,10 @@ pub struct Props {
 
 @derive(Copy, Eq, Show, web.Wire)
 pub enum Order { Name, Added, Year, Rating }
+
+pub const ORDERS: [(Order, str); 4] = [(Order.Name, "Name"), (Order.Added, "Just added"), (Order.Year, "Newest"), (Order.Rating, "Best rated")]
+
+pub fn order_of(name: str) -> Order { for o in ORDERS { if o.1 == name { return o.0 } }; .Name }
 
 /// A question for the person, in a dialog.
 @derive(Eq, Show, web.Wire)
@@ -195,6 +201,13 @@ pub struct State {
     pub actor_items: Vec<i64>
     pub matches: Vec<Match>
     pub order: Order
+    /// The shelf on the first page, and the work on its stage. Zero is the first work of the shelf.
+    pub shelf: u64
+    pub pick: i64
+    /// The work that was on the stage before. Its picture stays under the new one while that appears.
+    pub last: i64
+    /// Each change of the stage has its own number.
+    pub turn: u64
     pub ask: Option<Ask>
     /// The code of a setup link or an invitation, and the name in the invitation.
     pub code: str
@@ -215,8 +228,11 @@ pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job =
 /// A film, or a complete show.
 pub struct Work { pub name: str, pub first: Item, pub show: bool, pub ids: Vec<i64>, pub facts: str, pub seen: i64 }
 
+/// The address of the details of a work.
+pub fn page_of(w: Work) -> str { address_of(if w.first.season.is_some() { .Show(w.first.id) } else { .Film(w.first.id) }) }
+
 pub fn film_work(i: Item) -> Work {
-    Work { name: name_of(i), first: i.clone(), show: false, ids: [i.id], facts: if i.resume_ms > 0 { "${length_of(i.duration_ms - i.resume_ms)} left" } else { facts_of(i) }, seen: seen_of(i) }
+    Work { name: i.title.clone(), first: i.clone(), show: false, ids: [i.id], facts: if i.year is .Some(y) { "$y" } else { length_of(i.duration_ms) }, seen: seen_of(i) }
 }
 
 pub fn show_work(s: Series) -> Work {
@@ -231,7 +247,7 @@ pub fn show_work(s: Series) -> Work {
     let count = if n == 1 { "1 episode" } else { "$n episodes" }
     Work {
         name: s.title.clone(), first: s.episodes[0].clone(), show: true, ids: [e.id for e in s.episodes]
-        facts: if seasons.len() > 1 { "${seasons.len()} seasons, $count" } else { count }
+        facts: if seasons.len() > 1 { "${seasons.len()} seasons" } else { count }
         seen: (finished * 100 / n).to_i64()
     }
 }
@@ -290,24 +306,107 @@ pub fn name_of(i: Item) -> str { if i.season is .Some(_) { "${i.title} ${code_of
 pub fn length_of(ms: i64) -> str {
     let minutes = std.num.max((ms + 30_000) / 60_000, 1)
     if minutes < 60 { return "$minutes min" }
-    if minutes % 60 == 0 { "${minutes / 60} h" } else { "${minutes / 60} h ${minutes % 60} min" }
+    if minutes % 60 == 0 { "${minutes / 60} hr" } else { "${minutes / 60} hr ${minutes % 60} min" }
 }
 
-pub fn clock_of(ms: i64) -> str {
-    let s = ms / 1000
-    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+pub fn place_of(i: Item) -> str {
+    let .Some(s) = i.season else { return "" }
+    if s == 0 { "Special ${i.episode ?? 0}" } else { "Season $s, episode ${i.episode ?? 0}" }
 }
 
-pub fn facts_of(i: Item) -> str {
+/// The short facts next to each other under a title.
+pub fn facts_of(i: Item) -> Vec<str> {
     let parts: Vec<str> = []
-    if i.year is .Some(y) { parts.push("$y") }
+    if i.season.is_some() { parts.push(place_of(i)) }
     if i.episode_name.len() > 0 { parts.push(i.episode_name.clone()) }
-    parts.push(length_of(i.duration_ms))
-    if i.height >= 2000 { parts.push("4K") } else if i.height >= 700 { parts.push("HD") }
-    std.text.join(parts, ", ")
+    if i.season.is_none() && i.year is .Some(y) { parts.push("$y") }
+    parts.push(if i.resume_ms > 0 { "${length_of(i.duration_ms - i.resume_ms)} left" } else { length_of(i.duration_ms) })
+    if i.season.is_none() {
+        let genres = genres_of(i)
+        if genres.len() > 2 { genres.truncate(2) }
+        if genres.len() > 0 { parts.push(std.text.join(genres, ", ")) }
+    }
+    if i.height >= 2000 { parts.push("4K") }
+    parts
 }
 
 /// How much of the video the person watched, from 0 to 100.
 pub fn seen_of(i: Item) -> i64 {
     if i.duration_ms <= 0 { 0 } else { std.num.clamp((i.position_ms * 100 + i.duration_ms / 2) / i.duration_ms, 0, 100) }
+}
+
+/// Some works that help the person to decide.
+pub struct Shelf { pub name: str, pub works: Vec<Work> }
+
+/// A library with fewer works is easy to see at once.
+const SMALL: u64 = 12
+const LONGEST_SHELF: u64 = 40
+
+priv fn add_shelf(mut out: Vec<Shelf>, name: str, move works: Vec<Work>, order: Order) {
+    if works.len() == 0 { return }
+    sort_works(mut works, order)
+    if works.len() > LONGEST_SHELF { works.truncate(LONGEST_SHELF) }
+    out.push(Shelf { name: name.clone(), works: move works })
+}
+
+priv fn is_new_to(w: Work) -> bool { !w.first.finished && w.seen < 100 }
+
+/// The shelves of the first page. A suggestion is always a work that the person did not finish.
+pub fn shelves_of(h: Home) -> Vec<Shelf> {
+    let all = works_of(h)
+    let out: Vec<Shelf> = []
+    if h.up_next.len() > 0 { out.push(Shelf { name: "Keep watching", works: [film_work(i) for i in h.up_next] }) }
+    if all.len() < SMALL { add_shelf(mut out, "Everything", all, .Name); return out }
+    let works: Vec<Work> = [w.clone() for w in all if is_new_to(w)]
+    add_shelf(mut out, "Just added", [w.clone() for w in works], .Added)
+    add_shelf(mut out, "Under 90 minutes", [w.clone() for w in works if !w.show && w.first.duration_ms < 5_400_000], .Rating)
+    add_shelf(mut out, "Best rated", [w.clone() for w in works if w.first.rating > 0.0], .Rating)
+    add_shelf(mut out, "Shows", [w.clone() for w in all if w.show], .Name)
+    for g in genres_in(all) {
+        let same: Vec<Work> = [w.clone() for w in works if genres_of(w.first).contains(g)]
+        if same.len() >= 6 { add_shelf(mut out, g, same, .Rating) }
+    }
+    out
+}
+
+/// The genres of the library, by name.
+pub fn genres_in(works: [Work]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in works { for g in genres_of(w.first) { if !out.contains(g) { out.push(g.clone()) } } }
+    out.sort_by({ a, b => a.cmp(b) })
+    out
+}
+
+/// The work on the stage: its shelf, and its place on that shelf.
+pub fn stage_of(s: State, shelves: [Shelf]) -> Option<(u64, u64)> {
+    if shelves.len() == 0 { return .None }
+    let shelf = std.num.min(s.shelf, shelves.len() - 1)
+    .Some((shelf, shelves[shelf].works.find_index({ w => w.first.id == s.pick }) ?? 0))
+}
+
+/// The works that share a collection or two genres with the video `i`, best first.
+pub fn beside(h: Home, i: Item) -> Vec<Work> {
+    let mine = genres_of(i)
+    let out: Vec<Work> = []
+    let others: Vec<Work> = []
+    for w in works_of(h) {
+        if w.ids.contains(i.id) { continue }
+        if i.collection.len() > 0 && w.first.collection == i.collection { out.push(w.clone()); continue }
+        let same: u64 = 0
+        for g in genres_of(w.first) { if mine.contains(g) { same += 1 } }
+        if same > 1 { others.push(w.clone()) }
+    }
+    sort_works(mut out, .Year)
+    sort_works(mut others, .Rating)
+    for w in others { out.push(w.clone()) }
+    if out.len() > 20 { out.truncate(20) }
+    out
+}
+
+/// A name always gives the same colour.
+pub fn tint_of(name: str) -> u64 {
+    let n: u64 = 7
+    for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 360 }
+    // Names that are almost the same get colours that are not.
+    n * 137 % 360
 }

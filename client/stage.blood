@@ -1,0 +1,190 @@
+/// The first page. One film fills the stage, and the shelf below it has more films. The case of the
+/// film on the stage is open. This page does not move up or down.
+namespace bootleg_client
+
+priv const SPINE: f32 = 42.0
+priv const SPINE_GAP: f32 = 5.0
+
+/// The height of a closed case. A low window has a low shelf.
+priv fn tall_of(size: ui.Size) -> f32 { if is_phone(size) { std.f32.clamp(size.h * 0.2, 110.0, 166.0) } else { std.f32.clamp(size.h * 0.27, 110.0, 200.0) } }
+priv fn open_width(size: ui.Size) -> f32 { (tall_of(size) + 8.0) / 1.5 }
+
+/// How far a line of `long` points can move to the left.
+priv fn most_roll(long: f32, size: ui.Size) -> f32 { std.f32.max(long + side_of(size) * 2.0 - size.w, 0.0) }
+
+priv fn shelf_length(s: State, n: u64) -> f32 { (SPINE + SPINE_GAP) * (s.shelves[n].works.len() - 1).to_f32() + open_width(s.size) }
+
+/// About the width of the name of a shelf, with the space after it.
+priv fn tab_width(name: str) -> f32 { name.len().to_f32() * 7.3 + 20.0 }
+priv fn tabs_length(s: State) -> f32 {
+    let sum: f32 = 0.0
+    for x in s.shelves { sum += tab_width(x.name) }
+    sum
+}
+
+/// Puts the work `to` of the shelf `shelf` on the stage, and moves the shelf until its case is in view.
+priv fn set_stage(mut s: State, shelf: u64, to: u64) {
+    let new = shelf != s.shelf
+    s.held = false
+    s.shelf = shelf
+    s.pick = s.shelves[shelf].works[to].id
+    let side = side_of(s.size)
+    let left = (SPINE + SPINE_GAP) * to.to_f32()
+    let room = s.size.w - side * 2.0
+    let near = std.f32.min(100.0, room * 0.25)
+    if new { s.shelf_at = 0.0 }
+    s.shelf_at = std.f32.clamp(s.shelf_at, left + open_width(s.size) + near - room, std.f32.max(left - near, left + open_width(s.size) + near - room))
+    s.shelf_at = std.f32.clamp(s.shelf_at, 0.0, most_roll(shelf_length(s, shelf), s.size))
+    let before: f32 = 0.0
+    for n in 0..shelf { before += tab_width(s.shelves[n].name) }
+    s.tabs_at = std.f32.clamp(before - room * 0.3, 0.0, most_roll(tabs_length(s), s.size))
+}
+
+/// Moves the shelf, or the names of the shelves, as the hand does.
+pub fn roll(mut s: State, tabs: bool, by: f32) {
+    let .Some(at) = stage_at(s) else { return }
+    s.held = true
+    if tabs { s.tabs_at = std.f32.clamp(s.tabs_at + by, 0.0, most_roll(tabs_length(s), s.size)) }
+    else { s.shelf_at = std.f32.clamp(s.shelf_at + by, 0.0, most_roll(shelf_length(s, at.0), s.size)) }
+}
+
+/// What a finger at `y` moves to the side: `true` for the names of the shelves, `false` for the shelf.
+pub fn rolls_at(s: State, y: f32) -> Option<bool> {
+    if s.sign.open || s.pages.len() > 0 || s.shelves.is_empty() { return .None }
+    let shelf = s.size.h - s.under - tall_of(s.size) - 30.0
+    if y > shelf { .Some(false) } else if y > shelf - 44.0 { .Some(true) } else { .None }
+}
+
+/// The colours of the film on the full page, and its picture at the top.
+priv fn backdrop(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let fade = v.style(ui.Style { fade_enter: true, fade_exit: true })
+    let glow = picture_of(s, glow_key(id))
+    if !glow.is_none() { let key = "glow-$id"; v.image_styled(key, size, glow, fade) }
+}
+
+priv fn scene(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size, high: f32) {
+    let fade = v.style(ui.Style { fade_enter: true, fade_exit: true })
+    if is_phone(size) {
+        let tall = picture_of(s, tall_key(id))
+        if !tall.is_none() { let key = "tall-$id"; v.image_styled(key, ui.Size { w: size.w, h: size.w * 1.25 }, tall, fade) }
+        return
+    }
+    let picture = picture_of(s, scene_key(id))
+    if picture.is_none() { return }
+    let w = high * 16.0 / 9.0
+    let key = "scene-$id"; v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: high }, justify: if w < size.w { .End } else { .Start } }) { mut v => v.image_styled("picture", ui.Size { w, h: high }, picture, fade) }
+}
+
+/// The large name, the facts and the plot.
+priv fn stage_words(mut v: ui.View<Msg>, name: str, facts: Vec<str>, plot: str, size: ui.Size) {
+    let phone = is_phone(size)
+    let long = name.len() > 18
+    let big: f32 = if phone { if long { 42.0 } else { 54.0 } } else if size.h < 600.0 { 46.0 } else if long { 58.0 } else { 76.0 }
+    let wide = std.f32.min(size.w - side_of(size) * 2.0, if long { 660.0 } else { 620.0 })
+    title(mut v, name, big, wide)
+    v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+    facts_line(mut v, facts, 14.0, QUIET)
+    v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+    v.col("plot", ui.Box { w: .Fixed { pt: std.f32.min(wide, 560.0) } }) { mut v => if plot.len() > 0 { prose(mut v, "text", plot, 15.0, TEXT) } }
+}
+
+priv fn play_word(i: Item) -> str { if i.resume_ms > 0 { "Resume" } else { "Play" } }
+
+priv fn draw_tonight(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let .Some(at) = stage_at(s) else { return }
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let w = s.shelves[at.0].works[at.1]
+    let .Some(first) = find_item(s.home, w.id) else { return }
+    let show: Option<Series> = if w.show { find_show(s.home, w.id) } else { .None }
+    let i = if show is .Some(x) { next_of(s.home, x) } else { first.clone() }
+    backdrop(mut v, s, w.id, size)
+    scene(mut v, s, w.id, size, size.h * 0.78)
+    v.col("front", ui.Box { justify: .End, pad: insets(0.0, 0.0, 0.0, s.under + (if phone { 10.0 } else { 24.0 })), ..ui.Box.fill() }) { mut v =>
+        let words = v.style(ui.Style { fade_enter: true })
+        let key = "words-${w.id}"; v.col(key, ui.Box { pad: ui.Insets.xy(side, 0.0), style: words }) { mut v =>
+            let plot = if !w.show && i.episode_plot.len() > 0 { i.episode_plot.clone() } else { plot_of(s, w.id) }
+            stage_words(mut v, w.name, if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, shorten(one_line(plot), if phone { 96 } else if size.h < 600.0 { 0 } else { 230 }), size)
+        }
+        v.row("actions", ui.Box { gap: 8.0, pad: insets(side, 20.0, side, 0.0) }) { mut v =>
+            button_as(mut v, "play", "play.fill", play_word(i), .Main, if phone { .Fill } else { .Hug }, if phone { 48.0 } else { 40.0 }, .Play { id: i.id, fresh: false })
+            button_as(mut v, "more", "", if w.show { "Episodes" } else { "Details" }, .Other, .Hug, if phone { 48.0 } else { 40.0 }, .Pick { id: w.id })
+        }
+        shelf_names(mut v, s, at.0, size)
+        shelf(mut v, s, at, size)
+    }
+    v.key(.Left, ui.Mods {}, .Along { by: -1 })
+    v.key(.Right, ui.Mods {}, .Along { by: 1 })
+    v.key(.Up, ui.Mods {}, .Down { by: -1 })
+    v.key(.Down, ui.Mods {}, .Down { by: 1 })
+    v.key(.Enter, ui.Mods {}, .Play { id: i.id, fresh: false })
+}
+
+/// A line that can be longer than the page. Its right edge is at the right edge of the page, thus its
+/// width gives the place of its left edge.
+priv fn track(mut v: ui.View<Msg>, key: str, left: f32, size: ui.Size, h: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: h }, justify: .End, style: clip }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed { pt: size.w - left }, h: .Fill, gap, align: .End }) { mut v => body(mut v) }
+    }
+}
+
+priv fn shelf_names(mut v: ui.View<Msg>, s: State, on: u64, size: ui.Size) {
+    let moved = v.spring("tabs-roll", s.tabs_at, if s.held { motion.INSTANT } else { motion.REFLOW })
+    v.spacer("space-tabs", .Fixed { pt: 1.0 }, .Fixed { pt: if is_phone(size) { 16.0 } else { 20.0 } })
+    track(mut v, "tabs", side_of(size) - moved, size, 34.0, 20.0) { mut v =>
+        for n in 0..s.shelves.len() {
+            let wide = v.measure_text(s.shelves[n].name, face(BOLD, 14.0)) + 1.0
+            v.col_at("tab", n, ui.Box { w: .Fixed { pt: wide }, gap: 4.0 }) { mut v =>
+                v.on_click(.Shelf { n })
+                v.describe_label(s.shelves[n].name)
+                write(mut v, "name", s.shelves[n].name, face(BOLD, 14.0), if n == on { INK } else { QUIET })
+                let st = v.style(ui.Style { bg: .Some(if n == on { PINK } else { CLEAR }), radius: 1.0 })
+                v.rect("under", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st })
+            }
+        }
+    }
+}
+
+priv fn shelf(mut v: ui.View<Msg>, s: State, at: (u64, u64), size: ui.Size) {
+    let moved = v.spring("shelf-roll", s.shelf_at, if s.held { motion.INSTANT } else { motion.REFLOW })
+    let tall = tall_of(size)
+    let works = s.shelves[at.0].works
+    v.spacer("space-shelf", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+    let key = "shelf-${at.0}"; track(mut v, key, side_of(size) - moved, size, tall + 8.0, SPINE_GAP) { mut v =>
+        for n in 0..works.len() { spine(mut v, s, n, works[n], n == at.1, tall) }
+    }
+    // A wheel or two fingers on the shelf.
+    v.on_input({ move e => match e.kind {
+        .Wheel { dx, dy, .. } => .Send(.Roll { by: if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy } }),
+        _ => .Pass,
+    } })
+}
+
+/// A closed case shows the middle of the poster. The open case shows the full poster.
+priv fn spine(mut v: ui.View<Msg>, s: State, n: u64, w: Work, chosen: bool, tall: f32) {
+    let hover = v.is_hovered(v.id_at("case", n))
+    let open_key = "open-$n"
+    let hover_key = "hover-$n"
+    let open = v.spring(open_key, if chosen { 1.0 } else { 0.0 }, motion.REFLOW)
+    let up = v.spring(hover_key, if hover && !chosen { 1.0 } else { 0.0 }, motion.SNAP)
+    let high = tall + 8.0 * open + 6.0 * up
+    let full = high / 1.5
+    let wide = between(SPINE, (tall + 8.0) / 1.5, open)
+    let radius = 5.0 + 2.0 * open
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(w.name), 0.6)), radius, clip_children: true })
+    v.stack_at("case", n, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: st }) { mut v =>
+        v.on_click(.Pick { id: w.id })
+        v.describe_label(w.name)
+        let picture = picture_of(s, poster_key(w.id))
+        if !picture.is_none() {
+            // The row ends at the right edge of the case. Half of the hidden part is on each side.
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.row("poster", ui.Box { w: .Fixed { pt: (full + wide) / 2.0 }, h: .Fill }) { mut v => v.image_styled("picture", ui.Size { w: full, h: high }, picture, v.style(ui.Style { fade_enter: true })) }
+            }
+        } else if open > 0.5 {
+            v.col("words", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => write(mut v, "name", w.name, face(BOLD, 15.0), INK) }
+        }
+        progress(mut v, wide, w.level)
+    }
+}

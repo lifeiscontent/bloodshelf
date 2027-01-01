@@ -10,7 +10,6 @@ priv fn draw_problem(s: State, mut v: web.View<Msg>) {
 /// The page for a person who is not signed in.
 pub fn draw_door(s: State, mut v: web.View<Msg>) {
     v.main(key: "door", class: "door") { v =>
-        v.div(class: "glass", decorative: true) { v => v.el("i") { _v => () } }
         v.section { v =>
             draw_brand(mut v)
             if s.first || (s.props.state == "setup" && s.route is .Join) { draw_setup(s, mut v) }
@@ -23,6 +22,8 @@ pub fn draw_door(s: State, mut v: web.View<Msg>) {
             else if s.second { draw_second(s, mut v) }
             else { draw_sign_in(s, mut v) }
         }
+        // A shelf without films, until the person is in.
+        v.div(class: "blank", decorative: true) { v => for n in 0..44u64 { v.el("i", class: if n == 23 { "lean" } else { "" }) { _v => () } } }
     }
 }
 
@@ -87,7 +88,7 @@ priv fn draw_join(s: State, mut v: web.View<Msg>) {
     }
 }
 
-priv fn initial_of(name: str) -> str { for c in name.chars() { let out = ""; out.push_char(c); return out }; "" }
+pub fn initial_of(name: str) -> str { for c in name.chars() { let out = ""; out.push_char(c); return out }; "" }
 
 priv fn word_of(role: str) -> str { match role { "owner" => "Owner", "guest" => "Guest", _ => "In this home" } }
 
@@ -100,7 +101,7 @@ priv fn idle_words(seconds: i64) -> str {
 pub fn draw_account(s: State, mut v: web.View<Msg>) {
     let owner = s.me.role == "owner"
     v.section(key: "account", class: "sheet") { v =>
-        v.h1 { v => v.text("Who watches?") }
+        v.h1 { v => v.text("Who is watching?") }
         v.ul(class: "faces") { v =>
             for p in s.people {
                 if p.need == "never" { continue }
@@ -108,9 +109,9 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
                     v.el("button", class: "face") { v =>
                         v.attr("type", "button")
                         if p.id == s.me.person { v.aria(.Current("true")) } else { v.on_click(.Change(p.clone())) }
-                        v.span(class: "initial", decorative: true) { v => v.text(initial_of(p.name)) }
+                        draw_face(p.name, mut v)
                         v.span { v => v.text(p.name) }
-                        v.span(class: "facts") { v => v.text(if p.id == s.me.person { "Watches now" } else if p.has_pin { "PIN" } else { "" }) }
+                        v.span(class: "facts") { v => v.text(if p.id == s.me.person { "Watching now" } else if p.has_pin { "PIN" } else { "" }) }
                     }
                 }
             }
@@ -149,7 +150,7 @@ priv fn draw_people(s: State, mut v: web.View<Msg>) {
 }
 
 priv fn draw_safety(s: State, mut v: web.View<Msg>) {
-    v.h2 { v => v.text("Password and PIN") }
+    v.h2 { v => v.text("Signing in") }
     v.div(class: "actions") { v =>
         if s.me.has_password { v.button("password", "Change the password", .Open(.MyPassword), class: "plain") }
         v.button("my-pin", if s.me.has_pin { "Change the PIN" } else { "Add a PIN" }, .Open(.MyPin), class: "plain")

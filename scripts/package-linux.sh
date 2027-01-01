@@ -8,5 +8,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sh scripts/build.sh "$work/$name"
 cp LICENSE README.md "$work/$name/"
+cp fonts/OFL.txt "$work/$name/InstrumentSans-LICENSE.txt"
 tar -czf "$out/$name.tar.gz" -C "$work" "$name"
 echo "ok: $out/$name.tar.gz"

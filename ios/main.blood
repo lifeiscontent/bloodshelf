@@ -20,7 +20,7 @@ priv const ANSWER: u32 = 1005
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
-priv enum Swipe { None, Down, Rack { n: u64 }, Edge }
+priv enum Swipe { None, Down, Roll { tabs: bool }, Edge }
 
 priv struct App {
     s: bootleg_client.State
@@ -73,7 +73,7 @@ pub fn work(ticket: u64) -> u64 {
     }
 }
 
-/// A finger that moves to the side moves a row of cards, or goes back from the left edge. The result
+/// A finger that moves to the side moves a shelf, or goes back from the left edge. The result
 /// is true when the page must not move.
 priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
     let began = ui.engine.wheel_phase(mods) is .Began
@@ -81,15 +81,14 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
         a.far = 0.0
         a.swipe = .Down
         if std.f32.abs(dx) > std.f32.abs(dy) {
-            let moved = a.surface.window.scroll_of(bootleg_client.home_place())
             if a.s.pages.len() > 0 && a.down_x < 30.0 { a.swipe = .Edge }
-            else if bootleg_client.rack_at(a.s, a.down_y, moved) is .Some(n) { a.swipe = .Rack { n } }
+            else if bootleg_client.rolls_at(a.s, a.down_y) is .Some(tabs) { a.swipe = .Roll { tabs } }
         }
     }
     a.far += dx
     match a.swipe {
-        .Rack { n } => {
-            bootleg_client.slide(mut a.s, n, dx)
+        .Roll { tabs } => {
+            bootleg_client.roll(mut a.s, tabs, 0.0 - dx)
             a.surface.window.invalidate()
             true
         },
@@ -134,9 +133,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
     if !a.fonts {
         a.fonts = true
-        for f in [(bootleg_client.HEAVY, "AvenirNext-Heavy", 3u64), (bootleg_client.BOLD, "AvenirNext-Bold", 2u64), (bootleg_client.MEDIUM, "AvenirNext-Medium", 1u64)] {
-            let _ = ui.WindowHost.font(handle, f.0.to_u64(), std.bytes.of_str(f.1), f.2)
-        }
+        for f in bootleg_client.FACES { let _ = ui.WindowHost.font(handle, f.0.to_u64(), std.bytes.of_str(f.1), f.2.to_u64()) }
     }
     if ev.kind == SPACE {
         a.s.over = ev.a.to_f32() / 16.0

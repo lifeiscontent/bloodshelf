@@ -33,7 +33,10 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     s.loaded = false
-    s.starts.clear()
+    s.shelf = 0
+    s.pick = 0
+    s.shelf_at = 0.0
+    s.tabs_at = 0.0
     l.asked = std.Set.new()
     l.to.turn += 1
     l.to.person = s.me
@@ -168,12 +171,12 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
 }
 
 /// The app keeps about this number of pictures. A poster uses almost 1 MB.
-priv const MOST_PICTURES: u64 = 240
+priv const MOST_PICTURES: u64 = 140
 
 /// Drops the pictures and the texts of `ids`, thus the app asks for them again.
 priv fn forget(mut s: State, album: Album, mut l: Line, ids: Vec<i64>) needs { ui.WindowHost } {
     for id in ids {
-        for key in [poster_key(id), wide_key(id), still_key(id), scene_key(id), tall_key(id)] {
+        for key in [poster_key(id), wide_key(id), still_key(id), scene_key(id), tall_key(id), glow_key(id)] {
             let old: Option<Loaded> = s.pictures.remove(key)
             if old is .Some(p) { album.drop(p.image) }
             let _ = l.asked.remove(key)
@@ -220,11 +223,18 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
 pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let size = w.vp()
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let home_at = if top is .None { w.scroll_of(home_place()) } else { s.home_at }
     let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else { s.wall_at }
-    if size == s.size && std.f32.abs(home_at - s.home_at) < 160.0 && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
+    let low = match top {
+        .Some(.Details { id }) => w.scroll_of(details_place(id)) > 60.0,
+        .Some(.Show { id }) => w.scroll_of(details_place(id)) > 60.0,
+        _ => false,
+    }
+    if low != s.low {
+        s.low = low
+        w.invalidate()
+    }
+    if size == s.size && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
     s.size = size
-    s.home_at = home_at
     s.wall_at = wall_at
     w.invalidate()
 }

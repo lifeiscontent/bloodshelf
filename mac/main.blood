@@ -76,13 +76,12 @@ pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc
     code
 }
 
-priv fn open_window(hidden: bool, size: ui.Size) -> ui.Window needs { ui.WindowHost } {
+/// `fonts` is the directory with the faces.
+priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
     let sh = ui.Window.open(size.w, size.h, "Bootleg", ui.tokens.Theme.Dark, mode)
     if sh.is_open() {
-        let _ = sh.font(bootleg_client.HEAVY, "Avenir Next Heavy", 3u8)
-        let _ = sh.font(bootleg_client.BOLD, "Avenir Next", 2u8)
-        let _ = sh.font(bootleg_client.MEDIUM, "Avenir Next", 1u8)
+        for f in bootleg_client.FACES { let _ = sh.font(f.0, "$fonts/${f.1}.ttf", f.2) }
     }
     sh
 }
@@ -90,7 +89,7 @@ priv fn open_window(hidden: bool, size: ui.Size) -> ui.Window needs { ui.WindowH
 priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.Host } {
     let hidden = start.hidden
     let script = start.script
-    let sh = open_window(hidden, start.size)
+    let sh = open_window(hidden, start.size, find_fonts())
     if !sh.is_open() { return 2 }
     let album = bootleg_client.Album { host: sh.core.host_handle() }
     let s = bootleg_client.State {}

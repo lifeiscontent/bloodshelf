@@ -1,0 +1,168 @@
+/// The page that asks for the server, and for a name and a password.
+namespace bootleg_client
+
+priv fn sign_form() -> ui.Id { ui.key("root").child("sign").child("form") }
+priv fn password_place() -> ui.Id { sign_form().child("password").child("field") }
+
+/// The field that gets the keyboard when the page opens.
+pub fn first_field(s: State) -> ui.Id {
+    if s.sign.open {
+        if !s.sign.closed { return sign_form().child("address") }
+        if s.sign.coded && s.sign.code.trim().is_empty() { return sign_form().child("code") }
+        return if s.sign.name.trim().is_empty() { sign_form().child("name-field") } else { password_place() }
+    }
+    if s.pages.len() > 0 {
+        if s.pages[s.pages.len() - 1] is .Match { .. } { return match_place() }
+        if s.pages[s.pages.len() - 1] is .Form { .. } { return form_field(!s.form.one.is_empty() && s.form.two.is_empty()) }
+    }
+    search_place(s)
+}
+
+/// The message for new text in the field at `place`. A phone needs it, because UIKit sends the text of the
+/// whole field.
+pub fn typed(s: State, place: ui.Id, move text: str) -> Option<Msg> {
+    if place.is_none() { return .None }
+    if place == sign_form().child("address") { return .Some(.Address { text }) }
+    if place == sign_form().child("name-field") { return .Some(.Name { text }) }
+    if place == password_place() { return .Some(.Password { text }) }
+    if place == sign_form().child("code") { return .Some(.Code { text }) }
+    if place == form_field(false) { return .Some(.One { text }) }
+    if place == form_field(true) { return .Some(.Two { text }) }
+    if place == match_place() { return .Some(.FixName { text }) }
+    if place == search_place(s) { return .Some(.Search { text }) }
+    .None
+}
+
+/// The style of a field. Without text, the field shows its hint in a weaker colour.
+priv fn field_style(text: str) -> ui.Style {
+    ui.Style { bg: .Some(LIFT), radius: 11.0, border_w: 1.0, border: .Some(ui.Color.srgb(255, 255, 255, 0.4)), pressed_border: .Some(INK), pad: ui.Insets.xy(14.0, 11.0), color: .Some(if text.is_empty() { ui.Color.over_srgb(LIFT, QUIET, 0.7) } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, 16.0) }
+}
+
+/// What a secret field changes.
+@derive(Copy)
+priv enum Into { Password, One, Two }
+
+/// A field that shows a dot for each letter. The field draws its text and its caret with no colour, and
+/// the dots are above it.
+priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: Into, move enter: Msg) {
+    let clear = ui.Color.srgb(255, 255, 255, 0.0)
+    let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field_style(text) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } }) { mut v =>
+        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: hidden }, { move text => match into { .Password => .Password { text }, .One => .One { text }, .Two => .Two { text } } })
+        v.on_key(.Enter, ui.Mods {}, move enter)
+        let dots: Vec<str> = []
+        for _ in 0..std.num.min(text.len(), 34) { dots.push("•") }
+        v.row("dots", ui.Box { h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 15.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            write(mut v, "text", std.text.join(dots, ""), face(BOLD, 18.0), INK)
+        }
+    }
+}
+
+/// The server wants the code of the second step.
+priv fn is_second(s: Sign) -> bool { s.way == .SignIn && s.coded }
+
+priv fn go_text(s: Sign) -> str {
+    if !s.closed { return "Connect" }
+    match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account" }
+}
+
+priv fn sign_title(s: State, here: bool) -> str {
+    if !s.sign.closed { return if here { "Put your films on the shelf" } else { "Find your server" } }
+    match s.sign.way { .Setup => "Make your account", .Join => "You are invited", .SignIn => if s.sign.coded { "One more step" } else { "Sign in" } }
+}
+
+priv fn sign_lead(s: State, here: bool) -> str {
+    if here {
+        if s.sign.busy { return "Bootleg looks at your videos. A large library can take some minutes." }
+        return if s.own.folder.is_empty() { "Choose the folder with your films and shows. This Mac plays them, and your other devices can too." } else { s.own.folder.clone() }
+    }
+    if !s.sign.closed { return "Type the address that the server shows when it starts." }
+    match s.sign.way {
+        .Setup => if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server. You can invite other people later." },
+        .Join => "Ask the owner of the server for the code.",
+        .SignIn => if s.sign.coded { "Type the code from your authenticator app, or a recovery code." } else { "" },
+    }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str) {
+    v.spacer("space-$key", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+    write(mut v, key, text, face(MEDIUM, 14.0), INK)
+}
+
+priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let here = s.own.able && !s.own.elsewhere && !s.sign.closed
+    let wide = std.f32.min(size.w - 40.0, 336.0)
+    // A phone shows its keyboard over the shelf.
+    let low = if is_phone(size) { size.h * 0.34 } else { std.f32.clamp(size.h * 0.22, 90.0, 190.0) }
+    // The keyboard of a phone can take the space of the shelf. About the height of the form:
+    let fields: u64 = (if !s.sign.closed && !here { 1 } else { 0 }) + (if s.sign.closed && s.sign.coded { 1 } else { 0 }) + (if s.sign.closed && !is_second(s.sign) { 2 } else { 0 })
+    let high = 290.0 + fields.to_f32() * 84.0 + (if s.sign.note.len() > 0 { 50.0 } else { 0.0 })
+    let fits = high + low * 0.9 <= size.h - s.over
+    if fits { blank_shelf(mut v, size) }
+    v.col("sign", ui.Box { align: .Center, justify: if fits { .Center } else { .Start }, pad: insets(20.0, s.over + 16.0, 20.0, if fits { low } else { 0.0 }), ..ui.Box.fill() }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
+            if fits || !is_phone(size) { v.row("brand", ui.Box { align: .Center, gap: 9.0, pad: insets(0.0, 0.0, 0.0, 12.0) }) { mut v =>
+                mark(mut v, 18.0)
+                write(mut v, "name", "Bootleg", face(BOLD, 15.0), INK)
+            } }
+            title(mut v, sign_title(s, here), if s.sign.closed && s.sign.way == .SignIn { 56.0 } else { 46.0 }, wide)
+            let lead = sign_lead(s, here)
+            if lead.len() > 0 {
+                v.spacer("space-lead", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+                prose(mut v, "lead", lead, 14.5, QUIET)
+            }
+            if !s.sign.closed && !here {
+                label(mut v, "address-label", "Address")
+                v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.address)) }, { move text => .Address { text } })
+                v.on_key(.Enter, ui.Mods {}, .Connect)
+            }
+            if s.sign.closed {
+                if s.sign.coded {
+                    label(mut v, "code-label", match s.sign.way { .Setup => "Setup code", .Join => "Invitation code", .SignIn => "Code" })
+                    v.field("code", if is_second(s.sign) { "123456" } else { "K7QF-29XM-T4BW" }, s.sign.code, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                }
+                if !is_second(s.sign) {
+                    label(mut v, "name-label", "Name")
+                    v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                    label(mut v, "password-label", if s.sign.way == .SignIn { "Password" } else { "New password, 8 characters or more" })
+                    secret_field(mut v, "password", "Password", s.sign.password, .Password, .Connect)
+                }
+            }
+            if s.sign.note.len() > 0 { notice(mut v, s.sign.note) }
+            v.spacer("space-go", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+            if here {
+                let new = s.own.folder.is_empty()
+                button_as(mut v, "connect", "", if s.sign.busy { "Opening" } else if new { "Choose a folder" } else { "Open" }, .Main, .Fill, 44.0, if new { .Folder } else { .Connect })
+            } else { button_as(mut v, "connect", "", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, .Main, .Fill, 44.0, .Connect) }
+            v.spacer("space-other", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+            if here && !s.own.folder.is_empty() && !s.sign.busy { other_way(mut v, "folder", "Choose a different folder", .Folder) }
+            if is_second(s.sign) { other_way(mut v, "way", "Start again", .Way { way: .SignIn }) }
+            else if s.sign.closed && s.sign.way == .SignIn { other_way(mut v, "way", "I have an invitation", .Way { way: .Join }) }
+            if s.sign.closed && s.sign.way == .Join { other_way(mut v, "way", "Sign in with a password", .Way { way: .SignIn }) }
+            if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { other_way(mut v, "way", "Cancel", .Stay) }
+            if s.sign.closed && (s.sign.way != .Setup || s.sign.coded) { other_way(mut v, "other", "Use a different server", .Change) }
+            if here && !s.sign.busy { other_way(mut v, "other", "Use a different server", .Elsewhere { yes: true }) }
+            if s.own.able && s.own.elsewhere && !s.sign.closed { other_way(mut v, "other", "Use the library on this Mac", .Elsewhere { yes: false }) }
+        }
+    }
+}
+
+/// A less important action, as text.
+priv fn other_way(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(text)
+        let st = v.style(ui.Style { font: face(MEDIUM, 14.0), color: .Some(QUIET), hover_color: .Some(INK), inherit_hover: true })
+        v.text("text", text, st)
+    }
+}
+
+/// What went wrong.
+priv fn notice(mut v: ui.View<Msg>, text: str) {
+    v.spacer("space-note", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+    v.col("note-place", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 10.0), style: v.style(ui.Style { bg: .Some(PINK.with_alpha(0.15)), radius: 11.0 }) }) { mut v =>
+        write(mut v, "note", text, ui.Font { line_height: 20.0, ..face(MEDIUM, 14.0) }, INK)
+    }
+}

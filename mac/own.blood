@@ -13,6 +13,14 @@ priv const TERMINATE: i32 = 15
 /// The files of the server inside the app.
 pub struct Parts { pub server: str, pub web: str }
 
+/// The directory with the faces of the letters. A program that is not in an app uses those of the project.
+pub fn find_fonts() -> str needs { std.sys.Process, std.sys.Env } {
+    let found: Option<str> = try std.sys.Process.self_path()
+    let path = found ?? ""
+    let place: Option<u64> = try path.find("/Contents/MacOS/")
+    if place is .Some(end) { "${path[0..end]}/Contents/Resources" } else { std.sys.Env.var("BOOTLEG_FONTS") ?? "fonts" }
+}
+
 /// Finds the server inside the app. A program that is not in an app has none.
 pub fn find_parts() -> Option<Parts> needs { std.sys.Process, std.sys.Fs } {
     let found: Option<str> = try std.sys.Process.self_path()

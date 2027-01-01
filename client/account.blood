@@ -77,7 +77,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .MyPin => Asks { title: "Your PIN", lead: "A PIN stops other people who use the same device. It has 4 to 8 digits.", button: "Save PIN", labels: ["Password", "New PIN"], hidden: true },
         .NoPin => Asks { title: "Remove your PIN", lead: "", button: "Remove PIN", labels: ["Password"], hidden: true },
         .Pin { .. } => Asks { title: "PIN for $name", lead: "It has 4 to 8 digits.", button: "Save PIN", labels: ["New PIN"], hidden: true },
-        .Add => Asks { title: "Add a person", lead: "A person without a password watches on the devices of your home. This is good for children.", button: "Add", labels: ["Name"], hidden: false },
+        .Add => Asks { title: "Add a person", lead: "They get their own watch positions. They need no password on the devices of your home.", button: "Add", labels: ["Name"], hidden: false },
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
         .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
@@ -150,55 +150,57 @@ priv fn form_place() -> ui.Id { ui.key("root").child("form").child("sheet") }
 pub fn form_field(second: bool) -> ui.Id { form_place().child(if second { "two" } else { "one" }).child("field") }
 
 priv fn text_field(mut v: ui.View<Msg>, key: str, name: str, text: str, second: bool) {
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } }) { mut v =>
         let st = v.style(field_style(text))
-        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => if second { .Two { text } } else { .One { text } } })
+        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: st }, { move text => if second { .Two { text } } else { .One { text } } })
         v.on_key(.Enter, ui.Mods {}, .Submit)
     }
 }
 
-/// A page with one question. Each letter makes the vial fuller.
+/// A page with one question.
 priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
     let a = asks_of(s, ask)
     let phone = is_phone(size)
-    let id = match ask { .Unlock { id } | .Pin { id } | .Remove { id } => id, _ => s.me }
-    let letters = std.num.min(s.form.one.len() + s.form.two.len(), 12).to_f32()
-    v.row("form", ui.Box { justify: .Center, align: if phone { .Start } else { .Center }, gap: 70.0, pad: ui.Insets { left: 20.0, top: if phone { s.over + 80.0 } else { 20.0 }, right: 20.0, bottom: 20.0, specified: true }, ..ui.Box.fill() }) { mut v =>
-        if !phone { tube(mut v, "vial", 110.0, 290.0, tint_of(id), 0.15 + 0.055 * letters) }
-        v.col("sheet", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 380.0) }, gap: 9.0 }) { mut v =>
-            write(mut v, "title", a.title, ui.Font { line_height: 40.0, ..face(HEAVY, 34.0) }, LABEL)
-            if a.lead.len() > 0 { write(mut v, "lead", a.lead, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
-            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-            if ask == .ConfirmSecond { draw_secret(mut v, s.account.second) }
+    let wide = std.f32.min(size.w - 40.0, 416.0)
+    let inside = if phone { 0.0f32 } else { 28.0f32 }
+    v.col("form", ui.Box { justify: if phone { .Start } else { .Center }, align: .Center, pad: insets(20.0, s.over + (if phone { 76.0 } else { 40.0 }), 20.0, 20.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(if phone { ui.Style {} } else { ui.Style { bg: .Some(LIFT), radius: 20.0, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.5 } })
+        v.col("sheet", ui.Box { w: .Fixed { pt: wide }, gap: 8.0, pad: ui.Insets.all(inside), style: st }) { mut v =>
+            write(mut v, "title", a.title, ui.Font { line_height: 29.0, ..face(BOLD, 23.0) }, INK)
+            if a.lead.len() > 0 { prose(mut v, "lead", a.lead, 14.5, QUIET) }
+            if ask == .ConfirmSecond { draw_secret(mut v, s.account.second, wide - inside * 2.0) }
             if ask == .Recovery { draw_recovery(mut v, s.account.recovery) }
             for n in 0..a.labels.len() {
-                let (label, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
-                write(mut v, label, a.labels[n], face(BOLD, 14.0), LABEL)
+                let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
+                label(mut v, name, a.labels[n])
                 if a.hidden { secret_field(mut v, key, a.labels[n], text, if n == 0 { .One } else { .Two }, .Submit) } else { text_field(mut v, key, a.labels[n], text, n == 1) }
             }
-            if s.form.note.len() > 0 { write(mut v, "note", s.form.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
-            if ask == .Invited { write(mut v, "code", s.account.code, face(HEAVY, 34.0), LABEL) }
-            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            if s.form.note.len() > 0 { notice(mut v, s.form.note) }
+            if ask == .Invited {
+                v.row("code-place", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets.xy(12.0, 16.0), style: v.style(ui.Style { bg: .Some(LIFT2), radius: 14.0 }) }) { mut v => write(mut v, "code", s.account.code, face(BOLD, 24.0), INK) }
+            }
+            v.row("actions", ui.Box { gap: 8.0, justify: .End, pad: insets(0.0, 14.0, 0.0, 0.0) }) { mut v =>
                 if ask == .Invited || ask == .Recovery {
-                    pill(mut v, "done", a.button, true, .Back)
+                    button(mut v, "done", a.button, .Main, .Back)
                     return
                 }
-                pill(mut v, "go", if s.form.busy { "Wait" } else { a.button }, true, .Submit)
-                pill(mut v, "stop", "Cancel", false, .Back)
+                button(mut v, "stop", "Cancel", .Other, .Back)
+                button(mut v, "go", if s.form.busy { "Wait" } else { a.button }, .Main, .Submit)
             }
         }
     }
+    v.key(.Enter, ui.Mods {}, .Submit)
 }
 
 /// A QR code. It is dark on light in all themes, because some cameras cannot read the opposite.
-priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond) {
+priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond, wide: f32) {
     let count = new.picture.len()
     if count > 0 {
         // Each square has whole points, thus the picture is sharp. Four squares around it stay empty.
         let square = std.f32.floor(216.0 / (count + 8).to_f32())
         let side = square * (count + 8).to_f32()
-        v.col("picture", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: ui.Insets.xy(4.0 * square, 4.0 * square), style: v.style(ui.Style { bg: .Some(LABEL) }) }) { mut v =>
-            let dark = v.style(ui.Style { bg: .Some(NIGHT_C) })
+        v.row("middle", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.col("picture", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: ui.Insets.xy(4.0 * square, 4.0 * square), style: v.style(ui.Style { bg: .Some(INK), radius: 12.0 }) }) { mut v =>
+            let dark = v.style(ui.Style { bg: .Some(GROUND) })
             let light = v.style(ui.Style {})
             for y in 0..count {
                 let row = new.picture[y].clone()
@@ -211,9 +213,9 @@ priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond) {
                     }
                 }
             }
-        }
+        } }
     }
-    write(mut v, "key", in_fours(new.secret), ui.Font { line_height: 22.0, ..face(BOLD, 15.0) }, LABEL)
+    write(mut v, "key", in_fours(new.secret), ui.Font { line_height: 22.0, ..face(BOLD, 15.0) }, INK)
 }
 
 priv fn in_fours(text: str) -> str {
@@ -228,49 +230,56 @@ priv fn in_fours(text: str) -> str {
 priv fn draw_recovery(mut v: ui.View<Msg>, codes: Vec<str>) {
     for n in 0..codes.len() / 2 {
         v.row_ix(n, ui.Box { gap: 28.0 }) { mut v =>
-            write(mut v, "left", codes[2 * n], face(BOLD, 18.0), LABEL)
-            write(mut v, "right", codes[2 * n + 1], face(BOLD, 18.0), LABEL)
+            write(mut v, "left", codes[2 * n], face(BOLD, 18.0), INK)
+            write(mut v, "right", codes[2 * n + 1], face(BOLD, 18.0), INK)
         }
     }
 }
 
-priv struct Button { text: str, msg: Msg, solid: bool = false }
+priv struct Button { text: str, msg: Msg }
 
-/// Buttons beside each other. A phone has two in a row.
-priv fn buttons(mut v: ui.View<Msg>, key: str, all: [Button], phone: bool) {
-    let most = if phone { 2u64 } else { 8u64 }
-    v.col(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+/// Buttons beside each other. They go to a new line when there is no space.
+priv fn buttons(mut v: ui.View<Msg>, key: str, all: [Button], wide: f32) {
+    v.col(key, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
         let n: u64 = 0
         while n < all.len() {
-            let end = std.num.min(n + most, all.len())
-            v.row_ix(n, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                for i in n..end { v.row_ix(i, ui.Box { w: .Hug }) { mut v => pill(mut v, "button", all[i].text, all[i].solid, all[i].msg.clone()) } }
+            let end = n
+            let used: f32 = 0.0
+            while end < all.len() && (end == n || used + all[end].text.len().to_f32() * 7.2 + 24.0 <= wide) {
+                used += all[end].text.len().to_f32() * 7.2 + 30.0
+                end += 1
             }
+            v.row_ix(n, ui.Box { w: .Hug, gap: 6.0 }) { mut v => for i in n..end { let key = "button-$i"; button(mut v, key, all[i].text, .Small, all[i].msg.clone()) } }
             n = end
         }
     }
 }
 
-/// A device or a person, with what you can do.
-priv fn line(mut v: ui.View<Msg>, key: str, n: u64, name: str, facts: str, all: [Button], phone: bool) {
-    let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0 })
-    let pad = ui.Insets.xy(18.0, 14.0)
-    if phone {
-        v.col_at(key, n, ui.Box { w: .Fill, gap: 12.0, pad, style: st }) { mut v =>
-            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                write(mut v, "name", name, face(BOLD, 16.0), LABEL)
-                write(mut v, "facts", facts, face(MEDIUM, 13.5), SOFT)
+priv struct Row { name: str, facts: str = "", face: bool = false, all: Vec<Button> = [] }
+
+/// Rows in one panel, with a line between them.
+priv fn panel(mut v: ui.View<Msg>, name: str, rows: [Row], wide: f32, phone: bool) {
+    v.spacer("space-$name", .Fixed { pt: 1.0 }, .Fixed { pt: 22.0 })
+    write(mut v, "title-$name", name, face(BOLD, 16.0), INK)
+    v.spacer("gap-$name", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
+    v.col("panel-$name", ui.Box { w: .Fixed { pt: wide }, style: v.style(ui.Style { bg: .Some(LIFT), radius: 14.0, clip_children: true }) }) { mut v =>
+        for n in 0..rows.len() {
+            let r = rows[n]
+            if n > 0 { v.rect("line-$n", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(LIFT2) }) }) }
+            // A phone has the buttons below the words when they are long.
+            let below = phone && r.all.len() > 1
+            v.col_at("row", n, ui.Box { gap: 10.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+                v.row("top", ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
+                    if r.face { avatar(mut v, "face", r.name, 32.0) }
+                    v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        write(mut v, "name", r.name, face(BOLD, 15.0), INK)
+                        if r.facts.len() > 0 { prose(mut v, "facts", r.facts, 13.5, QUIET) }
+                    }
+                    if !below && r.all.len() > 0 { buttons(mut v, "buttons", r.all, wide) }
+                }
+                if below { buttons(mut v, "buttons", r.all, wide - 32.0) }
             }
-            if all.len() > 0 { buttons(mut v, "buttons", all, true) }
         }
-        return
-    }
-    v.row_at(key, n, ui.Box { w: .Fill, align: .Center, gap: 12.0, pad, style: st }) { mut v =>
-        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            write(mut v, "name", name, face(BOLD, 16.0), LABEL)
-            write(mut v, "facts", facts, face(MEDIUM, 13.5), SOFT)
-        }
-        if all.len() > 0 { buttons(mut v, "buttons", all, false) }
     }
 }
 
@@ -302,45 +311,82 @@ priv fn person_buttons(s: State, p: Person) -> Vec<Button> {
 /// Tells if this person has an account page. A child without a password has none.
 priv fn has_account(s: State) -> bool { s.account.state == "open" || s.account.has_password }
 
-priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    let phone = is_phone(size)
-    let side = if phone { 20.0 } else { std.f32.max((size.w - 820.0) / 2.0, SIDE) }
-    let signed = s.account.state == "in"
-    let name = if find_me(s) is .Some(p) { p.name.clone() } else { "" }
-    v.scroll("account", ui.Box.fill()) { mut v =>
-        v.col("all", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: side, top: s.over + 78.0, right: side, bottom: 50.0 + s.under, specified: true } }) { mut v =>
-            write(mut v, "title", if signed { name } else { "Accounts" }, face(HEAVY, if phone { 36.0 } else { 50.0 }), LABEL)
-            if signed {
-                let mine: Vec<Button> = [Button { text: "Change password", msg: .Ask { ask: .Password } }, Button { text: if s.account.has_pin { "Change PIN" } else { "Set a PIN" }, msg: .Ask { ask: .MyPin } }]
-                if s.account.has_pin { mine.push(Button { text: "Remove PIN", msg: .Ask { ask: .NoPin } }) }
-                mine.push(if s.account.has_second { Button { text: "Turn off the second step", msg: .Ask { ask: .NoSecond } } } else { Button { text: "Add a second step", msg: .Ask { ask: .Second } } })
-                mine.push(Button { text: "Sign out", msg: .Change })
-                buttons(mut v, "mine", mine, phone)
-            } else {
-                write(mut v, "lead", "This server has no sign-in, and only its own computer can use it. Make an account to invite other people and to use other devices.", ui.Font { line_height: 23.0, ..face(MEDIUM, 16.0) }, SOFT)
-                buttons(mut v, "mine", [Button { text: "Make your account", msg: .Own, solid: true }], phone)
-            }
-            if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), LABEL) }
-            if signed {
-                v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
-                write(mut v, "devices", "Devices", face(HEAVY, 22.0), LABEL)
-                for n in 0..s.account.devices.len() {
-                    let d = s.account.devices[n]
-                    let all: Vec<Button> = if d.here { [] } else { [Button { text: "Sign out", msg: .Do { order: .SignOut { id: d.id } } }] }
-                    line(mut v, "device", n, d.name, if d.here { "This device" } else { idle_text(d.idle) }, all, phone)
+/// The people of the server, as tiles. The one who watches now has a ring.
+priv fn faces(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
+    let me = if find_me(s) is .Some(p) { p.id } else { 0i64 }
+    let size: f32 = if phone { 88.0 } else { 96.0 }
+    let most = std.num.max(((wide + 20.0) / (size + 20.0)).to_u64(), 1)
+    let n: u64 = 0
+    while n < s.people.len() {
+        let end = std.num.min(n + most, s.people.len())
+        v.row_ix(n, ui.Box { gap: 20.0, pad: insets(5.0, 14.0, 0.0, 4.0) }) { mut v =>
+            for i in n..end {
+                let p = s.people[i]
+                let up = v.spring("up-$i", if v.is_hovered(v.id_at("person", i)) { 1.04 } else { 1.0 }, motion.SNAP)
+                v.col_at("person", i, ui.Box { w: .Fixed { pt: size }, align: .Center, gap: 2.0 }) { mut v =>
+                    v.on_click(.Person { id: p.id })
+                    v.describe_label("Watch as ${p.name}")
+                    let ring = v.style(ui.Style { scale: up, radius: size * 0.21 + 5.0, border_w: if p.id == me { 2.0 } else { 0.0 }, border: .Some(PINK) })
+                    v.row("tile", ui.Box { w: .Fixed { pt: size + 10.0 }, h: .Fixed { pt: size + 10.0 }, align: .Center, justify: .Center, style: ring }) { mut v => avatar(mut v, "face", p.name, size) }
+                    v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+                    write(mut v, "name", p.name, face(BOLD, 14.0), INK)
+                    write(mut v, "facts", if p.id == me { "Watching now" } else if p.has_pin { "PIN" } else { " " }, face(REGULAR, 13.0), QUIET)
                 }
             }
-            if s.account.role == "owner" {
-                v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
-                write(mut v, "people", "People", face(HEAVY, 22.0), LABEL)
-                for n in 0..s.people.len() { line(mut v, "person", n, s.people[n].name, if signed { facts_of_person(s.people[n]) } else { "" }, person_buttons(s, s.people[n]), phone) }
+        }
+        n = end
+    }
+}
+
+priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let phone = is_phone(size)
+    let wide = std.f32.min(size.w - side_of(size) * 2.0, 680.0)
+    let side = (size.w - wide) / 2.0
+    let signed = s.account.state == "in"
+    v.scroll("account", ui.Box.fill()) { mut v =>
+        v.col("all", ui.Box { w: .Fill, gap: 8.0, pad: insets(side, s.over + BAR + (if phone { 18.0 } else { 38.0 }), side, 60.0 + s.under) }) { mut v =>
+            write(mut v, "title", "Who is watching?", face(BOLD, 28.0), INK)
+            faces(mut v, s, wide, phone)
+            if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), INK) }
+            if s.account.role == "owner" && has_account(s) {
+                panel(mut v, "People", [Row { name: p.name.clone(), facts: if signed { facts_of_person(p) } else { "" }, face: true, all: person_buttons(s, p) } for p in s.people], wide, phone)
                 let more: Vec<Button> = [Button { text: "Add a person", msg: .Ask { ask: .Add } }]
                 if signed {
                     more.push(Button { text: "Invite to your home", msg: .Do { order: .Invite { guest: false, id: 0 } } })
                     more.push(Button { text: "Invite a guest", msg: .Do { order: .Invite { guest: true, id: 0 } } })
                 }
-                buttons(mut v, "more", more, phone)
+                buttons(mut v, "more", more, wide)
             }
+            if signed && s.account.has_password {
+                let pin: Vec<Button> = [Button { text: if s.account.has_pin { "Change" } else { "Add" }, msg: .Ask { ask: .MyPin } }]
+                if s.account.has_pin { pin.push(Button { text: "Remove", msg: .Ask { ask: .NoPin } }) }
+                panel(mut v, "Signing in", [
+                    Row { name: "Password", all: [Button { text: "Change", msg: .Ask { ask: .Password } }] },
+                    Row { name: "PIN", facts: "Other people on this device need it to watch as you.", all: move pin },
+                    Row { name: "Second step", facts: if s.account.has_second { "On. A sign-in also needs a code from your phone." } else { "Off. A sign-in needs only your password." }, all: [if s.account.has_second { Button { text: "Turn off", msg: .Ask { ask: .NoSecond } } } else { Button { text: "Turn on", msg: .Ask { ask: .Second } } }] },
+                ], wide, phone)
+                let devices: Vec<Row> = [Row { name: d.name.clone(), facts: if d.here { "This device" } else { idle_text(d.idle) }, all: if d.here { [Button { text: "Sign out", msg: .Change }] } else { [Button { text: "Sign out", msg: .Do { order: .SignOut { id: d.id } } }] } } for d in s.account.devices]
+                if devices.len() > 0 { panel(mut v, "Devices", devices, wide, phone) }
+            }
+            let server: Vec<Row> = []
+            if !signed { server.push(Row { name: "No sign-in", facts: "Only this computer can use the server. Make an account to invite people and to watch on other devices.", all: [Button { text: "Make your account", msg: .Own }] }) }
+            if s.own.folder.len() > 0 {
+                server.push(Row { name: "Films and shows", facts: s.own.folder.clone(), all: [Button { text: "Choose a folder", msg: .Folder }] })
+                server.push(Row { name: "Other devices", facts: if s.own.shared { "They can watch at the address ${s.own.name}" } else { "Only this Mac can watch." }, all: [Button { text: if s.own.shared { "Only this Mac" } else { "Let them watch" }, msg: .Share }] })
+            }
+            server.push(Row { name: if s.own.folder.len() > 0 { "This Mac" } else { s.sign.address.clone() }, facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] })
+            panel(mut v, "Server", server, wide, phone)
         }
     }
+}
+
+priv fn find_person(s: State, id: i64) -> Option<Person> {
+    for p in s.people { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// The person who watches. The server also takes the first person when it does not know the choice.
+priv fn find_me(s: State) -> Option<Person> {
+    if find_person(s, s.me) is .Some(p) { return .Some(p) }
+    if s.people.is_empty() { .None } else { find_person(s, s.people[0].id) }
 }

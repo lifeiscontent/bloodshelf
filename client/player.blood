@@ -1,0 +1,136 @@
+/// The player of the Mac: the film, its controls and its subtitles.
+namespace bootleg_client
+
+priv const PLAYER_SIDE: f32 = 32.0
+
+priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size, lines: u64) {
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+    v.stack("player", ui.Box { style: black, ..ui.Box.fill() }) { mut v =>
+        v.on_input({ move e => match e.kind {
+            .Move => .Send(.Wake),
+            .Down { button: .Left, clicks } => .Send(if clicks == 2 { .Full } else { .Toggle }),
+            _ => .Pass,
+        } })
+        if f.ready {
+            // The film keeps its shape.
+            let shape = f.width.to_f32() / std.f32.max(f.height.to_f32(), 1.0)
+            let w = std.f32.min(size.w, size.h * shape)
+            v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("film", ui.Size { w, h: w / shape }, ui.ImageId.external(FILM)) }
+        }
+        let calm = f.quiet && f.playing && !f.choices && f.trouble.is_empty()
+        if !calm { controls(mut v, f, size) }
+        // The panel would cover the words.
+        if !f.choices { words_over(mut v, f, size, calm) }
+        if f.choices { choices(mut v, f, lines) }
+    }
+    v.key(.Space, ui.Mods {}, .Toggle)
+    v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
+    v.key(.Right, ui.Mods {}, .Jump { by: 30.0 })
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
+    v.key(.Char { ch: 'c' }, ui.Mods {}, .Captions)
+}
+
+/// Draws the subtitles. They go up when the controls are on the screen.
+priv fn words_over(mut v: ui.View<Msg>, f: Playing, size: ui.Size, calm: bool) {
+    let lines = lines_at(f.cues, f.position)
+    if lines.is_empty() { return }
+    let up = if calm { size.h * 0.07 } else { 120.0f32 }
+    v.col("words", ui.Box { justify: .End, align: .Center, gap: 3.0, pad: ui.Insets { left: PLAYER_SIDE, top: 0.0, right: PLAYER_SIDE, bottom: up, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.srgb(0, 0, 0, 0.66)), radius: 5.0 })
+        let ink = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, std.f32.clamp(size.h * 0.037, 17.0, 44.0)), color: .Some(INK) })
+        for n in 0..lines.len() {
+            v.row_at("line", n, ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 4.0), style: st }) { mut v => v.text("text", lines[n], ink) }
+        }
+    }
+}
+
+/// The panel with the sounds, the subtitles and the quality.
+priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64) {
+    v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: PLAYER_SIDE, top: 0.0, right: PLAYER_SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(LIFT2), radius: 14.0, blocks_input: true, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true, fade_exit: true })
+        v.row("choices", ui.Box { w: .Hug, gap: 26.0, pad: ui.Insets.all(20.0), align: .Start, style: st }) { mut v =>
+            if f.sounds.len() > 0 {
+                v.col("sounds", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
+                    panel_title(mut v, "Sound")
+                    for n in 0..f.sounds.len() { choice(mut v, n, f.sounds[n].name, n == f.sound, 34.0, .Sound { n }) }
+                }
+            }
+            v.col("subtitles", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
+                panel_title(mut v, "Subtitles")
+                choice(mut v, 0, "Off", f.words < 0, 34.0, .Subtitles { n: -1 })
+                for n in 0..f.subtitles.len() { choice(mut v, n + 1, f.subtitles[n].name, n.to_i64() == f.words, 34.0, .Subtitles { n: n.to_i64() }) }
+            }
+            if f.qualities.len() > 0 {
+                let limit = limit_of(f.qualities, lines)
+                v.col("quality", ui.Box { w: .Fixed { pt: 170.0 }, gap: 2.0 }) { mut v =>
+                    panel_title(mut v, "Quality")
+                    choice(mut v, 0, "Best", limit.is_none(), 34.0, .Quality { lines: 0 })
+                    for n in 0..f.qualities.len() { choice(mut v, n + 1, "Up to ${f.qualities[n].lines}p", limit == .Some(f.qualities[n]), 34.0, .Quality { lines: f.qualities[n].lines }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn panel_title(mut v: ui.View<Msg>, text: str) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, 15.0), color: .Some(INK) })
+    v.row("title", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v => v.text("text", text, st) }
+}
+
+/// The place where the player puts the film.
+pub const FILM: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
+
+priv fn key_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL2) })
+    v.row(key, ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        v.icon("icon", symbol, ui.Size { w: 19.0, h: 19.0 }, ui.IconSpec { weight: 2, tint: .Color { color: INK } })
+    }
+}
+
+priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
+    // The controls are above the picture of the film.
+    let over = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true })
+    v.col("controls", ui.Box { style: over, ..ui.Box.fill() }) { mut v =>
+        let shade = ui.Color.srgb(0, 0, 0, 0.88)
+        let none = ui.Color.srgb(0, 0, 0, 0.0)
+        let top = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: shade, to: none, vertical: true }) })
+        v.row("top", ui.Box { h: .Fixed { pt: 170.0 }, pad: ui.Insets { left: PLAYER_SIDE - 10.0, top: 22.0, right: PLAYER_SIDE, bottom: 0.0, specified: true }, gap: 12.0, style: top }) { mut v =>
+            key_button(mut v, "back", "Close the player", "chevron.left", .Back)
+            v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { f.item.title }, face(BOLD, 16.0), INK)
+                if f.trouble.is_empty() && f.item.season.is_some() { write(mut v, "place", if f.item.episode_name.is_empty() { place_of(f.item) } else { "${place_of(f.item)}, ${f.item.episode_name}" }, face(MEDIUM, 13.5), TEXT) }
+            }
+        }
+        v.rect("middle", ui.Box.fill())
+        let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })
+        v.col("bottom", ui.Box { gap: 4.0, pad: ui.Insets { left: PLAYER_SIDE, top: 130.0, right: PLAYER_SIDE, bottom: 18.0, specified: true }, style: bottom }) { mut v =>
+            let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }
+            let long = size.w - PLAYER_SIDE * 2.0
+            v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                v.canvas("line", ui.Size { w: long, h: 22.0 }, { mut c, _t =>
+                    c.line(.{ x: 3.0, y: 11.0 }, .{ x: long - 3.0, y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.35), width: 5.0 })
+                    if part > 0.0 { c.line(.{ x: 3.0, y: 11.0 }, .{ x: 3.0 + (long - 6.0) * part, y: 11.0 }, ui.canvas.StrokeStyle { ink: PINK, width: 5.0 }) }
+                    c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 11.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 7.0 })
+                })
+                v.on_input({ move e => match e.kind {
+                    .Down { button: .Left, .. } => .Send(.Seek { part: std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0) }),
+                    .Move => .Send(.Wake),
+                    _ => .Pass,
+                } })
+            }
+            v.row("keys", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                key_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
+                key_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", .Jump { by: -10.0 })
+                key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
+                key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
+                write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), INK)
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)
+            }
+        }
+    }
+}

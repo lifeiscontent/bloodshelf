@@ -23,7 +23,7 @@ iconutil -c icns "$work/icon.iconset" -o "$app/Contents/Resources/icon.icns"
 cp "$work/bootleg" "$app/Contents/MacOS/bootleg"
 # The app starts this server for the directory that the person chooses.
 cp "$work/server/bootleg" "$app/Contents/Helpers/bootleg-server"
-cp "$work/server/bootleg.wasm" "$app/Contents/Resources/bootleg.wasm"
+cp "$work/server/bootleg.wasm" "$work/server/InstrumentSans.woff2" fonts/*.ttf fonts/OFL.txt "$app/Contents/Resources/"
 # The server in the home has no TLS, and macOS does not let an app use such a server without the
 # permission `NSAllowsArbitraryLoads`.
 cat >"$app/Contents/Info.plist" <<PLIST

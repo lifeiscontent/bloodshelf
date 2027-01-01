@@ -1,4 +1,4 @@
-/// Draws the icon of the app: a vial of blood. Usage: `icon FILE.png`.
+/// Draws the icon of the app: two cases on a shelf, and one that leans against them. Usage: `icon FILE.png`.
 namespace bootleg_mac.icon
 
 priv const SIZE: u64 = 1024
@@ -14,15 +14,18 @@ priv fn round_box(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
     std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(dx, dy), 0.0) - r
 }
 
-/// The colour of a point, as red, green, blue and opacity.
+/// The colour of a point. A point outside the icon has none.
 priv fn point(x: f32, y: f32) -> (u32, bool) {
-    if round_box(x - 512.0, y - 512.0, 412.0, 412.0, 186.0) > 0.0 { return (0, false) }
-    // The vial has a flat top and a round bottom.
-    let tube = if y < 230.0 { 1000.0f32 } else { round_box(x - 512.0, y - 420.0, 140.0, 390.0, 140.0) }
-    if tube > 0.0 { return (if x + y < 900.0 { 0x2A4C53u32 } else { 0x1A363Cu32 }, true) }
-    if tube > -30.0 { return (0xD5E4E4u32, true) }
-    if y > 470.0 { return (if x < 440.0 { 0xE0314Cu32 } else { 0xC8102Eu32 }, true) }
-    (0x0F2429u32, true)
+    let plate = round_box(x - 512.0, y - 512.0, 412.0, 412.0, 186.0)
+    if plate > 0.0 { return (0, false) }
+    if round_box(x - 337.0, y - 546.0, 54.0, 182.0, 20.0) < 0.0 || round_box(x - 479.0, y - 510.0, 54.0, 218.0, 20.0) < 0.0 { return (0xF5F3F4u32, true) }
+    // The pink case turns around the middle of its lower edge.
+    let (dx, dy) = (x - 689.0, y - 714.0)
+    let (sin, cos) = (std.f32.sin(0.2443), std.f32.cos(0.2443))
+    if round_box(dx * cos - dy * sin, dx * sin + dy * cos + 200.0, 58.0, 200.0, 20.0) < 0.0 { return (0xFF5C7Fu32, true) }
+    // A thin light edge shows the plate on a dark desktop.
+    if plate > -5.0 { return (0x343136u32, true) }
+    (0x171518u32, true)
 }
 
 pub fn main() -> u8 {

@@ -25,6 +25,7 @@ wait
 xcrun --sdk $sdk clang -target $clang -fobjc-arc "$work"/*.o "$work/app.a" -o "$app/bootleg" -dead_strip \
     -framework UIKit -framework AVKit -framework AVFoundation -framework CoreMedia -framework Metal -framework QuartzCore -framework CoreText \
     -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework IOSurface -framework Foundation -framework UniformTypeIdentifiers
+cp ../fonts/*.ttf ../fonts/OFL.txt "$app/"
 (cd .. && blood build bootleg_mac.icon.main -o "$work/icon")
 "$work/icon" "$work/icon.png"
 for size in 120 180; do sips -z $size $size "$work/icon.png" --out "$app/icon$size.png" >/dev/null; done
@@ -47,6 +48,7 @@ cat >"$app/Info.plist" <<PLIST
 <key>LSRequiresIPhoneOS</key><true/>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
 <key>UILaunchScreen</key><dict/>
+<key>UIAppFonts</key><array><string>BootlegTitle-Bold.ttf</string><string>BootlegText-Bold.ttf</string><string>BootlegText-Medium.ttf</string><string>BootlegText-Regular.ttf</string></array>
 <key>UIUserInterfaceStyle</key><string>Dark</string>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

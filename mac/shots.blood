@@ -115,11 +115,13 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
-            // Goes down the first page, to a wall, to a film, to the wall of an actor, and back.
+            // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.
             for step in [
-                bootleg_mac.Step { seconds: 4.0, shot: "$dir/racks.png", wheel: 1300.0 },
+                bootleg_mac.Step { seconds: 4.0, shot: "$dir/tonight.png", msg: .Some(.Down { by: 2 }) },
                 bootleg_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: bootleg_client.Wall { group: .Films } }) },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall.png", wheel: 4000.0 },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall.png", msg: .Some(.Menu { open: .Genre }) },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/menu.png", msg: .Some(.Menu { open: .None }) },
+                bootleg_mac.Step { seconds: 0.2, wheel: 4000.0 },
                 bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
                 bootleg_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
                 bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
@@ -134,7 +136,8 @@ pub fn main() -> u8 {
             ][0..] { script.push(step.clone()) }
         } else { for step in [
             bootleg_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/show.png", msg: .Some(.Back) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/show.png", wheel: 400.0 },
+            bootleg_mac.Step { seconds: 1.0, shot: "$dir/show-down.png", msg: .Some(.Back) },
             bootleg_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
             bootleg_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
             bootleg_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Captions) },

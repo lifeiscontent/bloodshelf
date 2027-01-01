@@ -3,7 +3,10 @@
 namespace bootleg_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question } }
+
+@derive(Copy, Eq, Show)
+pub enum Menu { None, Genre, Sort }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -12,7 +15,21 @@ pub enum Msg {
     OpenShow { id: i64 }
     Play { id: i64, fresh: bool }
     Back
-    Slide { rack: u64, right: bool }
+    /// Goes to the first page.
+    Tonight
+    Library
+    /// Shows the shelf with this number.
+    Shelf { n: u64 }
+    /// Puts a work of the shelf on the stage. The work on the stage opens its details.
+    Pick { id: i64 }
+    /// Goes this many works along the shelf, or this many shelves down.
+    Along { by: i64 }
+    Down { by: i64 }
+    /// Moves the shelf, in points.
+    Roll { by: f32 }
+    /// Opens or closes a menu of the library.
+    Menu { open: Menu }
+    Kind { group: Group }
     Toggle
     Jump { by: f32 }
     Seek { part: f32 }
@@ -165,10 +182,19 @@ pub struct State {
     /// The ids of the videos of each actor that the person chose.
     pub casts: std.Map<str, Vec<i64>> = std.Map.new(),
     pub pages: Vec<Page> = [],
-    /// The rows of the first page.
-    pub racks: Vec<Rack> = [],
-    /// The first card that each rack shows.
-    pub starts: Vec<u64> = [],
+    /// The shelves of the first page, the number of the open one, and the work on the stage. 0 is the
+    /// first work of the shelf.
+    pub shelves: Vec<Shelf> = [],
+    pub shelf: u64 = 0,
+    pub pick: i64 = 0,
+    /// How far the shelf and the names of the shelves moved to the left. `held` is true while a hand
+    /// moves them.
+    pub shelf_at: f32 = 0.0,
+    pub tabs_at: f32 = 0.0,
+    pub held: bool = false,
+    /// The person moved down the page of a film, thus the bar at the top needs a ground.
+    pub low: bool = false,
+    pub menu: Menu = .None,
     /// The open walls, the top one last.
     pub walls: Vec<Wall> = [],
     /// The number of walls that the person opened. Each wall gets a different key.
@@ -177,12 +203,9 @@ pub struct State {
     pub works: Vec<Work> = [],
     pub genres: Vec<str> = [],
     pub sort: Sort = .Name,
-    /// How far the first page and the top wall moved up.
-    pub home_at: f32 = 0.0,
+    /// How far the top wall moved up.
     pub wall_at: f32 = 0.0,
     pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
-    /// How far each row of a phone moved to the left.
-    pub slides: Vec<f32> = [],
     /// The space at the top and at the bottom that belongs to the phone.
     pub over: f32 = 0.0,
     pub under: f32 = 0.0,
@@ -198,25 +221,6 @@ pub struct State {
     pub now: f64 = 0.0,
 }
 
-priv const NIGHT_C: ui.Color = ui.Color.from_rgb(0x0F2429, 1.0)
-priv const BENCH: ui.Color = ui.Color.from_rgb(0x1A363C, 1.0)
-priv const SHELF: ui.Color = ui.Color.from_rgb(0x2A4C53, 1.0)
-priv const GLASS: ui.Color = ui.Color.from_rgb(0xD5E4E4, 1.0)
-priv const LABEL: ui.Color = ui.Color.from_rgb(0xFFFDF5, 1.0)
-priv const SOFT: ui.Color = ui.Color.from_rgb(0xB4C8CA, 1.0)
-/// Buttons above a picture. They must also be clear next to the picture.
-priv const OVER: ui.Color = ui.Color.srgb(42, 76, 83, 0.94)
-priv const BLOOD: ui.Color = ui.Color.from_rgb(0xC8102E, 1.0)
-/// The faces that `main.blood` loads.
-pub const HEAVY: u8 = 16
-pub const BOLD: u8 = 17
-pub const MEDIUM: u8 = 18
-priv const SIDE: f32 = 44.0
-priv const GAP: f32 = 14.0
-/// The smallest width of a poster.
-priv const POSTER: f32 = 168.0
-/// About the height of what is above the posters of a wall.
-priv const HEAD: f32 = 200.0
 /// The seconds before the controls go away.
 pub const QUIET_AFTER: f64 = 2.8
 
@@ -225,6 +229,8 @@ pub fn wide_key(id: i64) -> str { "/media/$id/backdrop" }
 pub fn still_key(id: i64) -> str { "/media/$id/still" }
 /// The server ignores what comes after `?`. The key is different, because the shape is different.
 pub fn scene_key(id: i64) -> str { "/media/$id/backdrop?scene" }
+pub fn tall_key(id: i64) -> str { "/media/$id/backdrop?tall" }
+pub fn glow_key(id: i64) -> str { "/media/$id/backdrop?glow" }
 
 pub fn find_item(h: Home, id: i64) -> Option<Item> {
     for i in h.films { if i.id == id { return .Some(i.clone()) } }
@@ -233,9 +239,12 @@ pub fn find_item(h: Home, id: i64) -> Option<Item> {
 }
 
 priv fn find_show(h: Home, id: i64) -> Option<Series> {
-    for s in h.shows { if s.episodes[0].id == id { return .Some(s.clone()) } }
+    for s in h.shows { for e in s.episodes { if e.id == id { return .Some(s.clone()) } } }
     .None
 }
+
+/// Tells if the pages have the form for a phone.
+pub fn is_phone(size: ui.Size) -> bool { size.w < 600.0 }
 
 /// The episode that the button of a show plays.
 priv fn next_of(h: Home, s: Series) -> Item {
@@ -274,12 +283,37 @@ priv fn length_text(ms: i64) -> str {
     if minutes < 60 { "$minutes min" } else { "${minutes / 60} hr ${minutes % 60} min" }
 }
 
-priv fn facts_of(i: Item) -> str {
+priv fn place_of(i: Item) -> str {
+    let .Some(season) = i.season else { return "" }
+    if season == 0 { "Special ${i.episode ?? 0}" } else { "Season $season, episode ${i.episode ?? 0}" }
+}
+
+/// The short facts next to each other under a title.
+priv fn facts_of(i: Item) -> Vec<str> {
     let parts: Vec<str> = []
-    if i.year is .Some(y) { parts.push("$y") }
-    if i.duration_ms > 0 { parts.push(length_text(i.duration_ms)) }
-    if i.height > 0 { parts.push("${i.height}p") }
-    std.text.join(parts, ", ")
+    if i.season.is_some() {
+        parts.push(place_of(i))
+        if i.episode_name.len() > 0 { parts.push(i.episode_name.clone()) }
+    } else if i.year is .Some(y) { parts.push("$y") }
+    if i.resume_ms > 0 { parts.push("${length_text(i.duration_ms - i.resume_ms)} left") } else if i.duration_ms > 0 { parts.push(length_text(i.duration_ms)) }
+    if i.season.is_none() {
+        let genres = genres_of(i)
+        if genres.len() > 2 { genres.truncate(2) }
+        if genres.len() > 0 { parts.push(std.text.join(genres, ", ")) }
+    }
+    if i.height >= 2000 { parts.push("4K") }
+    parts
+}
+
+priv fn facts_of_show(s: Series) -> Vec<str> {
+    let seasons: u64 = 0
+    let last: i64 = -1
+    for e in s.episodes { if (e.season ?? 0) != last { last = e.season ?? 0; seasons += 1 } }
+    let out: Vec<str> = []
+    if seasons > 1 { out.push("$seasons seasons") }
+    out.push(if s.episodes.len() == 1 { "1 episode" } else { "${s.episodes.len()} episodes" })
+    if s.episodes[0].genres.len() > 0 { out.push(s.episodes[0].genres.clone()) }
+    out
 }
 
 pub fn clock_text(seconds: f64) -> str {
@@ -292,24 +326,27 @@ priv fn seen_of(i: Item) -> f32 {
     std.f32.clamp(i.position_ms.to_f32() / i.duration_ms.to_f32(), 0.0, 1.0)
 }
 
-/// The item whose picture fills the top of the first page.
-pub fn hero_of(h: Home) -> Option<Item> {
-    if h.up_next.len() > 0 { return .Some(h.up_next[0].clone()) }
-    if h.films.len() > 0 { return .Some(h.films[0].clone()) }
-    if h.shows.len() > 0 { .Some(h.shows[0].episodes[0].clone()) } else { .None }
+/// The shelf and the place of the work on the stage.
+pub fn stage_at(s: State) -> Option<(u64, u64)> {
+    if s.shelves.is_empty() { return .None }
+    let shelf = std.num.min(s.shelf, s.shelves.len() - 1)
+    for n in 0..s.shelves[shelf].works.len() { if s.shelves[shelf].works[n].id == s.pick { return .Some((shelf, n)) } }
+    .Some((shelf, 0))
 }
 
 /// The pictures that the pages need now, the most important ones first. Pictures that are far from the
 /// screen are not in the list.
 pub fn wanted(s: State) -> Vec<(str, Shape)> {
-    if is_phone(s.size) { return phone_wanted(s) }
     let out: Vec<(str, Shape)> = []
+    let phone = is_phone(s.size)
     for p in s.pages {
         match p {
-            .Details { id } => { out.push((scene_key(id), .Scene)); out.push((poster_key(id), .Poster)) },
-            .Show { id } => {
-                out.push((scene_key(id), .Scene))
-                if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } }
+            .Details { id } | .Show { id } => {
+                want_scene(mut out, id, phone)
+                if find_item(s.home, id) is .Some(i) {
+                    if p is .Show { .. } { if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } } }
+                    else { for w in beside(s.home, i) { out.push((poster_key(w.id), .Poster)) } }
+                }
             },
             .Wall { n } => {
                 if top_wall(s) == .Some(n) {
@@ -317,20 +354,25 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .People | .Account | .Form { .. } | .Match { .. } => {},
+            .Player | .Account | .Form { .. } | .Match { .. } => {},
         }
     }
-    if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
-    let top = hero_height(s.size)
-    for n in 0..s.racks.len() {
-        if top < s.home_at + s.size.h * 2.0 && top + s.size.h * 2.0 > s.home_at {
-            let r = s.racks[n]
-            let first = start_of(s, n, s.size.w)
-            for i in first..std.num.min(first + fits_in(r, s.size.w) + 3, r.cards.len()) { out.push((r.cards[i].key.clone(), if r.wide { .Wide } else { .Poster })) }
-        }
-        top += if s.racks[n].wide { 280.0 } else { 325.0 }
+    let .Some(at) = stage_at(s) else { return out }
+    let works = s.shelves[at.0].works
+    want_scene(mut out, works[at.1].id, phone)
+    // The works near the chosen one come first.
+    for far in 0..works.len() {
+        if at.1 + far < works.len() { out.push((poster_key(works[at.1 + far].id), .Poster)) }
+        if far > 0 && far <= at.1 { out.push((poster_key(works[at.1 - far].id), .Poster)) }
     }
+    // The person probably goes there next.
+    for n in [at.1 + 1, at.1.saturating_sub(1)] { if n < works.len() && n != at.1 { want_scene(mut out, works[n].id, phone) } }
     out
+}
+
+priv fn want_scene(mut out: Vec<(str, Shape)>, id: i64, phone: bool) {
+    out.push((glow_key(id), .Glow))
+    out.push(if phone { (tall_key(id), .Tall) } else { (scene_key(id), .Scene) })
 }
 
 /// The number of the wall that is above the other walls.
@@ -354,6 +396,23 @@ pub fn ids_with(h: Home, id: i64) -> Vec<i64> {
     for s in h.shows { for e in s.episodes { if e.id == id { return [x.id for x in s.episodes] } } }
     [id]
 }
+
+/// Closes all pages above the first one.
+priv fn leave_pages(mut s: State) {
+    s.pages.clear()
+    s.walls.clear()
+    s.menu = .None
+}
+
+/// True when the page on top is the library, and not the wall of an actor or a collection.
+priv fn is_library(s: State) -> bool {
+    if s.pages.is_empty() || s.walls.is_empty() || !(s.pages[s.pages.len() - 1] is .Wall { .. }) { return false }
+    match s.walls[s.walls.len() - 1].group { .All | .Shows | .Films | .Search { .. } => true, .Collection { .. } | .Actor { .. } => false }
+}
+
+priv fn page_of(w: Work) -> Page { if w.series { .Show { id: w.id } } else { .Details { id: w.id } } }
+
+priv fn moved(at: u64, by: i64, count: u64) -> u64 { std.num.clamp(at.to_i64() + by, 0, count.to_i64() - 1).to_u64() }
 
 /// The page went away, or it has its new details.
 pub fn leave_fixing(mut s: State) {
@@ -379,18 +438,10 @@ priv fn renew_wall(mut s: State) {
     fill_wall(mut s)
 }
 
-priv fn hero_height(size: ui.Size) -> f32 { std.f32.max(size.h * 0.68, 380.0) }
-priv fn fits_in(r: Rack, full: f32) -> u64 { std.num.max(((full - SIDE * 2.0 + GAP) / ((if r.wide { 288.0 } else { POSTER }) + GAP)).to_u64(), 1) }
-priv fn start_of(s: State, n: u64, full: f32) -> u64 {
-    if n >= s.starts.len() { return 0 }
-    std.num.min(s.starts[n], s.racks[n].cards.len().saturating_sub(fits_in(s.racks[n], full)))
-}
-
 /// Puts a new library on the pages.
 pub fn take_home(mut s: State, move home: Home) {
     s.home = move home
-    s.racks = racks_of(s.home)
-    while s.starts.len() < s.racks.len() { s.starts.push(0) }
+    s.shelves = shelves_of(s.home)
     fill_wall(mut s)
 }
 
@@ -420,9 +471,9 @@ pub fn wanted_casts(s: State) -> Vec<str> {
 /// The items whose details the pages need now.
 pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
-    if hero_of(s.home) is .Some(i) { out.push(i.id) }
+    if stage_at(s) is .Some(at) { out.push(s.shelves[at.0].works[at.1].id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Account | .Form { .. } | .Wall { .. } | .Match { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } => {} }
     }
     out
 }
@@ -433,6 +484,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .OpenShow { id } => s.pages.push(.Show { id }),
         .Play { id, fresh } => start(mut s, id, fresh),
         .Back => {
+            s.menu = .None
             let last: Option<Page> = try s.pages.pop()
             if last is .Some(.Player) { s.orders.push(.Close) }
             if last is .Some(.Wall { .. }) {
@@ -441,8 +493,36 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 fill_wall(mut s)
             }
         },
-        .Slide { rack, right } => {
-            if right { s.starts[rack] += 3 } else { s.starts[rack] = s.starts[rack].saturating_sub(3) }
+        .Tonight => leave_pages(mut s),
+        .Library => {
+            leave_pages(mut s)
+            on_wall(mut s, Wall { group: .All })
+        },
+        .Shelf { n } => { if n < s.shelves.len() { set_stage(mut s, n, 0) } },
+        .Pick { id } => {
+            if stage_at(s) is .Some(at) {
+                let works = s.shelves[at.0].works
+                if works[at.1].id == id { s.pages.push(page_of(works[at.1])) }
+                else { for n in 0..works.len() { if works[n].id == id { set_stage(mut s, at.0, n); break } } }
+            }
+        },
+        .Along { by } => {
+            if stage_at(s) is .Some(at) {
+                let to = moved(at.1, by, s.shelves[at.0].works.len())
+                set_stage(mut s, at.0, to)
+            }
+        },
+        .Down { by } => {
+            if stage_at(s) is .Some(at) {
+                let to = moved(at.0, by, s.shelves.len())
+                if to != at.0 { set_stage(mut s, to, 0) }
+            }
+        },
+        .Roll { by } => roll(mut s, false, by),
+        .Menu { open } => { s.menu = if s.menu == open { .None } else { open } },
+        .Kind { group } => {
+            if s.walls.len() > 0 { let last = s.walls.len() - 1; s.walls[last] = Wall { group: group.clone(), genre: s.walls[last].genre.clone() } }
+            renew_wall(mut s)
         },
         .Toggle => {
             if s.film.len() > 0 {
@@ -525,13 +605,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.sign.note = ""
             if yes { s.orders.push(.Focus) }
         },
-        .People => s.pages.push(.People),
         .Person { id } => {
             let need = "nothing"
             for p in s.people { if p.id == id { need = p.need.clone() } }
             if id == s.me {
-                s.pages.clear()
-                s.walls.clear()
+                leave_pages(mut s)
             } else if need == "nothing" {
                 s.orders.push(.Person { id })
             } else {
@@ -541,7 +619,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .One { text } => { s.form.one = text.clone() },
         .Two { text } => { s.form.two = text.clone() },
         .Submit => submit(mut s),
-        .Account => {
+        .People | .Account => {
+            leave_pages(mut s)
             s.account.note = ""
             s.account.code = ""
             s.pages.push(.Account)
@@ -565,15 +644,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Stay => { s.sign = Sign { address: s.sign.address.clone() } },
         .OpenWall { wall } => on_wall(mut s, wall),
         .Find => {
-            on_wall(mut s, Wall { group: .Search { text: "" } })
-            // The keyboard goes to the field.
+            if !is_library(s) { on_wall(mut s, Wall { group: .All }) }
             s.orders.push(.Focus)
         },
         .Search { text } => {
-            // The wall keeps its number, thus the field keeps the keyboard.
-            let last = s.walls.len().saturating_sub(1)
-            if s.walls.len() > 0 { s.walls[last] = Wall { group: .Search { text: text.clone() } } }
-            fill_wall(mut s)
+            let group: Group = if text.is_empty() { .All } else { .Search { text: text.clone() } }
+            if !is_library(s) { on_wall(mut s, Wall { group }) } else {
+                // The wall keeps its number, thus the field of a phone keeps the keyboard.
+                let last = s.walls.len() - 1
+                s.walls[last] = Wall { group }
+                fill_wall(mut s)
+            }
         },
         .Fix { id } => {
             if find_item(s.home, id) is .Some(i) {
@@ -593,10 +674,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         },
         .Genre { name } => {
+            s.menu = .None
             if s.walls.len() > 0 { s.walls[s.walls.len() - 1].genre = name.clone() }
             renew_wall(mut s)
         },
         .Arrange { by } => {
+            s.menu = .None
             s.sort = by
             renew_wall(mut s)
         },
@@ -665,766 +748,35 @@ pub fn start(mut s: State, id: i64, fresh: bool) {
     if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
 }
 
-priv fn face(face: u8, size: f32) -> ui.Font { ui.Font { face, size_pt: size, explicit_face: true } }
-
-priv fn write(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
-    let st = v.style(ui.Style { font, color: .Some(color) })
-    v.text(key, text, st)
-}
-
-/// Draws a vial: a glass tube whose blood level shows how much of the video you watched.
-priv fn vial(mut v: ui.View<Msg>, key: str, w: f32, h: f32, level: f32) {
-    v.canvas(key, ui.Size { w, h }, { mut c, _t =>
-        let mid = w / 2.0
-        let inside = h - w
-        c.line(.{ x: mid, y: w * 0.35 }, .{ x: mid, y: inside + w * 0.4 }, ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x0A1A1E, 0.62), width: w - 2.0 })
-        if level > 0.0 {
-            let top = w * 0.4 + inside * (1.0 - level)
-            c.line(.{ x: mid, y: std.f32.min(top, inside + w * 0.35) }, .{ x: mid, y: inside + w * 0.4 }, ui.canvas.StrokeStyle { ink: BLOOD, width: w - 3.0 })
-        }
-        let glass = ui.canvas.StrokeStyle { ink: GLASS, width: 1.5 }
-        c.line(.{ x: 0.8, y: 0.0 }, .{ x: 0.8, y: h - mid }, glass)
-        c.line(.{ x: w - 0.8, y: 0.0 }, .{ x: w - 0.8, y: h - mid }, glass)
-        c.arc(.{ x: mid, y: h - mid }, mid - 0.8, 0.0, 3.1416, glass)
-    })
-}
-
-priv fn pill(mut v: ui.View<Msg>, key: str, text: str, solid: bool, move msg: Msg) {
-    let fill = if solid { BLOOD } else { SHELF }
-    let st = v.style(ui.Style {
-        pad: ui.Insets.xy(22.0, 11.0), corners: .Capsule, bg: .Some(fill), hover_bg: .Some(ui.Color.over_srgb(fill, LABEL, 0.14)),
-        pressed_bg: .Some(ui.Color.over_srgb(fill, NIGHT_C, 0.25)), color: .Some(LABEL), font: face(BOLD, 14.0), overlay: false,
-    })
-    v.button_box(key, text, .Hug, .Hug, st, move msg)
-}
-
-/// A card with a picture. It shows its name when it has no picture yet.
-priv fn card(mut v: ui.View<Msg>, s: State, n: u64, key: str, name: str, level: f32, w: f32, h: f32, move msg: Msg) {
-    let id = v.id_at("card", n)
-    let hover = v.is_hovered(id)
-    let box = v.style(ui.Style { bg: .Some(BENCH), radius: 8.0, clip_children: true, scale: if hover { 1.04 } else { 1.0 }, animate: true })
-    v.stack_at("card", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: box }) { mut v =>
-        v.on_click(move msg)
-        v.describe_label(name)
-        let picture = picture_of(s, key)
-        if !picture.is_none() {
-            let st = v.style(ui.Style { radius: 8.0, fade_enter: true })
-            v.image_styled("picture", ui.Size { w, h }, picture, st)
-        } else {
-            let small = w < 140.0
-            v.col("words", ui.Box { pad: ui.Insets.all(if small { 11.0 } else { 16.0 }), w: .Fixed { pt: w } }) { mut v => write(mut v, "name", name, face(HEAVY, if small { 15.0 } else { 20.0 }), LABEL) }
-        }
-        if level > 0.0 {
-            v.row("level", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(9.0) }) { mut v => vial(mut v, "vial", 9.0, h * 0.4, level) }
-        }
-    }
-}
-
-pub struct Card { key: str, name: str, under: str, level: f32, msg: Msg }
-
-priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, full: f32) {
-    let r = s.racks[n]
-    let fits = fits_in(r, full)
-    // The cards use the full width.
-    let w = (full - SIDE * 2.0 + GAP) / fits.to_f32() - GAP
-    let h = if r.wide { w * 9.0 / 16.0 } else { w * 1.5 }
-    let first = start_of(s, n, full)
-    v.col_at("rack", n, ui.Box { gap: 12.0, pad: ui.Insets { left: SIDE, top: 14.0, right: SIDE, bottom: 14.0, specified: true } }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
-            write(mut v, "title", r.title, face(BOLD, 19.0), LABEL)
-            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-            if r.all is .Some(wall) { chip(mut v, "all", "See all", false, .OpenWall { wall: wall.clone() }) }
-            if r.cards.len() > fits {
-                arrow(mut v, "back", "Cards before these", "chevron.left", first > 0, .Slide { rack: n, right: false })
-                arrow(mut v, "more", "More cards", "chevron.right", first + fits < r.cards.len(), .Slide { rack: n, right: true })
-            }
-        }
-        v.row("cards", ui.Box { gap: GAP }) { mut v =>
-            for i in first..std.num.min(first + fits, r.cards.len()) {
-                let c = r.cards[i]
-                v.col_ix(i, ui.Box { w: .Fixed { pt: w }, gap: 8.0 }) { mut v =>
-                    card(mut v, s, 0, c.key, c.name, c.level, w, h, c.msg.clone())
-                    if c.under.len() > 0 {
-                        v.col("under", ui.Box { gap: 2.0 }) { mut v =>
-                            write(mut v, "name", c.name, face(BOLD, 14.0), LABEL)
-                            write(mut v, "facts", c.under, face(MEDIUM, 12.0), SOFT)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A small button for one of many choices.
-priv fn chip(mut v: ui.View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
-    let fill = if on { LABEL } else { BENCH }
-    let st = v.style(ui.Style {
-        pad: ui.Insets.xy(13.0, 6.0), corners: .Capsule, bg: .Some(fill), hover_bg: .Some(if on { LABEL } else { SHELF }), pressed_bg: .Some(if on { GLASS } else { NIGHT_C }),
-        color: .Some(if on { NIGHT_C } else { LABEL }), font: face(BOLD, 13.0), overlay: false,
-    })
-    v.button_box(key, text, .Hug, .Hug, st, move msg)
-}
-
-/// About the width of a chip, to know how many of them fit in a line.
-priv fn chip_width(text: str) -> f32 { text.len().to_f32() * 7.6 + 34.0 }
-
-/// Puts chips in as many lines as they need. The first one is on when `on` is empty.
-priv fn chips(mut v: ui.View<Msg>, key: str, names: Vec<str>, wide: f32, on: str, msg_of: |str| -> Msg) {
-    v.col(key, ui.Box { w: .Fixed { pt: wide }, gap: 8.0 }) { mut v =>
-        let n: u64 = 0
-        while n < names.len() {
-            let end = n
-            let used: f32 = 0.0
-            while end < names.len() && (end == n || used + chip_width(names[end]) <= wide) {
-                used += chip_width(names[end])
-                end += 1
-            }
-            v.row_ix(n, ui.Box { gap: 8.0 }) { mut v => for i in n..end { chip(mut v, "chip-$i", names[i], names[i] == on, msg_of(names[i])) } }
-            n = end
-        }
-    }
-}
-
-priv fn arrow(mut v: ui.View<Msg>, key: str, name: str, symbol: str, works: bool, move msg: Msg) {
-    let st = v.style(ui.Style { corners: .Circle, bg: .Some(BENCH), hover_bg: .Some(SHELF), opacity: if works { 1.0 } else { 0.3 } })
-    v.row(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
-        if works {
-            v.on_click(move msg)
-            v.describe_label(name)
-        }
-        v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL } })
-    }
-}
-
-/// The large picture, with the words `body` at its lower left. The picture already fades into the page.
-priv fn scene(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size, body: |mut ui.View<Msg>| -> ()) {
-    let clip = v.style(ui.Style { clip_children: true })
-    v.stack("scene", ui.Box { w: .Fill, h: .Fixed { pt: size.h }, style: clip }) { mut v =>
-        let picture = picture_of(s, scene_key(id))
-        if !picture.is_none() {
-            // The full height of the picture stays in view, thus no head is cut off. The left edge of the
-            // picture is the colour of the page. In a wide place, the picture is on the right.
-            let w = size.h * 16.0 / 9.0
-            let st = v.style(ui.Style { fade_enter: true })
-            v.row("cover", ui.Box { w: .Fill, h: .Fill, justify: if w < size.w { .End } else { .Start } }) { mut v => v.image_styled("picture", ui.Size { w, h: size.h }, picture, st) }
-        }
-        v.col("words", ui.Box { w: .Fill, h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: SIDE, top: 60.0, right: SIDE, bottom: 26.0, specified: true } }) { mut v => body(mut v) }
-    }
-}
-
-/// Cuts a long text between two words.
-priv fn shorten(text: str, most: u64) -> str {
-    if text.len() <= most { return text.clone() }
-    let end = most
-    while end > 0 && text.byte(end) != ' ' { end -= 1 }
-    "${text[0..end]}…"
-}
-
-priv fn words(mut v: ui.View<Msg>, name: str, facts: str, plot: str, size: f32) {
-    v.col("about", ui.Box { w: .Fixed { pt: 560.0 }, gap: 10.0 }) { mut v =>
-        write(mut v, "name", name, face(HEAVY, size), LABEL)
-        write(mut v, "facts", facts, face(BOLD, 14.0), SOFT)
-        if plot.len() > 0 {
-            let st = v.style(ui.Style { font: ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, color: .Some(LABEL) })
-            v.text("plot", shorten(plot, 320), st)
-        }
-    }
-}
-
-priv fn play_buttons(mut v: ui.View<Msg>, i: Item, more: bool) {
-    v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        pill(mut v, "play", if i.resume_ms > 0 { "Resume at ${clock_text(i.resume_ms.to_f64() / 1000.0)}" } else { "Play" }, true, .Play { id: i.id, fresh: false })
-        if more { pill(mut v, "more", "Details", false, .Open { id: i.id }) } else if i.resume_ms > 0 { pill(mut v, "again", "Start over", false, .Play { id: i.id, fresh: true }) }
-        if !more && i.season.is_none() { pill(mut v, "fix", "Fix details", false, .Fix { id: i.id }) }
-    }
-}
-
-priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    v.scroll("home", ui.Box.fill()) { mut v =>
-        if hero_of(s.home) is .Some(i) {
-            scene(mut v, s, i.id, ui.Size { w: size.w, h: hero_height(size) }) { mut v =>
-                words(mut v, name_of(i), facts_of(i), story_of(s, i), 54.0)
-                play_buttons(mut v, i, true)
-            }
-        }
-        for n in 0..s.racks.len() { rack(mut v, s, n, size.w) }
-        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
-    }
-    if s.loaded {
-        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
-        v.row("corner", ui.Box { w: .Fill, justify: .End, align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE, top: 22.0, right: SIDE, bottom: 0.0, specified: true } }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, corners: .Capsule, bg: .Some(OVER), hover_bg: .Some(SHELF), pad: ui.Insets.xy(18.0, 9.0), color: .Some(LABEL), font: face(BOLD, 14.0) })
-            let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(OVER), hover_bg: .Some(SHELF) })
-            v.row("find", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
-                v.on_click(.Find)
-                v.describe_label("Search")
-                v.icon("icon", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
-            }
-            if find_me(s) is .Some(me) { v.button_box("who", me.name, .Hug, .Hug, st, .People) }
-        }
-    }
-}
-
-priv const ALL_GENRES: str = "All genres"
-
-/// The place of the page that moves up and down, for `main.blood`.
-pub fn home_place() -> ui.Id { ui.key("root").child("home") }
-pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }
-pub fn search_place(n: u64) -> ui.Id { wall_place(n).child("top").child("head").child("search") }
-
-/// A page with the posters of many works.
-priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
-    if s.walls.is_empty() { return }
-    let wall = s.walls[s.walls.len() - 1]
-    let g = grid_of(s.works.len(), size.w, size.h, s.wall_at)
-    v.scroll("wall-$n", ui.Box.fill()) { mut v =>
-        v.col("top", ui.Box { gap: 16.0, pad: ui.Insets { left: SIDE, top: 74.0, right: SIDE, bottom: 22.0, specified: true } }) { mut v =>
-            v.row("head", ui.Box { align: .End, gap: 8.0 }) { mut v =>
-                if wall.group is .Search { text } {
-                    let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(18.0, 12.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(BOLD, 21.0) })
-                    v.field("search", "Search for a film or a show", text, ui.FieldSpec { w: .Fixed { pt: std.f32.min(size.w * 0.45, 520.0) }, h: .Fixed { pt: 54.0 }, style: st }, { move text => .Search { text } })
-                } else { write(mut v, "title", title_of_wall(wall), face(HEAVY, 44.0), LABEL) }
-                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                if s.works.len() > 1 { for o in [(Sort.Name, "Name"), (Sort.Added, "Added last"), (Sort.Year, "Year"), (Sort.Rating, "Rating")] { chip(mut v, o.1, o.1, s.sort == o.0, .Arrange { by: o.0 }) } }
-            }
-            if s.genres.len() > 1 {
-                let names: Vec<str> = [ALL_GENRES]
-                for name in s.genres { names.push(name.clone()) }
-                chips(mut v, "genres", names, size.w - SIDE * 2.0, if wall.genre.is_empty() { ALL_GENRES } else { wall.genre }, { name => .Genre { name: if name == ALL_GENRES { "" } else { name.clone() } } })
-            }
-        }
-        if s.works.is_empty() && wall.group is .Search { .. } {
-            v.row("none", ui.Box { pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => write(mut v, "text", "No film or show has that name.", face(MEDIUM, 17.0), SOFT) }
-        }
-        // Empty space has the place of the rows that are far from the screen.
-        let row = g.card * 1.5 + GAP
-        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
-        for y in g.first..g.end {
-            v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap: GAP, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: GAP, specified: true } }) { mut v =>
-                for x in 0..g.columns {
-                    let at = y * g.columns + x
-                    if at < s.works.len() {
-                        let c = card_of(s.works[at])
-                        card(mut v, s, x, c.key, c.name, c.level, g.card, g.card * 1.5, c.msg.clone())
-                    }
-                }
-            }
-        }
-        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 })
-    }
-}
-
-/// The genres, the collection and the actors. Each one leads to the works that share it.
-priv fn draw_more(mut v: ui.View<Msg>, s: State, i: Item) {
-    let about = about_of(s, i.id)
-    v.col("more", ui.Box { w: .Fixed { pt: 640.0 }, gap: 8.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        if i.genres.len() > 0 { more_line(mut v, "Genre", genres_of(i), { name => .OpenWall { wall: Wall { group: .All, genre: name.clone() } } }) }
-        if i.collection.len() > 0 && group_of(s.home, .Collection { name: i.collection.clone() }, []).len() > 1 {
-            more_line(mut v, "Part of", [i.collection.clone()], { name => .OpenWall { wall: Wall { group: .Collection { name: name.clone() } } } })
-        }
-        if about.makers.len() > 0 {
-            v.row("makers", ui.Box { gap: 12.0 }) { mut v =>
-                more_label(mut v, if i.season.is_some() { "Made by" } else { "Director" })
-                write(mut v, "names", about.makers, face(BOLD, 13.0), LABEL)
-            }
-        }
-        if about.actors.len() > 0 {
-            // One line of names. The most important actors come first.
-            let some: Vec<str> = []
-            let used: f32 = 0.0
-            for a in about.actors {
-                used += chip_width(a)
-                if used > 540.0 { break }
-                some.push(a.clone())
-            }
-            more_line(mut v, "With", some, { name => .OpenWall { wall: Wall { group: .Actor { name: name.clone() } } } })
-        }
-    }
-}
-
-priv fn more_label(mut v: ui.View<Msg>, text: str) {
-    v.row("label-box", ui.Box { w: .Fixed { pt: 62.0 } }) { mut v => write(mut v, "label", text, face(MEDIUM, 13.0), SOFT) }
-}
-
-priv fn more_line(mut v: ui.View<Msg>, label: str, names: Vec<str>, msg_of: |str| -> Msg) {
-    v.row(label, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        more_label(mut v, label)
-        chips(mut v, "names", names, 560.0, "", msg_of)
-    }
-}
-
-/// TMDB asks for this sentence where its data is on the screen.
-priv fn draw_credit(mut v: ui.View<Msg>, s: State, id: i64) {
-    if about_of(s, id).from_tmdb { write(mut v, "credit", "This product uses the TMDB API but is not endorsed or certified by TMDB.", face(MEDIUM, 11.0), SOFT) }
-}
-
-priv fn find_person(s: State, id: i64) -> Option<Person> {
-    for p in s.people { if p.id == id { return .Some(p.clone()) } }
-    .None
-}
-
-/// The person who watches. The server also takes the first person when it does not know the choice.
-priv fn find_me(s: State) -> Option<Person> {
-    if find_person(s, s.me) is .Some(p) { return .Some(p) }
-    if s.people.is_empty() { .None } else { find_person(s, s.people[0].id) }
-}
-
-/// The colour of the vial of a person, who keeps it for all time.
-priv fn tint_of(id: i64) -> ui.Color {
-    let tints: [u32; 6] = [0x8A5A1E, 0x2F7A5B, 0x5B4A8F, 0x2E6E8E, 0x8A3F66, 0x6F7A2C]
-    ui.Color.from_rgb(tints[(id % 6).to_u64()], 1.0)
-}
-
-/// Each person is a vial. The vial of the person who watches now is full of blood.
-priv fn draw_people(mut v: ui.View<Msg>, s: State) {
-    let me = if find_me(s) is .Some(p) { p.id } else { 0i64 }
-    v.col("people", ui.Box { align: .Center, justify: .Center, gap: 44.0, ..ui.Box.fill() }) { mut v =>
-        write(mut v, "title", "Who is watching?", face(HEAVY, 44.0), LABEL)
-        v.row("vials", ui.Box { w: .Fill, justify: .Center, gap: 34.0, align: .Start }) { mut v =>
-            for n in 0..s.people.len() {
-                let p = s.people[n]
-                let hover = v.is_hovered(v.id_at("person", n))
-                let st = v.style(ui.Style { scale: if hover { 1.06 } else { 1.0 }, animate: true })
-                v.col_at("person", n, ui.Box { w: .Fixed { pt: 110.0 }, align: .Center, gap: 14.0, style: st }) { mut v =>
-                    v.on_click(.Person { id: p.id })
-                    tube(mut v, "vial", 78.0, 150.0, if p.id == me { BLOOD } else { tint_of(p.id) }, if p.id == me { 0.86 } else { 0.55 })
-                    write(mut v, "name", p.name, face(BOLD, 16.0), LABEL)
-                }
-            }
-        }
-        v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
-            if has_account(s) { pill(mut v, "account", "Account", false, .Account) }
-            pill(mut v, "change", "Use a different server", false, .Change)
-            if s.own.folder.len() > 0 {
-                pill(mut v, "folder", "Change folder", false, .Folder)
-                pill(mut v, "share", if s.own.shared { "Only this Mac" } else { "Let other devices watch" }, false, .Share)
-            }
-        }
-        if s.own.folder.len() > 0 && s.own.shared { write(mut v, "where", "On your other devices, use the address ${s.own.name}", face(MEDIUM, 15.0), SOFT) }
-    }
-}
-
-/// Draws a large vial with a flat surface.
-priv fn tube(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color, level: f32) {
-    v.canvas(key, ui.Size { w, h }, { mut c, _t =>
-        let line = std.f32.max(w * 0.04, 2.0)
-        let r = w / 2.0 - line
-        let mid = w / 2.0
-        let low = h - w / 2.0
-        // The blood is a set of thin lines, because the bottom of the vial is round.
-        let top = h - line - (h - line * 2.0) * level
-        let y = top
-        while y < h - line {
-            let half = if y <= low { r } else { std.f32.sqrt(std.f32.max(r * r - (y - low) * (y - low), 0.0)) }
-            c.line(.{ x: mid - half, y }, .{ x: mid + half, y }, ui.canvas.StrokeStyle { ink, width: 1.6 })
-            y += 1.0
-        }
-        let glass = ui.canvas.StrokeStyle { ink: GLASS, width: line }
-        c.line(.{ x: line / 2.0, y: 0.0 }, .{ x: line / 2.0, y: low }, glass)
-        c.line(.{ x: w - line / 2.0, y: 0.0 }, .{ x: w - line / 2.0, y: low }, glass)
-        c.arc(.{ x: mid, y: low }, mid - line / 2.0, 0.0, 3.1416, glass)
-    })
-}
-
-priv fn sign_form() -> ui.Id { ui.key("root").child("sign").child("form") }
-priv fn password_place() -> ui.Id { sign_form().child("password").child("field") }
-
-/// The field that gets the keyboard when the page opens.
-pub fn first_field(s: State) -> ui.Id {
-    if s.sign.open {
-        if !s.sign.closed { return sign_form().child("address") }
-        if s.sign.coded && s.sign.code.trim().is_empty() { return sign_form().child("code") }
-        return if s.sign.name.trim().is_empty() { sign_form().child("name-field") } else { password_place() }
-    }
-    if s.pages.len() > 0 {
-        if s.pages[s.pages.len() - 1] is .Match { .. } { return match_place() }
-        if s.pages[s.pages.len() - 1] is .Form { .. } { return form_field(!s.form.one.is_empty() && s.form.two.is_empty()) }
-    }
-    search_place(s.opened)
-}
-
-/// The message for new text in the field at `place`. A phone needs it, because UIKit sends the text of the
-/// whole field.
-pub fn typed(s: State, place: ui.Id, move text: str) -> Option<Msg> {
-    if place.is_none() { return .None }
-    if place == sign_form().child("address") { return .Some(.Address { text }) }
-    if place == sign_form().child("name-field") { return .Some(.Name { text }) }
-    if place == password_place() { return .Some(.Password { text }) }
-    if place == sign_form().child("code") { return .Some(.Code { text }) }
-    if place == form_field(false) { return .Some(.One { text }) }
-    if place == form_field(true) { return .Some(.Two { text }) }
-    if place == match_place() { return .Some(.FixName { text }) }
-    if place == search_place(s.opened) { return .Some(.Search { text }) }
-    .None
-}
-
-/// The style of a field. Without text, the field shows its hint in a weaker colour.
-priv fn field_style(text: str) -> ui.Style {
-    ui.Style { bg: .Some(BENCH), radius: 8.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 12.0), color: .Some(if text.is_empty() { ui.Color.over_srgb(BENCH, SOFT, 0.62) } else { LABEL }), caret_ink: .Some(LABEL), font: face(MEDIUM, 16.0) }
-}
-
-/// What a secret field changes.
-@derive(Copy)
-priv enum Into { Password, One, Two }
-
-/// A field that shows a dot for each letter. The field draws its text and its caret with no colour, and
-/// the dots are above it.
-priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: Into, move enter: Msg) {
-    let clear = ui.Color.srgb(255, 255, 255, 0.0)
-    let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field_style(text) })
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
-        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: hidden }, { move text => match into { .Password => .Password { text }, .One => .One { text }, .Two => .Two { text } } })
-        v.on_key(.Enter, ui.Mods {}, move enter)
-        let dots: Vec<str> = []
-        for _ in 0..std.num.min(text.len(), 34) { dots.push("•") }
-        v.row("dots", ui.Box { h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-            write(mut v, "text", std.text.join(dots, ""), face(BOLD, 18.0), LABEL)
-        }
-    }
-}
-
-/// The server wants the code of the second step.
-priv fn is_second(s: Sign) -> bool { s.way == .SignIn && s.coded }
-
-priv fn go_text(s: Sign) -> str {
-    if !s.closed { return "Connect" }
-    match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account" }
-}
-
-priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
-        if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
-        v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 400.0) }, gap: 9.0 }) { mut v =>
-            let here = s.own.able && !s.own.elsewhere && !s.sign.closed
-            write(mut v, "name", if s.sign.closed && s.sign.way == .Setup { "Make your account" } else if s.sign.way == .Join { "You are invited" } else { "Bootleg" }, face(HEAVY, if s.sign.way == .SignIn { 54.0 } else { 38.0 }), LABEL)
-            if s.sign.way == .Setup { write(mut v, "lead", if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server." }, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
-            if here { write(mut v, "lead", if s.sign.busy { "Bootleg looks at your videos. A large library can take some minutes." } else if s.own.folder.is_empty() { "Choose the folder with your films and shows. This Mac plays them, and your other devices can too." } else { s.own.folder }, ui.Font { line_height: 23.0, ..face(MEDIUM, 16.0) }, SOFT) }
-            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
-            if !s.sign.closed && !here {
-                write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
-                v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.address)) }, { move text => .Address { text } })
-                v.on_key(.Enter, ui.Mods {}, .Connect)
-            }
-            if s.sign.closed {
-                if s.sign.coded {
-                    write(mut v, "code-label", match s.sign.way { .Setup => "Setup code", .Join => "Invitation code", .SignIn => "Code" }, face(BOLD, 14.0), LABEL)
-                    v.field("code", if is_second(s.sign) { "123456" } else { "K7QF-29XM-T4BW" }, s.sign.code, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
-                    v.on_key(.Enter, ui.Mods {}, .Connect)
-                }
-                if !is_second(s.sign) {
-                    write(mut v, "name-label", "Name", face(BOLD, 14.0), LABEL)
-                    v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
-                    v.on_key(.Enter, ui.Mods {}, .Connect)
-                    write(mut v, "password-label", if s.sign.way == .SignIn { "Password" } else { "New password, 8 characters or more" }, face(BOLD, 14.0), LABEL)
-                    secret_field(mut v, "password", "Password", s.sign.password, .Password, .Connect)
-                }
-            }
-            if s.sign.note.len() > 0 { write(mut v, "note", s.sign.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
-            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                if here {
-                    let new = s.own.folder.is_empty()
-                    pill(mut v, "connect", if s.sign.busy { "Opening" } else if new { "Choose a folder" } else { "Open" }, true, if new { .Folder } else { .Connect })
-                    if !new && !s.sign.busy { pill(mut v, "folder", "Change folder", false, .Folder) }
-                } else { pill(mut v, "connect", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, true, .Connect) }
-                if is_second(s.sign) { pill(mut v, "way", "Start again", false, .Way { way: .SignIn }) }
-                else if s.sign.closed && s.sign.way == .SignIn { pill(mut v, "way", "I have an invitation", false, .Way { way: .Join }) }
-                if s.sign.closed && s.sign.way == .Join { pill(mut v, "way", "Sign in", false, .Way { way: .SignIn }) }
-                if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { pill(mut v, "way", "Cancel", false, .Stay) }
-            }
-            if s.sign.closed && (s.sign.way != .Setup || s.sign.coded) { pill(mut v, "other", "Use a different server", false, .Change) }
-            if here && !s.sign.busy { pill(mut v, "other", "Use a different server", false, .Elsewhere { yes: true }) }
-            if s.own.able && s.own.elsewhere && !s.sign.closed { pill(mut v, "other", "Use the library on this Mac", false, .Elsewhere { yes: false }) }
-        }
-    }
-}
-
-priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
-    let .Some(i) = find_item(s.home, id) else { return }
-    scene(mut v, s, id, size) { mut v =>
-        v.row("sheet", ui.Box { gap: 36.0, align: .End }) { mut v =>
-            let picture = picture_of(s, poster_key(id))
-            if !picture.is_none() {
-                let st = v.style(ui.Style { radius: 10.0, fade_enter: true })
-                v.image_styled("poster", ui.Size { w: 200.0, h: 300.0 }, picture, st)
-            }
-            v.col("side", ui.Box { gap: 6.0 }) { mut v =>
-                words(mut v, if i.episode_name.len() > 0 { i.episode_name.clone() } else { name_of(i) }, if i.episode_name.len() > 0 { "${name_of(i)}, ${facts_of(i)}" } else { facts_of(i) }, story_of(s, i), 50.0)
-                draw_more(mut v, s, i)
-                play_buttons(mut v, i, false)
-                draw_credit(mut v, s, id)
-            }
-        }
-    }
-}
-
-pub fn match_place() -> ui.Id { ui.key("root").child("match").child("top").child("form").child("name") }
-
-/// Lets a person choose the correct work.
-priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    let f = s.fixing
-    let wide = std.f32.min(size.w - SIDE * 2.0, 860.0)
-    v.scroll("match", ui.Box.fill()) { mut v =>
-        v.col("top", ui.Box { gap: 14.0, pad: ui.Insets { left: SIDE, top: 74.0, right: SIDE, bottom: 18.0, specified: true } }) { mut v =>
-            write(mut v, "title", "Fix the details of ${f.title}", face(HEAVY, 44.0), LABEL)
-            write(mut v, "help", "Find the correct title. The file and its watch history do not change.", face(MEDIUM, 15.0), SOFT)
-            v.row("form", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 11.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(BOLD, 16.0) })
-                v.field("name", "Title", f.text, ui.FieldSpec { w: .Fixed { pt: std.f32.min(wide * 0.6, 440.0) }, h: .Fixed { pt: 46.0 }, style: st }, { move text => .FixName { text } })
-                v.on_key(.Enter, ui.Mods {}, .FindMatches)
-                pill(mut v, "search", "Search", true, .FindMatches)
-                pill(mut v, "none", "None of these", false, .Choose { work: 0 })
-            }
-            if f.note.len() > 0 { write(mut v, "note", f.note, face(MEDIUM, 15.0), LABEL) }
-        }
-        for n in 0..f.found.len() {
-            let m = f.found[n]
-            v.col_at("line", n, ui.Box { pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 4.0, specified: true } }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(BENCH), hover_bg: .Some(SHELF), radius: 8.0, opacity: if f.busy { 0.5 } else { 1.0 } })
-                v.col("work", ui.Box { w: .Fixed { pt: wide }, gap: 5.0, pad: ui.Insets.xy(18.0, 14.0), style: st }) { mut v =>
-                    v.on_click(.Choose { work: m.id })
-                    write(mut v, "name", if m.year.len() > 0 { "${m.name}, ${m.year}" } else { m.name }, face(BOLD, 16.0), LABEL)
-                    if m.plot.len() > 0 {
-                        let soft = v.style(ui.Style { font: ui.Font { line_height: 19.0, ..face(MEDIUM, 13.0) }, color: .Some(SOFT) })
-                        v.text("plot", shorten(m.plot, 200), soft)
-                    }
-                }
-            }
-        }
-        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
-    }
-}
-
-priv fn draw_show(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
-    let .Some(show) = find_show(s.home, id) else { return }
-    let next = next_of(s.home, show)
-    v.scroll("show", ui.Box.fill()) { mut v =>
-        scene(mut v, s, id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.62, 360.0) }) { mut v =>
-            words(mut v, show.title, if show.episodes.len() == 1 { "1 episode" } else { "${show.episodes.len()} episodes" }, plot_of(s, id), 54.0)
-            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                pill(mut v, "play", "${if next.resume_ms > 0 { "Resume" } else { "Play" }} season ${next.season ?? 1}, episode ${next.episode ?? 1}", true, .Play { id: next.id, fresh: false })
-                pill(mut v, "fix", "Fix details", false, .Fix { id })
-            }
-            draw_more(mut v, s, show.episodes[0])
-            draw_credit(mut v, s, id)
-        }
-        let season: i64 = -1
-        for n in 0..show.episodes.len() {
-            let e = show.episodes[n]
-            if (e.season ?? 0) != season {
-                season = e.season ?? 0
-                v.col_at("season", n, ui.Box { pad: ui.Insets { left: SIDE, top: 18.0, right: SIDE, bottom: 6.0, specified: true } }) { mut v =>
-                    write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, 19.0), LABEL)
-                }
-            }
-            v.col_at("line", n, ui.Box { pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 4.0, specified: true } }) { mut v => episode(mut v, s, e, std.f32.min(size.w - SIDE * 2.0, 900.0)) }
-        }
-        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
-    }
-}
-
-priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32) {
-    let st = v.style(ui.Style { bg: .Some(BENCH), hover_bg: .Some(SHELF), radius: 8.0, clip_children: true })
-    v.row("episode", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 108.0 }, gap: 20.0, align: .Center, pad: ui.Insets.all(9.0), style: st }) { mut v =>
-        v.on_click(.Open { id: e.id })
-        v.stack("shot", ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 90.0 } }) { mut v =>
-            let picture = picture_of(s, still_key(e.id))
-            if !picture.is_none() {
-                let round = v.style(ui.Style { radius: 5.0, fade_enter: true })
-                v.image_styled("picture", ui.Size { w: 160.0, h: 90.0 }, picture, round)
-            }
-        }
-        write(mut v, "number", "${e.episode ?? 0}", face(HEAVY, 22.0), LABEL)
-        v.col("about", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            write(mut v, "name", title_of(e), face(BOLD, 15.0), LABEL)
-            if e.episode_plot.len() > 0 {
-                let st = v.style(ui.Style { font: ui.Font { line_height: 18.0, ..face(MEDIUM, 12.5) }, color: .Some(SOFT) })
-                v.text("plot", shorten(e.episode_plot.replace("\r", "").replace("\n\n", " ").replace("\n", " "), 170), st)
-            }
-        }
-        write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "Resume at ${clock_text(e.resume_ms.to_f64() / 1000.0)}" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.0), SOFT)
-        vial(mut v, "vial", 10.0, 84.0, if e.finished { 1.0 } else { seen_of(e) })
-    }
-}
-
-priv fn draw_player(mut v: ui.View<Msg>, f: Playing, size: ui.Size, lines: u64) {
-    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
-    v.stack("player", ui.Box { style: black, ..ui.Box.fill() }) { mut v =>
-        v.on_input({ move e => match e.kind {
-            .Move => .Send(.Wake),
-            .Down { button: .Left, clicks } => .Send(if clicks == 2 { .Full } else { .Toggle }),
-            _ => .Pass,
-        } })
-        if f.ready {
-            // The film keeps its shape.
-            let shape = f.width.to_f32() / std.f32.max(f.height.to_f32(), 1.0)
-            let w = std.f32.min(size.w, size.h * shape)
-            v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("film", ui.Size { w, h: w / shape }, ui.ImageId.external(FILM)) }
-        }
-        let calm = f.quiet && f.playing && !f.choices && f.trouble.is_empty()
-        if !calm { controls(mut v, f, size) }
-        // The panel would cover the words.
-        if !f.choices { words_over(mut v, f, size, calm) }
-        if f.choices { choices(mut v, f, lines) }
-    }
-    v.key(.Space, ui.Mods {}, .Toggle)
-    v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
-    v.key(.Right, ui.Mods {}, .Jump { by: 30.0 })
-    v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
-    v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
-    v.key(.Char { ch: 'c' }, ui.Mods {}, .Captions)
-}
-
-/// Draws the subtitles. They go up when the controls are on the screen.
-priv fn words_over(mut v: ui.View<Msg>, f: Playing, size: ui.Size, calm: bool) {
-    let lines = lines_at(f.cues, f.position)
-    if lines.is_empty() { return }
-    let up = if calm { size.h * 0.07 } else { 120.0f32 }
-    v.col("words", ui.Box { justify: .End, align: .Center, gap: 3.0, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: up, specified: true }, ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.66)), radius: 5.0 })
-        let ink = v.style(ui.Style { overlay: true, font: face(BOLD, std.f32.clamp(size.h * 0.037, 17.0, 44.0)), color: .Some(LABEL) })
-        for n in 0..lines.len() {
-            v.row_at("line", n, ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 4.0), style: st }) { mut v => v.text("text", lines[n], ink) }
-        }
-    }
-}
-
-/// The panel with the sounds, the subtitles and the quality.
-priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64) {
-    v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, bg: .Some(NIGHT_C), radius: 10.0, blocks_input: true, fade_enter: true, fade_exit: true })
-        v.row("choices", ui.Box { w: .Hug, gap: 26.0, pad: ui.Insets.all(20.0), align: .Start, style: st }) { mut v =>
-            if f.sounds.len() > 0 {
-                v.col("sounds", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
-                    panel_title(mut v, "Sound")
-                    for n in 0..f.sounds.len() { choice(mut v, n, f.sounds[n].name, n == f.sound, .Sound { n }) }
-                }
-            }
-            v.col("subtitles", ui.Box { w: .Fixed { pt: 210.0 }, gap: 2.0 }) { mut v =>
-                panel_title(mut v, "Subtitles")
-                choice(mut v, 0, "Off", f.words < 0, .Subtitles { n: -1 })
-                for n in 0..f.subtitles.len() { choice(mut v, n + 1, f.subtitles[n].name, n.to_i64() == f.words, .Subtitles { n: n.to_i64() }) }
-            }
-            if f.qualities.len() > 0 {
-                let limit = limit_of(f.qualities, lines)
-                v.col("quality", ui.Box { w: .Fixed { pt: 170.0 }, gap: 2.0 }) { mut v =>
-                    panel_title(mut v, "Quality")
-                    choice(mut v, 0, "Best", limit.is_none(), .Quality { lines: 0 })
-                    for n in 0..f.qualities.len() { choice(mut v, n + 1, "Up to ${f.qualities[n].lines}p", limit == .Some(f.qualities[n]), .Quality { lines: f.qualities[n].lines }) }
-                }
-            }
-        }
-    }
-}
-
-priv fn panel_title(mut v: ui.View<Msg>, text: str) {
-    let st = v.style(ui.Style { overlay: true, font: face(BOLD, 15.0), color: .Some(LABEL) })
-    v.row("title", ui.Box { pad: ui.Insets { left: 29.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v => v.text("text", text, st) }
-}
-
-priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, move msg: Msg) {
-    let st = v.style(ui.Style { overlay: true, radius: 6.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.12)) })
-    v.row_at("choice", n, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-        v.on_click(move msg)
-        if on { v.icon("mark", "checkmark", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true }) } else { v.spacer("mark", .Fixed { pt: 13.0 }, .Fixed { pt: 13.0 }) }
-        let ink = v.style(ui.Style { overlay: true, font: face(if on { BOLD } else { MEDIUM }, 14.5), color: .Some(if on { LABEL } else { SOFT }) })
-        v.text("name", name, ink)
-    }
-}
-
-/// The place where the player puts the film.
-pub const FILM: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
-
-priv fn key_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, move msg: Msg) {
-    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.18)) })
-    v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
-        v.on_click(move msg)
-        v.describe_label(name)
-        v.icon("icon", symbol, ui.Size { w: 22.0, h: 22.0 }, ui.IconSpec { weight: 2, tint: .Color { color: LABEL } })
-    }
-}
-
-priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
-    // The controls are above the picture of the film.
-    let over = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true })
-    v.col("controls", ui.Box { style: over, ..ui.Box.fill() }) { mut v =>
-        let shade = ui.Color.srgb(0, 0, 0, 0.88)
-        let none = ui.Color.srgb(0, 0, 0, 0.0)
-        let top = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: shade, to: none, vertical: true }) })
-        v.row("top", ui.Box { h: .Fixed { pt: 170.0 }, pad: ui.Insets { left: SIDE - 10.0, top: 22.0, right: SIDE, bottom: 0.0, specified: true }, gap: 12.0, style: top }) { mut v =>
-            key_button(mut v, "back", "Close the player", "chevron.left", .Back)
-            v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { name_of(f.item) }, face(BOLD, 19.0), LABEL)
-            }
-        }
-        v.rect("middle", ui.Box.fill())
-        let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })
-        v.col("bottom", ui.Box { gap: 4.0, pad: ui.Insets { left: SIDE, top: 130.0, right: SIDE, bottom: 18.0, specified: true }, style: bottom }) { mut v =>
-            let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }
-            let long = size.w - SIDE * 2.0
-            v.row("seek", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
-                v.canvas("line", ui.Size { w: long, h: 22.0 }, { mut c, _t =>
-                    c.line(.{ x: 3.0, y: 11.0 }, .{ x: long - 3.0, y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.35), width: 5.0 })
-                    if part > 0.0 { c.line(.{ x: 3.0, y: 11.0 }, .{ x: 3.0 + (long - 6.0) * part, y: 11.0 }, ui.canvas.StrokeStyle { ink: BLOOD, width: 5.0 }) }
-                    c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 11.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: LABEL, width: 7.0 })
-                })
-                v.on_input({ move e => match e.kind {
-                    .Down { button: .Left, .. } => .Send(.Seek { part: std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0) }),
-                    .Move => .Send(.Wake),
-                    _ => .Pass,
-                } })
-            }
-            v.row("keys", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                key_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
-                key_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", .Jump { by: -10.0 })
-                key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
-                key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
-                write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), LABEL)
-                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
-                key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)
-            }
-        }
-    }
-}
-
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let size = v.vp()
-    let night = v.style(ui.Style { bg: .Some(NIGHT_C) })
-    v.stack("root", ui.Box { style: night, ..ui.Box.fill() }) { mut v =>
-        if s.sign.open {
-            draw_sign(mut v, s, size)
-        } else if s.pages.is_empty() {
-            if s.home.films.is_empty() && s.home.shows.is_empty() {
-                v.col("empty", ui.Box { pad: ui.Insets.all(SIDE * 2.0), gap: 12.0 }) { mut v =>
-                    write(mut v, "name", "Bootleg", face(HEAVY, 54.0), LABEL)
-                    if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
-                }
-            } else if is_phone(size) { phone_home(mut v, s) } else { draw_home(mut v, s, size) }
-        } else {
-            let page = s.pages[s.pages.len() - 1]
-            if is_phone(size) { phone_draw(s, mut v, page); return }
-            match page {
-                .Details { id } => draw_details(mut v, s, id, size),
-                .Show { id } => draw_show(mut v, s, id, size),
-                .People => draw_people(mut v, s),
-                .Account => draw_account(mut v, s, size),
-                .Form { ask } => draw_form(mut v, s, ask, size),
-                .Match { .. } => draw_match(mut v, s, size),
-                .Wall { n } => draw_wall(mut v, s, n, size),
-                .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size, s.lines) } },
-            }
-            if page != .Player {
-                let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(OVER), hover_bg: .Some(SHELF) })
-                v.row("back-place", ui.Box { pad: ui.Insets { left: SIDE - 6.0, top: 20.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                    v.row("back", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
-                        v.on_click(.Back)
-                        v.describe_label("Back")
-                        v.icon("icon", "chevron.left", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
-                    }
-                }
-            }
-            v.key(.Escape, ui.Mods {}, .Back)
+    let ground = v.style(ui.Style { bg: .Some(GROUND) })
+    v.stack("root", ui.Box { style: ground, ..ui.Box.fill() }) { mut v =>
+        if s.sign.open { draw_sign(mut v, s, size); return }
+        let page: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
+        match page {
+            .None => if s.shelves.is_empty() { draw_empty(mut v, s, size) } else { draw_tonight(mut v, s, size) },
+            .Some(.Details { id }) | .Some(.Show { id }) => draw_details(mut v, s, id, size),
+            .Some(.Account) => draw_account(mut v, s, size),
+            .Some(.Form { ask }) => draw_form(mut v, s, ask, size),
+            .Some(.Match { .. }) => draw_match(mut v, s, size),
+            .Some(.Wall { n }) => draw_wall(mut v, s, n, size),
+            // The player of the phone is above the page.
+            .Some(.Player) => { if s.film.len() > 0 && !is_phone(size) { draw_player(mut v, s.film[0], size, s.lines) } },
         }
+        if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }
+        draw_bar(mut v, s, size, page)
+        if s.menu != .None { draw_menu(mut v, s, size) }
+        if page.is_some() { v.key(.Escape, ui.Mods {}, if s.menu == .None { .Back } else { .Menu { open: s.menu } }) }
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Find)
+    }
+}
+
+priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if !s.loaded { return }
+    v.col("empty", ui.Box { pad: ui.Insets { left: side_of(size), top: s.over + 110.0, right: side_of(size), bottom: 0.0, specified: true }, gap: 12.0 }) { mut v =>
+        title(mut v, "Your shelf is empty", 56.0, std.f32.min(size.w - side_of(size) * 2.0, 520.0))
+        prose(mut v, "none", "Put MP4 or MKV files in the folder of the server. They show here after half a minute.", 15.0, QUIET)
     }
 }
