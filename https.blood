@@ -62,7 +62,7 @@ priv fn open_keys(c: Certificate) -> tls.Server needs { std.sys.Fs, tls.Tls } fa
 }
 
 /// Serves with encryption until a signal comes. It opens the certificate again when that changes.
-pub fn serve_https(c: Certificate, place: Place, signals: std.sys.SignalWatcher) needs { http.App, std.sys.Host, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict, BadCertificate } {
+pub fn serve_https(c: Certificate, place: Place, signals: std.sys.SignalWatcher) needs { http.Exchange, std.sys.Host, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict, BadCertificate } {
     let renewed = std.sync.Atomic.new<bool>(true)
     while renewed.load(.Acquire) {
         renewed.store(false, .Release)
@@ -78,7 +78,7 @@ pub fn serve_https(c: Certificate, place: Place, signals: std.sys.SignalWatcher)
         scope {
             let watcher = fork { wait_for_renewal(c, stamps, handle, renewed) }
             defer std.tasks.Task.cancel(move watcher)
-            provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_tls_on_signals(move keys, signals)? }
+            provide { http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_tls_on_signals(move keys, signals)? }
         }
     }
 }

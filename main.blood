@@ -148,7 +148,7 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }
-    provide { TogetherLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), MediaServer } {
+    provide { TogetherLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), FilesLive, MediaServer, MediaExchange } {
         // The scan can take minutes. Thus a bad certificate and a port that is not free are found before it.
         let pair = Certificate { chain: args.certificate.clone(), key: args.key.clone() }
         if pair.chain.len() > 0 { check_certificate(pair)? }
@@ -167,9 +167,9 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
             if pair.chain.len() > 0 {
                 serve_https(pair, place, signals)?
             } else {
-                let listener = http.listen_on(place.host, place.port)?
-                defer { std.sys.Net.close(move listener) ?? () }
-                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+                let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: place.host, port: place.port })?
+                defer handle.release()
+                provide { http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_on_signals(signals)? }
             }
         }
     }

@@ -56,7 +56,7 @@ test "a file without tags has its number and its name in the file name" {
 test "songs become albums, and a person hears only the libraries that the owner chose" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?
         for dir in ["/v/Music/One", "/v/Music/Two", "/v/Mix"] { std.sys.Fs.make_dir_all(dir)? }

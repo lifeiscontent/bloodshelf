@@ -34,19 +34,18 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
     }
 }
 
-test "an open range on a large file gives one window" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive, GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp } {
+test "a large file comes in pieces, and all its bytes are correct" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive, GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange } {
         open_library()?
         std.sys.Fs.make_dir_all("/v")?
         let file = tiny_mp4(WINDOW)
         std.sys.Fs.write("/v/Alien.mp4", file)?
         let _ = scan("/v")?
         let s = http.TestServer.new()?
-        let res = s.call(http.TestReq.new(.Get, "/media/1").header("Range", "bytes=0-"))
-        assert res.status == 206
-        let want = "bytes 0-${WINDOW - 1}/${file.len()}"
-        assert (res.header("content-range") ?? "") == want
-        assert s.get("/media/1").status == 400
+        let res = s.call(http.TestReq.new(.Get, "/media/1").header("Range", "bytes=7-"))
+        assert res.status == 206 && res.body == file[7..]
+        assert (res.header("content-range") ?? "") == "bytes 7-${file.len() - 1}/${file.len()}"
+        assert s.get("/media/1").body == file
         assert s.get("/media/2").status == 404
     }
 }

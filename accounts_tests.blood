@@ -16,7 +16,7 @@ priv fn cookie_in(e: Entry) -> str {
 test "each route needs a sign-in, and a device that signs out is a stranger again" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
-        GuardLive("K7QF-29XM-T4B0", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
+        GuardLive("K7QF-29XM-T4B0", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?
         let s = http.TestServer.new()?
@@ -43,7 +43,7 @@ test "each route needs a sign-in, and a device that signs out is a stranger agai
 test "a page of a different site cannot use the server" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?
         let s = http.TestServer.new()?
@@ -165,7 +165,7 @@ priv fn six(code: u32) -> str {
 test "a short code signs one new device in, after a person says yes" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
     } {
         open_library()?
         let s = http.TestServer.new()?

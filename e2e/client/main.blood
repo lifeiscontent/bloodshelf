@@ -2,7 +2,7 @@
 /// `bloodshelf_client enter URL JSON`, which gives the cookie of a sign-in. The variable `MEDIA_COOKIE` is the
 /// cookie for the other requests.
 ///
-/// `copy` gets a video in windows, as a player does. The answer goes to the standard output.
+/// `copy` gets a full video with one request, as a player does. The answer goes to the standard output.
 namespace bloodshelf_client
 
 priv fn send(move req: http.ClientRequest) -> http.ClientResponse needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
@@ -10,14 +10,8 @@ priv fn send(move req: http.ClientRequest) -> http.ClientResponse needs { http.C
 }
 
 priv fn copy(url: str) needs { http.Client, std.sys.Env, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
-    let at: u64 = 0
-    while true {
-        let res = send(http.ClientRequest.get(url).with_header("Range", "bytes=$at-")?)?
-        std.sys.Stdio.write_out(res.body)?
-        at += res.body.len()
-        // A header such as `bytes 0-99/100` ends with the size of the file.
-        if res.body.len() == 0 || (res.headers.get("Content-Range") ?? "").ends_with("/$at") { return }
-    }
+    let res = send(http.ClientRequest.get(url).with_header("Range", "bytes=0-")?.with_max_response_bytes(1 << 30))?
+    std.sys.Stdio.write_out(res.body)?
 }
 
 pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
