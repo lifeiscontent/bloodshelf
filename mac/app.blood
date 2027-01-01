@@ -3,7 +3,7 @@
 namespace media_mac
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 }, Match { id: i64 } }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -42,11 +42,17 @@ pub enum Msg {
     /// Opens the wall with the field for a name.
     Find
     Search { text: str }
+    /// Opens the page that corrects the details of the item `id`.
+    Fix { id: i64 }
+    FixName { text: str }
+    FindMatches
+    /// The work 0 is none of them.
+    Choose { work: i64 }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Search }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Search, Matches, Choose { work: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -73,6 +79,19 @@ pub struct Playing {
     pub cues: Vec<Cue> = [],
     pub choices: bool = false,
     pub qualities: Vec<Quality> = [],
+}
+
+/// The page that corrects the details of an item.
+pub struct Fixing {
+    pub id: i64 = 0,
+    pub title: str = "",
+    pub text: str = "",
+    /// The name that the server looks for.
+    pub asked: str = "",
+    pub found: Vec<Match> = [],
+    pub note: str = "",
+    /// The server gets the details of the chosen work.
+    pub busy: bool = false,
 }
 
 /// The page that asks for the server and its password.
@@ -122,6 +141,7 @@ pub struct State {
     pub words_language: str = "",
     /// The largest quality that the person wants. 0 is no limit.
     pub lines: u64 = 0,
+    pub fixing: Fixing = Fixing {},
     pub orders: Vec<Order> = [],
     pub now: f64 = 0.0,
 }
@@ -244,7 +264,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .People => {},
+            .Player | .People | .Match { .. } => {},
         }
     }
     if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
@@ -265,6 +285,27 @@ priv fn top_wall(s: State) -> Option<u64> {
     let top: Option<u64> = .None
     for p in s.pages { if p is .Wall { n } { top = .Some(n) } }
     top
+}
+
+priv fn find_matches(mut s: State) {
+    let name = s.fixing.text.trim().clone()
+    if s.fixing.busy || name.is_empty() { return }
+    s.fixing.asked = name
+    s.fixing.found = []
+    s.fixing.note = "Searching..."
+    s.orders.push(.Matches)
+}
+
+/// The ids of all videos of the work that has the item `id`.
+pub fn ids_with(h: Home, id: i64) -> Vec<i64> {
+    for s in h.shows { for e in s.episodes { if e.id == id { return [x.id for x in s.episodes] } } }
+    [id]
+}
+
+/// The page went away, or it has its new details.
+pub fn leave_fixing(mut s: State) {
+    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { let _: Option<Page> = try s.pages.pop() }
+    s.fixing = Fixing {}
 }
 
 priv fn on_wall(mut s: State, wall: Wall) {
@@ -328,7 +369,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if hero_of(s.home) is .Some(i) { out.push(i.id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Wall { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Wall { .. } | .Match { .. } => {} }
     }
     out
 }
@@ -431,6 +472,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let last = s.walls.len().saturating_sub(1)
             if s.walls.len() > 0 { s.walls[last] = Wall { group: .Search { text: text.clone() } } }
             fill_wall(mut s)
+        },
+        .Fix { id } => {
+            if find_item(s.home, id) is .Some(i) {
+                s.fixing = Fixing { id, title: i.title.clone(), text: i.title.clone() }
+                s.pages.push(.Match { id })
+                s.orders.push(.Search)
+                find_matches(mut s)
+            }
+        },
+        .FixName { text } => { s.fixing.text = text.clone() },
+        .FindMatches => find_matches(mut s),
+        .Choose { work } => {
+            if !s.fixing.busy {
+                s.fixing.busy = true
+                s.fixing.note = "Getting the details..."
+                s.orders.push(.Choose { work })
+            }
         },
         .Genre { name } => {
             if s.walls.len() > 0 { s.walls[s.walls.len() - 1].genre = name.clone() }
@@ -671,6 +729,7 @@ priv fn play_buttons(mut v: ui.View<Msg>, i: Item, more: bool) {
     v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         pill(mut v, "play", if i.resume_ms > 0 { "Resume at ${clock_text(i.resume_ms.to_f64() / 1000.0)}" } else { "Play" }, true, .Play { id: i.id, fresh: false })
         if more { pill(mut v, "more", "Details", false, .Open { id: i.id }) } else if i.resume_ms > 0 { pill(mut v, "again", "Start over", false, .Play { id: i.id, fresh: true }) }
+        if !more && i.season.is_none() { pill(mut v, "fix", "Fix details", false, .Fix { id: i.id }) }
     }
 }
 
@@ -907,14 +966,52 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
     }
 }
 
+pub fn match_place() -> ui.Id { ui.key("root").child("match").child("top").child("form").child("name") }
+
+/// Lets a person choose the correct work.
+priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let f = s.fixing
+    let wide = std.f32.min(size.w - SIDE * 2.0, 860.0)
+    v.scroll("match", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 14.0, pad: ui.Insets { left: SIDE, top: 74.0, right: SIDE, bottom: 18.0, specified: true } }) { mut v =>
+            write(mut v, "title", "Fix the details of ${f.title}", face(HEAVY, 44.0), LABEL)
+            write(mut v, "help", "Find the correct title. The file and its watch history do not change.", face(MEDIUM, 15.0), SOFT)
+            v.row("form", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 11.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(BOLD, 16.0) })
+                v.field("name", "Title", f.text, ui.FieldSpec { w: .Fixed { pt: std.f32.min(wide * 0.6, 440.0) }, h: .Fixed { pt: 46.0 }, style: st }, { move text => .FixName { text } })
+                v.on_key(.Enter, ui.Mods {}, .FindMatches)
+                pill(mut v, "search", "Search", true, .FindMatches)
+                pill(mut v, "none", "None of these", false, .Choose { work: 0 })
+            }
+            if f.note.len() > 0 { write(mut v, "note", f.note, face(MEDIUM, 15.0), LABEL) }
+        }
+        for n in 0..f.found.len() {
+            let m = f.found[n]
+            v.col_at("line", n, ui.Box { pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 4.0, specified: true } }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(BENCH), hover_bg: .Some(SHELF), radius: 8.0, opacity: if f.busy { 0.5 } else { 1.0 } })
+                v.col("work", ui.Box { w: .Fixed { pt: wide }, gap: 5.0, pad: ui.Insets.xy(18.0, 14.0), style: st }) { mut v =>
+                    v.on_click(.Choose { work: m.id })
+                    write(mut v, "name", if m.year.len() > 0 { "${m.name}, ${m.year}" } else { m.name }, face(BOLD, 16.0), LABEL)
+                    if m.plot.len() > 0 {
+                        let soft = v.style(ui.Style { font: ui.Font { line_height: 19.0, ..face(MEDIUM, 13.0) }, color: .Some(SOFT) })
+                        v.text("plot", shorten(m.plot, 200), soft)
+                    }
+                }
+            }
+        }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 40.0 })
+    }
+}
+
 priv fn draw_show(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
     let .Some(show) = find_show(s.home, id) else { return }
     let next = next_of(s.home, show)
     v.scroll("show", ui.Box.fill()) { mut v =>
         scene(mut v, s, id, ui.Size { w: size.w, h: std.f32.max(size.h * 0.62, 360.0) }) { mut v =>
             words(mut v, show.title, if show.episodes.len() == 1 { "1 episode" } else { "${show.episodes.len()} episodes" }, plot_of(s, id), 54.0)
-            v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 pill(mut v, "play", "${if next.resume_ms > 0 { "Resume" } else { "Play" }} season ${next.season ?? 1}, episode ${next.episode ?? 1}", true, .Play { id: next.id, fresh: false })
+                pill(mut v, "fix", "Fix details", false, .Fix { id })
             }
             draw_more(mut v, s, show.episodes[0])
             draw_credit(mut v, s, id)
@@ -1117,6 +1214,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
                 .People => draw_people(mut v, s),
+                .Match { .. } => draw_match(mut v, s, size),
                 .Wall { n } => draw_wall(mut v, s, n, size),
                 .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size, s.lines) } },
             }

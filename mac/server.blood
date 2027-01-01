@@ -64,6 +64,16 @@ pub struct Track { pub id: str, pub language: str, pub name: str }
 @derive(Eq, Show)
 pub struct Cue { pub from: f64, pub to: f64, pub lines: Vec<str> }
 
+/// A work that TMDB knows.
+@derive(std.Json, Eq, Show)
+pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
+
+@derive(std.Json)
+priv struct Chosen { id: i64 }
+
+@derive(std.Json)
+priv struct Problem { message: str }
+
 /// The media server that the app uses, and what the app sends with each question.
 pub struct Server {
     /// For example `http://localhost:8666`.
@@ -95,6 +105,10 @@ pub enum Ask {
     /// The sounds and the subtitles of a film.
     Tracks { id: i64 }
     Cues { id: i64, track: str }
+    /// Finds the works that the item `id` can be.
+    Matches { id: i64, name: str }
+    /// Gives the item `id` the details of the work `work`. The work 0 has no details.
+    Choose { id: i64, work: i64 }
     Next { id: i64 }
     Save { id: i64, position_ms: i64 }
 }
@@ -111,6 +125,10 @@ pub enum Answer {
     Cast { name: str, ids: Vec<i64> }
     Tracks { id: i64, sounds: Vec<Track>, subtitles: Vec<Track>, qualities: Vec<Quality> }
     Cues { id: i64, track: str, cues: Vec<Cue> }
+    /// `note` tells why there is no list.
+    Matches { id: i64, name: str, found: Vec<Match>, note: str }
+    /// `note` is empty when the item has its new details.
+    Chose { id: i64, note: str }
     Next { item: Item }
     Trouble { text: str }
 }
@@ -210,6 +228,12 @@ priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientErro
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }
 
+/// The message of the server about a failure.
+priv fn problem_of(res: http.ClientResponse) -> str {
+    let told: Option<Problem> = try res.json<Problem>()
+    if told is .Some(p) { p.message.clone() } else { "The server cannot do this now. Try again." }
+}
+
 priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
@@ -248,6 +272,19 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
         .Cues { id, track } => {
             let text = get(to, "/media/$id/subtitles/$track")?.text()?
             .Some(.Cues { id, track: track.clone(), cues: read_cues(text) })
+        },
+        .Matches { id, name } => {
+            let path = "${to.address}/api/items/$id/matches/"
+            std.url.encode_component(mut path, name)
+            let res = send(to, http.ClientRequest.get(path))?
+            if res.status != 200 { return .Some(.Matches { id, name: name.clone(), found: [], note: problem_of(res) }) }
+            let found = res.json<Vec<Match>>()?
+            let note = if found.is_empty() { "TMDB has no such title. Try a shorter one." } else { "" }
+            .Some(.Matches { id, name: name.clone(), found, note })
+        },
+        .Choose { id, work } => {
+            let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/match").with_json_body(std.json.encode(Chosen { id: work })))?
+            .Some(.Chose { id, note: if res.status < 300 { "" } else { problem_of(res) } })
         },
         .Next { id } => {
             let res = get(to, "/api/items/$id/next")?

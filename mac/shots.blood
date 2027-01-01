@@ -3,6 +3,7 @@
 /// variable `SHOTS_SETTINGS` is the file that keeps the settings. With the variable `SHOTS_PASSWORD`,
 /// the script only logs in: first with a wrong password, then with that one. With the variable
 /// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
+/// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
 namespace media_mac.shots
 
 pub fn main() -> u8 {
@@ -22,6 +23,19 @@ pub fn main() -> u8 {
             script.push(media_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
             script.push(media_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
             script.push(media_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+        } else if std.sys.Env.var("SHOTS_FIX") is .Some(work) {
+            // Corrects the film: the first work with the name `work`.
+            let right: Option<i64> = try std.num.parse_i64(std.sys.Env.var("SHOTS_WORK") ?? "")
+            for step in [
+                media_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                media_mac.Step { seconds: 2.0, shot: "$dir/fix-before.png", msg: .Some(.Fix { id: film ?? 0 }) },
+                media_mac.Step { seconds: 3.0, shot: "$dir/fix-open.png", text: " $work" },
+                media_mac.Step { seconds: 0.2, msg: .Some(.FixName { text: work.clone() }) },
+                media_mac.Step { seconds: 0.2, enter: true },
+                media_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
+                media_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
+                media_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes down the first page, to a wall, to a film, to the wall of an actor, and back.
             for step in [
