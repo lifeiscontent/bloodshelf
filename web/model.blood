@@ -10,6 +10,7 @@ pub struct Item {
     pub episode: Option<i64>,
     pub duration_ms: i64,
     pub height: i64,
+    pub hdr: bool = false,
     /// The last saved position. The film starts some seconds before it, at `resume_ms`.
     pub position_ms: i64,
     pub resume_ms: i64,
@@ -371,6 +372,7 @@ pub fn facts_of(i: Item) -> Vec<str> {
     }
     if i.age >= 0 { parts.push("${i.age}+") }
     if i.height >= 2000 { parts.push("4K") }
+    if i.hdr { parts.push("HDR") }
     parts
 }
 

@@ -136,7 +136,10 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
             // The browser starts at this second. HLS is first, because its quality follows the speed of the
             // network. A browser that cannot play HLS takes the file.
             let start = if i.resume_ms > 0 { "#t=${i.resume_ms / 1000}" } else { "" }
-            v.el("source") { v => v.attr("src", "/media/$id/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl") }
+            // A screen with HDR gets the HDR pictures. All others get the colours that they can show.
+            if i.hdr { v.el("source") { v => v.attr("src", "/media/$id/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl"); v.attr("media", "(dynamic-range: high)") } }
+            let list = if i.hdr { "/media/$id/film.m3u8?screen=sdr$start" } else { "/media/$id/film.m3u8$start" }
+            v.el("source") { v => v.attr("src", list); v.attr("type", "application/vnd.apple.mpegurl") }
             if !i.segmented { v.el("source") { v => v.attr("src", "/media/$id$start"); v.attr("type", "video/mp4") } }
             for t in s.subtitles {
                 v.el("track", key: t.id) { v =>

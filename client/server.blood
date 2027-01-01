@@ -10,6 +10,7 @@ pub struct Item {
     pub episode: Option<i64>,
     pub duration_ms: i64,
     pub height: i64,
+    pub hdr: bool = false,
     pub position_ms: i64,
     pub resume_ms: i64,
     pub finished: bool,

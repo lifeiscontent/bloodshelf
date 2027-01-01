@@ -87,12 +87,18 @@ priv fn encoder_for(size: (u64, u64), bitrate: u64, frame_ns: u64, colour: remux
     e
 }
 
+/// The colours of the changed pictures. Those of an HDR film become usual ones, because H.264 has 8 bits.
+priv fn made_colour(t: remux.Track) -> remux.Color {
+    let own = colour_of(t) ?? remux.Color {}
+    if is_hdr(own) { USUAL } else { own }
+}
+
 /// The encoder settings that a player needs do not depend on the segment.
 priv fn picture_muxer(t: remux.Track, s: Size) -> remux.Muxer fails { BadMedia } {
     let size = fitted(t, s)
-    let e = encoder_for(size, s.bitrate, 16_666_667, t.color ?? remux.Color {}) catch { avcquant.Error { reason } => fail bad_picture(reason) }
+    let e = encoder_for(size, s.bitrate, 16_666_667, made_colour(t)) catch { avcquant.Error { reason } => fail bad_picture(reason) }
     let track = remux.MuxTrack {
-        kind: .Video, codec: .H264, codec_private: e.configuration(), timescale: TICKS.den, width: size.0.to_u32(), height: size.1.to_u32(), color: t.color,
+        kind: .Video, codec: .H264, codec_private: e.configuration(), timescale: TICKS.den, width: size.0.to_u32(), height: size.1.to_u32(), color: if colour_of(t) is .Some(_) { .Some(made_colour(t)) } else { .None },
     }
     remux.Muxer.new([track], 0.0) catch { e => fail bad(e) }
 }
@@ -111,8 +117,24 @@ pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
     out
 }
 
-/// A decoded picture and its time in the segments, in nanoseconds.
-priv struct Shot { at: i64, planes: Vec<u8> }
+/// A decoded picture and its time in the segments, in nanoseconds. With 10 `bits`, a sample has two bytes.
+priv struct Shot { at: i64, planes: Vec<u8>, bits: u64 = 8 }
+
+/// Takes the samples of an HEVC picture. An HDR picture keeps its 10 bits until it has its new colours.
+priv fn shot_of(mut p: hevcdec.Picture, hdr: bool) -> Shot {
+    let at = p.tag.to_i64()
+    if !hdr { return Shot { at, planes: p.take_8bit() } }
+    let planes: Vec<u8> = Vec.with_capacity(p.size())
+    p.write(mut planes)
+    Shot { at, planes, bits: p.bits }
+}
+
+/// Gives a picture its new size and its new colours.
+priv fn finish_shot(shot: Shot, shrinker: Shrinker, tones: Option<Tones>) -> Shot {
+    let .Some(t) = tones else { return Shot { at: shot.at, planes: shrinker.shrink(shot.planes) } }
+    let deep = deep_samples(shot.planes, shot.bits)
+    Shot { at: shot.at, planes: t.change(if shrinker.is_needed() { shrinker.shrink(deep) } else { deep }, shrinker.to_w, shrinker.to_h) }
+}
 
 priv enum AnyDecoder { Avc(avc.Decoder), Hevc { decoder: hevcdec.Decoder, prefix: u64 }, Closed }
 
@@ -220,6 +242,8 @@ pub struct Converter {
     video: u64
     zero: i64
     size: Size
+    /// The new colours of an HDR film.
+    tones: Option<Tones>
     decoder: AnyDecoder
     /// The time of the keyframe where the decoder started.
     begin: Option<i64> = .None
@@ -238,7 +262,8 @@ priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, ze
     let packets = media.packets_of([v])?
     let _ = packets.seek(media, v, NANOSECOND.convert(zero + start + NEAR, media.tracks[v].time_base))?
     let decoder = open_decoder(media.tracks[v]) catch { avc.Error { reason } | hevcdec.Error { reason } => fail bad_picture(reason) }
-    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, media: move media, packets: move packets, video: v, zero, size, decoder: move decoder }
+    let tones = tones_for(colour_of(media.tracks[v]) ?? remux.Color {})
+    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, tones, media: move media, packets: move packets, video: v, zero, size, decoder: move decoder }
 }
 
 /// Reads packets until all pictures before `end` are there.
@@ -301,7 +326,7 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
                 for (a, b) in units_of(s.data, prefix) {
                     // The tag comes back with the picture. A time is never negative here.
                     d.unit(s.data[a..b], std.num.max(s.at, 0).to_u64())?
-                    while d.take() is .Some(p) { raw.push(Shot { at: p.tag.to_i64(), planes: p.take_8bit() }) }
+                    while d.take() is .Some(p) { raw.push(shot_of(mut p, c.tones.is_some())) }
                 }
             }
             c.stored = move taken
@@ -311,7 +336,7 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
                     let more = false
                     while d.take() is .Some(p) {
                         more = true
-                        raw.push(Shot { at: p.tag.to_i64(), planes: p.take_8bit() })
+                        raw.push(shot_of(mut p, c.tones.is_some()))
                     }
                     if !more { break }
                 }
@@ -323,8 +348,8 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
     // The decoder needs the pictures before `start`, but the player does not.
     let useful: Vec<Shot> = []
     for shot in move raw { if shot.at >= start { useful.push(move shot) } }
-    if shrinker.is_needed() {
-        useful = std.tasks.par_map(useful, { shot => Shot { at: shot.at, planes: shrinker.shrink(shot.planes) } })
+    if shrinker.is_needed() || c.tones.is_some() {
+        useful = std.tasks.par_map(useful, { shot => finish_shot(shot, shrinker, c.tones) })
     }
     c.ready.append_move(move useful)
     !last
@@ -363,7 +388,7 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> (Vec<Coded>, O
     let frame_ns = std.num.clamp((shots[shots.len() - 1].at - shots[0].at) / std.num.max(shots.len() - 1, 1).to_i64(), 1_000_000, 1_000_000_000)
     let decode_ns = decoding.elapsed_ns().to_f64()
     let encoding = std.time.Timer.start()
-    let coded = encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), t.color ?? remux.Color {})?
+    let coded = encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), made_colour(t))?
     // The pieces before this one can have all pictures already.
     if c.decoded == 0 { return (coded, .None) }
     let pace = Pace {

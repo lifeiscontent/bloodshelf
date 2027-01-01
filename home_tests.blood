@@ -3,7 +3,7 @@ namespace bootleg
 priv fn sample(id: i64, title: str, episode: Option<i64>, resume_ms: i64, finished: bool, watched_at: i64) -> Item {
     Item {
         id, title: title.clone(), year: .None, season: if episode.is_some() { .Some(1) } else { .None }, episode,
-        duration_ms: 3_600_000, width: 1920, height: 1080, video_codec: "h264", audio_codec: "aac",
+        duration_ms: 3_600_000, width: 1920, height: 1080, hdr: false, video_codec: "h264", audio_codec: "aac",
         position_ms: resume_ms, resume_ms, segmented: false, finished, watched_at,
     }
 }

@@ -1,0 +1,156 @@
+/// Changes the colours of HDR pictures to those of a usual screen.
+///
+/// An HDR film stores light up to 1000 nits and more, in the wide colours of BT.2020. A usual player shows
+/// such pictures grey and weak. The curve is that of ITU-R BT.2390: dark and middle light stay as they are, and
+/// bright light gets less space. White paper in an HDR film has 203 nits (BT.2408), and that becomes the white
+/// of the screen.
+namespace bootleg
+
+priv const PQ: u16 = 16
+priv const HLG: u16 = 18
+/// The brightest light that the curve expects. Most films are made on a screen with this light.
+priv const PEAK: f64 = 1000.0
+priv const WHITE: f64 = 203.0
+/// The table has a place for each 32nd level of 10 bits, in three directions: light, blue and red.
+priv const SIDE: u64 = 33
+/// The numbers in the table have this many bits below 1.
+priv const FINE: i32 = 6
+/// The colours of HD video.
+pub const USUAL: remux.Color = remux.Color { primaries: 1, transfer: 1, matrix: 1, full_range: false }
+
+/// `PQ`, `HLG` or `SDR`, as an HLS list names them.
+pub fn range_of(c: remux.Color) -> str { if c.transfer == PQ { "PQ" } else if c.transfer == HLG { "HLG" } else { "SDR" } }
+
+pub fn is_hdr(c: remux.Color) -> bool { c.transfer == PQ || c.transfer == HLG }
+
+/// The light of a PQ level, in nits (SMPTE ST 2084).
+priv fn from_pq(level: f64) -> f64 {
+    let p = level.max(0.0).pow(1.0 / 78.84375)
+    10000.0 * ((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p)).pow(1.0 / 0.1593017578125)
+}
+
+priv fn to_pq(nits: f64) -> f64 {
+    let p = (nits.max(0.0) / 10000.0).pow(0.1593017578125)
+    ((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p)).pow(78.84375)
+}
+
+/// The light of an HLG level, from 0 to 1 (ARIB STD-B67).
+priv fn from_hlg(level: f64) -> f64 {
+    let e = level.max(0.0)
+    if e <= 0.5 { e * e / 3.0 } else { (((e - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0 }
+}
+
+/// Gives less space to bright light. Both sides are in nits.
+priv fn squeeze(nits: f64) -> f64 {
+    let peak = to_pq(PEAK)
+    let most = to_pq(WHITE) / peak
+    let knee = 1.5 * most - 0.5
+    let e = (to_pq(nits) / peak).min(1.0)
+    if e < knee { return nits }
+    let t = (e - knee) / (1.0 - knee)
+    from_pq(((2.0 * t * t * t - 3.0 * t * t + 1.0) * knee + (t * t * t - 2.0 * t * t + t) * (1.0 - knee) + (3.0 * t * t - 2.0 * t * t * t) * most) * peak)
+}
+
+/// The level of a light from 0 to 1 on a usual screen.
+priv fn screen(light: f64) -> f64 { light.max(0.0).min(1.0).pow(1.0 / 2.2) }
+
+/// Changes one colour. The levels have 10 bits before, and 8 bits after.
+priv fn usual(c: remux.Color, light: f64, blue: f64, red: f64) -> (f64, f64, f64) {
+    let (y, cb, cr) = if c.full_range { (light / 1023.0, (blue - 512.0) / 1023.0, (red - 512.0) / 1023.0) } else { ((light - 64.0) / 876.0, (blue - 512.0) / 896.0, (red - 512.0) / 896.0) }
+    let r = y + 1.4746 * cr
+    let b = y + 1.8814 * cb
+    let g = (y - 0.2627 * r - 0.0593 * b) / 0.678
+    if c.transfer == HLG {
+        r = from_hlg(r)
+        g = from_hlg(g)
+        b = from_hlg(b)
+        // A screen makes bright parts of HLG stronger.
+        let gain = PEAK * (0.2627 * r + 0.678 * g + 0.0593 * b).max(0.0).pow(0.2)
+        r *= gain
+        g *= gain
+        b *= gain
+    } else {
+        r = from_pq(r)
+        g = from_pq(g)
+        b = from_pq(b)
+    }
+    // All three get the same factor, thus the colour does not change.
+    let top = r.max(g).max(b)
+    let part = if top > 0.0 { squeeze(top) / top / WHITE } else { 0.0 }
+    let sr = screen((1.660491 * r - 0.587641 * g - 0.07285 * b) * part)
+    let sg = screen((1.1329 * g - 0.12455 * r - 0.008349 * b) * part)
+    let sb = screen((1.11873 * b - 0.018151 * r - 0.100579 * g) * part)
+    let out = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb
+    (16.0 + 219.0 * out, 128.0 + 224.0 * (sb - out) / 1.8556, 128.0 + 224.0 * (sr - out) / 1.5748)
+}
+
+/// A table with the result for 35937 colours. The colours between them come from their neighbours.
+pub struct Tones { light: Vec<i32>, blue: Vec<i32>, red: Vec<i32> }
+
+/// The result is `None` when the pictures are not HDR.
+pub fn tones_for(c: remux.Color) -> Option<Tones> {
+    if !is_hdr(c) { return .None }
+    let t = Tones { light: [], blue: [], red: [] }
+    let one = (1i32 << FINE).to_f64()
+    for red in 0..SIDE {
+        for blue in 0..SIDE {
+            for light in 0..SIDE {
+                let (y, u, v) = usual(c, (light * 32).to_f64(), (blue * 32).to_f64(), (red * 32).to_f64())
+                t.light.push((y * one).round().to_i32())
+                t.blue.push((u * one).round().to_i32())
+                t.red.push((v * one).round().to_i32())
+            }
+        }
+    }
+    .Some(t)
+}
+
+/// The value of `table` for one light, between the four columns from `at`.
+@overflow(wrap)
+@inline
+priv fn between(table: [i32], at: u64, light: i32, weights: (i32, i32, i32, i32)) -> u8 {
+    let n = at + (light >> 5).to_u64()
+    let far = light & 31
+    let near = 32 - far
+    let sum = (table[n] * near + table[n + 1] * far) * weights.0
+        + (table[n + SIDE] * near + table[n + SIDE + 1] * far) * weights.1
+        + (table[n + SIDE * SIDE] * near + table[n + SIDE * SIDE + 1] * far) * weights.2
+        + (table[n + SIDE * SIDE + SIDE] * near + table[n + SIDE * SIDE + SIDE + 1] * far) * weights.3
+    let shift = FINE + 15
+    std.num.clamp((sum + (1i32 << (shift - 1))) >> shift, 0i32, 255i32).to_u8()
+}
+
+/// Changes a picture with 10 bits to one with 8 bits.
+@overflow(wrap)
+pub fn Tones.change(t: Tones, planes: [u16], w: u64, h: u64) -> Vec<u8> {
+    let (half, all) = (w / 2, w * h)
+    let quarter = half * (h / 2)
+    let out = Vec.filled<u8>(all + quarter * 2, 0)
+    for y in 0..h / 2 {
+        for x in 0..half {
+            let spot = all + y * half + x
+            let blue = planes[spot].to_i32() & 1023
+            let red = planes[spot + quarter].to_i32() & 1023
+            let (fb, fr) = (blue & 31, red & 31)
+            let weights = ((32 - fb) * (32 - fr), fb * (32 - fr), (32 - fb) * fr, fb * fr)
+            let at = ((red >> 5).to_u64() * SIDE + (blue >> 5).to_u64()) * SIDE
+            let first = y * 2 * w + x * 2
+            let sum: i32 = 2
+            for n in [first, first + 1, first + w, first + w + 1] {
+                let light = planes[n].to_i32() & 1023
+                sum += light
+                out[n] = between(t.light, at, light, weights)
+            }
+            out[spot] = between(t.blue, at, sum >> 2, weights)
+            out[spot + quarter] = between(t.red, at, sum >> 2, weights)
+        }
+    }
+    out
+}
+
+/// Reads the samples of a picture. Those with 8 bits become samples with 10 bits.
+@overflow(wrap)
+pub fn deep_samples(raw: [u8], bits: u64) -> Vec<u16> {
+    if bits == 8 { return [b.to_u16() << 2 for b in raw] }
+    [raw[n * 2].to_u16() | raw[n * 2 + 1].to_u16() << 8 for n in 0..raw.len() / 2]
+}

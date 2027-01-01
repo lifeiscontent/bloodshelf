@@ -1,0 +1,49 @@
+namespace bootleg
+
+/// The 8-bit light of a grey with this many nits, in a PQ film.
+priv fn grey(nits: f64) -> u8 {
+    let .Some(t) = tones_for(remux.Color { primaries: 9, transfer: 16, matrix: 9 }) else { return 0 }
+    let level = (64.0 + 876.0 * to_pq(nits)).round().to_u16()
+    let out = t.change([level, level, level, level, 512, 512], 2, 2)
+    assert out[4] == 128 && out[5] == 128
+    out[0]
+}
+
+test "HDR light becomes light for a usual screen, in the same order and without a colour" {
+    assert grey(0.0) == 16
+    // 50 nits are below the knee: (50 / 203) ^ (1 / 2.2) of the 219 levels.
+    assert (grey(50.0).to_i64() - 132).abs() <= 1
+    assert grey(203.0) > 190 && grey(203.0) < 225
+    assert grey(1000.0) >= 234
+    let last: u8 = 0
+    for n in 0..40 { let now = grey((n * n).to_f64()); assert now >= last; last = now }
+    assert tones_for(USUAL) is .None
+}
+
+test "a usual screen gets a list without the HDR pictures" {
+    let info = StreamInfo {
+        mime: "video/mp4; codecs=\"hvc1.2.4.L150.B0\"", bitrate: 9, width: 3840, height: 2160, range: "PQ", duration: 4.0, segments: [], sounds: [], pieces: [],
+        qualities: [Quality { lines: 1080, width: 1920, height: 1080, bitrate: 8, mime: "video/mp4; codecs=\"avc1.640028\"" }],
+    }
+    assert film_list(info, [], false).contains("VIDEO-RANGE=PQ") && film_list(info, [], false).contains("VIDEO-RANGE=SDR")
+    assert !film_list(info, [], true).contains("PQ") && film_list(info, [], true).contains("converted/1080")
+    // A slow server has only the HDR pictures.
+    info.qualities = []
+    assert film_list(info, [], true).contains("PQ")
+}
+
+/// An `hvcC` record with one sequence parameter set.
+priv fn record_of(header: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(22, 0)
+    out.push_bytes([1, 33, 0, 1, 0, header.len().to_u8()])
+    out.push_bytes(header)
+    out
+}
+
+test "a film that names its colours only in the HEVC header is HDR" {
+    // x265, with scaling lists and eight pictures between two references. The header ends with BT.2020 and PQ.
+    let header = std.enc.hex_decode_vec("420101022000000300900000030000030078a003c08010e4d96620a924e5735091009e100000030010000003018080")?
+    assert is_hdr(hevc_colour(record_of(header)) ?? remux.Color {})
+    // A damaged header names no colours, and does not stop the server.
+    for n in 0..header.len() - 16 { assert hevc_colour(record_of(header[0..n])) is .None }
+}

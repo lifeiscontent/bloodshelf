@@ -1,0 +1,168 @@
+/// Reads the colours of an HEVC film from its sequence parameter set (ITU-T H.265, 7.3.2.2).
+///
+/// Many films name their colours only there, and not in the MKV or MP4 file. The colours come near the end,
+/// thus the reader must go through all the fields before them.
+namespace bootleg
+
+priv const SEQUENCE_SET: u8 = 33
+/// The value of a colour number that the film does not name.
+priv const NOT_NAMED: u16 = 2
+
+/// The header ended, or it has a number that is not possible.
+priv struct BadHeader {}
+
+priv struct Header { data: Vec<u8>, at: u64 }
+
+priv fn Header.take(mut h: Header, bits: u64) -> u64 fails { BadHeader } {
+    if bits > 32 || bits > h.data.len() * 8 - h.at { fail BadHeader {} }
+    let value: u64 = 0
+    for _ in 0..bits {
+        value = value << 1 | (h.data[h.at / 8].to_u64() >> (7 - h.at % 8)) & 1
+        h.at += 1
+    }
+    value
+}
+
+priv fn Header.skip(mut h: Header, bits: u64) fails { BadHeader } {
+    if bits > h.data.len() * 8 - h.at { fail BadHeader {} }
+    h.at += bits
+}
+
+priv fn Header.flag(mut h: Header) -> bool fails { BadHeader } { h.take(1)? == 1 }
+
+/// An Exp-Golomb number. `most` stops a damaged file from making a long loop.
+priv fn Header.number(mut h: Header, most: u64 = 0xffff_ffff) -> u64 fails { BadHeader } {
+    let zeros: u64 = 0
+    while !h.flag()? {
+        zeros += 1
+        if zeros > 31 { fail BadHeader {} }
+    }
+    let value = (1u64 << zeros) - 1 + h.take(zeros)?
+    if value > most { fail BadHeader {} }
+    value
+}
+
+priv fn Header.numbers(mut h: Header, count: u64) fails { BadHeader } {
+    for _ in 0..count { let _ = h.number()? }
+}
+
+priv fn skip_scaling(mut h: Header) fails { BadHeader } {
+    for size in 0u64..4 {
+        for _ in 0..(if size == 3 { 2u64 } else { 6u64 }) {
+            if h.flag()? {
+                let coefficients = std.num.min(64, 1u64 << (4 + size * 2))
+                h.numbers(coefficients + (if size > 1 { 1u64 } else { 0u64 }))?
+            } else { h.numbers(1)? }
+        }
+    }
+}
+
+/// Reads one set of reference pictures. `before` has the distances of the set before it, the negative ones
+/// first, and the nearest picture first in each half.
+priv fn reference_set(mut h: Header, first: bool, before: [i64]) -> Vec<i64> fails { BadHeader } {
+    let back: Vec<i64> = []
+    let forward: Vec<i64> = []
+    if !first && h.flag()? {
+        let negative = h.flag()?
+        let size = h.number(0x7fff)?.to_i64() + 1
+        let move_by = if negative { -size } else { size }
+        for n in 0..before.len() + 1 {
+            let used = h.flag()? || h.flag()?
+            let distance = move_by + (if n < before.len() { before[n] } else { 0 })
+            if used && distance < 0 { back.push(distance) }
+            if used && distance > 0 { forward.push(distance) }
+        }
+    } else {
+        let counts = (h.number(16)?, h.number(16)?)
+        let at: i64 = 0
+        for _ in 0..counts.0 {
+            at -= h.number(0x7fff)?.to_i64() + 1
+            h.skip(1)?
+            back.push(at)
+        }
+        at = 0
+        for _ in 0..counts.1 {
+            at += h.number(0x7fff)?.to_i64() + 1
+            h.skip(1)?
+            forward.push(at)
+        }
+    }
+    back.sort_by({ a, b => b.cmp(a) })
+    forward.sort()
+    back.append_move(move forward)
+    back
+}
+
+/// The bytes of a unit without its two header bytes and without the bytes that only prevent a start code.
+priv fn payload_of(unit: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let zeros: u64 = 0
+    for n in 2..unit.len() {
+        if zeros >= 2 && unit[n] == 3 { zeros = 0; continue }
+        zeros = if unit[n] == 0 { zeros + 1 } else { 0 }
+        out.push(unit[n])
+    }
+    out
+}
+
+priv fn sequence_colour(unit: [u8]) -> Option<remux.Color> fails { BadHeader } {
+    let h = Header { data: payload_of(unit), at: 0 }
+    h.skip(4)?
+    let layers = h.take(3)?
+    h.skip(1 + 96)?
+    let parts: u64 = 0
+    for _ in 0..layers {
+        if h.flag()? { parts += 88 }
+        if h.flag()? { parts += 8 }
+    }
+    if layers > 0 { h.skip((8 - layers) * 2)? }
+    h.skip(parts)?
+    h.numbers(1)?
+    if h.number(3)? == 3 { h.skip(1)? }
+    h.numbers(2)?
+    if h.flag()? { h.numbers(4)? }
+    h.numbers(2)?
+    let order_bits = h.number(12)? + 4
+    let each_layer = h.flag()?
+    h.numbers(3 * (if each_layer { layers + 1 } else { 1 }))?
+    h.numbers(6)?
+    if h.flag()? && h.flag()? { skip_scaling(mut h)? }
+    h.skip(2)?
+    if h.flag()? {
+        h.skip(8)?
+        h.numbers(2)?
+        h.skip(1)?
+    }
+    let before: Vec<i64> = []
+    for n in 0..h.number(64)? { before = reference_set(mut h, n == 0, before)? }
+    if h.flag()? {
+        let count = h.number(32)?
+        h.skip(count * (order_bits + 1))?
+    }
+    h.skip(2)?
+    if !h.flag()? { return .None }
+    if h.flag()? && h.take(8)? == 255 { h.skip(32)? }
+    if h.flag()? { h.skip(1)? }
+    if !h.flag()? { return .None }
+    h.skip(3)?
+    let full_range = h.flag()?
+    if !h.flag()? { return .None }
+    .Some(remux.Color { primaries: h.take(8)?.to_u16(), transfer: h.take(8)?.to_u16(), matrix: h.take(8)?.to_u16(), full_range })
+}
+
+/// The colours that an `hvcC` record names. A record that the server cannot read names none.
+pub fn hevc_colour(config: [u8]) -> Option<remux.Color> {
+    for (from, to) in hevc_sets(config) {
+        if to - from > 2 && (config[from] >> 1) & 63 == SEQUENCE_SET {
+            return sequence_colour(config[from..to]) catch { BadHeader {} => .None }
+        }
+    }
+    .None
+}
+
+/// The colours of a picture track: those that the file names, or those that the pictures name.
+pub fn colour_of(t: remux.Track) -> Option<remux.Color> {
+    if t.color is .Some(c) { if c.transfer != NOT_NAMED { return .Some(c) } }
+    if t.codec is .Hevc { if hevc_colour(t.codec_private) is .Some(c) { return .Some(c) } }
+    t.color
+}

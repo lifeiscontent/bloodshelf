@@ -51,13 +51,14 @@ priv const SOUND_BITRATE: u64 = 192_000
 priv struct SoundGroup { id: str, codecs: Vec<str> }
 
 /// The names of the pictures in each quality, with one set of the sounds.
-priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: bool) -> str {
+priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: bool, only_usual: bool) -> str {
     let out = ""
     let sounds = if group is .Some(g) { ",${std.text.join(g.codecs, ",")}" } else { "" }
     let groups = "${if group is .Some(g) { ",AUDIO=\"${g.id}\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
-    out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height}$groups\npicture/list.m3u8\n")
+    out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n")
+    if only_usual && info.range != "SDR" && info.qualities.len() > 0 { out.clear() }
     for q in info.qualities {
-        out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + SOUND_BITRATE},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height}$groups\nconverted/${q.lines}/list.m3u8\n")
+        out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + SOUND_BITRATE},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height},VIDEO-RANGE=SDR$groups\nconverted/${q.lines}/list.m3u8\n")
     }
     out
 }
@@ -67,7 +68,9 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: boo
 ///
 /// A film with Dolby sound has each sound two times: as the file has it, and as AAC. The player ignores
 /// what it cannot play, thus each one gets the best sound that it can play.
-pub fn film_list(info: StreamInfo, subtitles: [Subtitle]) -> str {
+///
+/// With `only_usual`, an HDR film has only the pictures for a usual screen.
+pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool) -> str {
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
     let groups: Vec<SoundGroup> = []
     for everywhere in [false, true] {
@@ -91,7 +94,7 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle]) -> str {
         let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
         out.push(subtitle_line(s, "${n + 1}. $title"))
     }
-    if groups.is_empty() { out.push(picture_lines(info, .None, subtitles.len() > 0)) }
-    for g in move groups { out.push(picture_lines(info, .Some(move g), subtitles.len() > 0)) }
+    if groups.is_empty() { out.push(picture_lines(info, .None, subtitles.len() > 0, only_usual)) }
+    for g in move groups { out.push(picture_lines(info, .Some(move g), subtitles.len() > 0, only_usual)) }
     out
 }

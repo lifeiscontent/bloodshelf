@@ -53,7 +53,7 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
     res
 }
 
-priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
+priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.tasks.Tasks, std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
         1 => http.Response.json(200, list_items(v.person)?),
         2 => {
@@ -138,7 +138,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let info = Segments.info(path)?
             let subtitles = list_subtitles(path)?
-            if req.route_id() == 20 { return playlist(film_list(info, subtitles)) }
+            if req.route_id() == 20 { return playlist(film_list(info, subtitles, std.text.from_utf8_lossy(req.query()) == "screen=sdr")) }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
@@ -196,7 +196,7 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp, Shelf, crypto.Crypto } {
+pub layer MediaServer: http.App needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp, Shelf, crypto.Crypto } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_account_routes(mut b)?
         add_web_routes(mut b)?

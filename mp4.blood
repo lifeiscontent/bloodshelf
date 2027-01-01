@@ -16,6 +16,8 @@ pub struct MediaInfo {
     pub height: i64 = 0,
     pub video_codec: str = "",
     pub audio_codec: str = "",
+    /// The pictures have more light than a usual screen shows.
+    pub hdr: bool = false,
 }
 
 /// The file is not an MP4 file, or its metadata is damaged.
@@ -38,6 +40,11 @@ priv const STBL: u32 = 0x7374626c
 priv const STSD: u32 = 0x73747364
 priv const VIDE: u32 = 0x76696465
 priv const SOUN: u32 = 0x736f756e
+priv const COLR: u32 = 0x636f6c72
+priv const NCLX: u32 = 0x6e636c78
+priv const HVCC: u32 = 0x68766343
+/// The bytes of a picture entry in `stsd` before its own boxes.
+priv const PICTURE_ENTRY: u64 = 78
 
 /// Decodes the box header in `head`. `at` is the offset of `head` and `limit` is the parent end.
 priv fn box_header(head: [u8], at: u64, limit: u64) -> Mp4Box fails { BadMedia } {
@@ -107,6 +114,20 @@ priv fn codec_name(code: u32) -> str {
     }
 }
 
+/// Reads the colours of the first picture entry. A file does not need to have them.
+priv fn read_hdr(data: [u8], stsd: Mp4Box) -> bool fails { BadMedia } {
+    let entry = box_header(data[stsd.body + 8..stsd.end], stsd.body + 8, stsd.end)?
+    if entry.end - entry.body < PICTURE_ENTRY { return false }
+    let (from, to) = (entry.body + PICTURE_ENTRY, entry.end)
+    if find_box(data, from, to, COLR)? is .Some(colr) {
+        if colr.end - colr.body >= 8 && std.bytes.load_u32_be(data, colr.body) == NCLX {
+            return is_hdr(remux.Color { transfer: std.bytes.load_u16_be(data, colr.body + 6) })
+        }
+    }
+    let .Some(config) = find_box(data, from, to, HVCC)? else { return false }
+    is_hdr(hevc_colour(data[config.body..config.end]) ?? remux.Color {})
+}
+
 /// Adds the first video track and the first audio track to `info`.
 priv fn read_track(data: [u8], trak: Mp4Box, mut info: MediaInfo) fails { BadMedia } {
     let .Some(mdia) = find_box(data, trak.body, trak.end, MDIA)? else { return }
@@ -120,6 +141,7 @@ priv fn read_track(data: [u8], trak: Mp4Box, mut info: MediaInfo) fails { BadMed
     let codec = codec_name(std.bytes.load_u32_be(data, stsd.body + 12))
     if handler == VIDE && info.video_codec.is_empty() {
         info.video_codec = codec
+        info.hdr = read_hdr(data, stsd)?
         if find_box(data, trak.body, trak.end, TKHD)? is .Some(tkhd) {
             // Width and height are the last two 16.16 fixed-point fields.
             need(tkhd, 8)?

@@ -320,6 +320,7 @@ priv fn facts_of(i: Item) -> Vec<str> {
     }
     if i.age >= 0 { parts.push("${i.age}+") }
     if i.height >= 2000 { parts.push("4K") }
+    if i.hdr { parts.push("HDR") }
     parts
 }
 

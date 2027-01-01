@@ -85,6 +85,7 @@ pub struct Item {
     pub duration_ms: i64,
     pub width: i64,
     pub height: i64,
+    pub hdr: bool,
     pub video_codec: str,
     pub audio_codec: str,
     /// The last saved position.
@@ -138,6 +139,9 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 10, name: "second", up: SECOND.clone() },
         sql.Migration { version: 11, name: "waiting", up: WAITING.clone() },
         sql.Migration { version: 12, name: "limits", up: LIMITS.clone() },
+        // Without its stamp, the next scan reads each file again. It also makes the pictures again, because the
+        // server could not read HEVC pictures before.
+        sql.Migration { version: 13, name: "hdr", up: "ALTER TABLE items ADD COLUMN hdr INTEGER NOT NULL DEFAULT 0; UPDATE items SET stamp = ''; DELETE FROM stills" },
     ]
 }
 
@@ -176,11 +180,11 @@ priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str, folder: str) ne
     let p = parse_name(stem(name))
     // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
     let _ = sql"""
-        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp, folder)
-        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp, $folder)
+        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp, folder, hdr)
+        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp, $folder, ${m.hdr})
         ON CONFLICT(path) DO UPDATE SET title = excluded.title, year = excluded.year, season = excluded.season,
         episode = excluded.episode, duration_ms = excluded.duration_ms, width = excluded.width, height = excluded.height,
-        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, folder = excluded.folder, missing = 0
+        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, folder = excluded.folder, hdr = excluded.hdr, missing = 0
         """.exec()?
 }
 
@@ -282,7 +286,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
 /// Lists what `person` can see, with their positions.
 pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
-        SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, video_codec, audio_codec,
+        SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
         COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,

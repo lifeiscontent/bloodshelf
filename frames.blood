@@ -96,21 +96,40 @@ priv fn contrast(f: Frame) -> f64 {
     std.f64.max(squares / count.to_f64() - mean * mean, 0.0).sqrt()
 }
 
+/// Decodes one HEVC keyframe, with the colours of a usual screen.
+priv fn hevc_frame(t: remux.Track, data: [u8]) -> Vec<u8> needs { std.tasks.Tasks } fails { BadMedia } {
+    try {
+        let opened = open_decoder(t)?
+        let .Hevc { decoder: d, prefix } = move opened else { return [] }
+        for (a, b) in units_of(data, prefix) { d.unit(data[a..b], 0)? }
+        d.finish()?
+        let .Some(p) = d.take() else { return [] }
+        let .Some(tones) = tones_for(colour_of(t) ?? remux.Color {}) else { return p.take_8bit() }
+        let (w, h) = (p.width, p.height)
+        let shot = shot_of(mut p, true)
+        tones.change(deep_samples(shot.planes, shot.bits), w, h)
+    } catch { avc.Error { reason } | hevcdec.Error { reason } => fail bad_frame(reason) }
+}
+
 /// Decodes the keyframe at or before `ms`. The result is `None` when the server cannot decode this codec.
-priv fn frame_at(media: remux.Media, ms: i64, height: u64) -> Option<Frame> needs { remux.Source } fails { BadMedia, remux.Error } {
+priv fn frame_at(media: remux.Media, ms: i64, height: u64) -> Option<Frame> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     let .Some(v) = media.tracks.find_index({ t => t.kind is .Video }) else { return .None }
     let t = media.tracks[v]
-    if !(t.codec is .H264) { return .None }
+    if !(t.codec is .H264 | .Hevc) { return .None }
     let packets = media.packets_of([v])?
     let _ = packets.seek(media, v, remux.TimeBase { num: 1, den: 1000 }.convert(ms, t.time_base))?
     while packets.next(media)? is .Some(p) {
         if !p.key { continue }
         let (w, h) = (t.width.to_u64(), t.height.to_u64())
-        let decoder = avc.Decoder.new(t.codec_private, w, h) catch { avc.Error { reason } => fail bad_frame(reason) }
-        let planes = decoder.decode(p.data) catch { avc.Error { reason } => fail bad_frame(reason) }
+        let planes: Vec<u8> = []
+        if t.codec is .Hevc { planes = hevc_frame(t, p.data)? } else {
+            let decoder = avc.Decoder.new(t.codec_private, w, h) catch { avc.Error { reason } => fail bad_frame(reason) }
+            planes = decoder.decode(p.data) catch { avc.Error { reason } => fail bad_frame(reason) }
+        }
+        if planes.len() < w * h * 3 / 2 { fail bad_frame("the picture is too small") }
         let shape = if t.display_width > 0u32 && t.display_height > 0u32 { (t.display_width.to_u64(), t.display_height.to_u64()) } else { (w, h) }
         let small = fit(Frame { width: w, height: h, planes }, shape.0, shape.1, height)
-        let colour = t.color ?? remux.Color {}
+        let colour = made_colour(t)
         if !colour.full_range { stretch(mut small) }
         // Browsers also use BT.709 for HD video that does not name its colours.
         if colour.matrix == 1u16 || (colour.matrix == 2u16 && h >= 720) { to_jpeg_colours(mut small) }
@@ -124,7 +143,7 @@ priv fn jpeg_of(f: Frame) -> Vec<u8> fails { BadMedia } {
 }
 
 /// Gives a small JPEG of the video at `ms`.
-pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs, std.tasks.Tasks } fails { BadMedia, std.sys.IoError } {
     provide { remux.file.OnDisk(path) } {
         let media = remux.open() catch { e => fail bad(e) }
         let found = frame_at(media, ms, PREVIEW_HEIGHT) catch {
@@ -137,7 +156,7 @@ pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails
 }
 
 /// Finds a frame that shows something, and gives it as a JPEG.
-priv fn best_frame(path: str, duration_ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+priv fn best_frame(path: str, duration_ms: i64) -> Option<Vec<u8>> needs { std.sys.Fs, std.tasks.Tasks } fails { BadMedia, std.sys.IoError } {
     provide { remux.file.OnDisk(path) } {
         let media = remux.open() catch { e => fail bad(e) }
         let best: Option<Frame> = .None
@@ -165,7 +184,7 @@ priv struct Still { duration_ms: i64, stamp: str, stored: Option<str>, picture: 
 
 /// Gives the frame that represents the item `id`. The server makes it once and keeps it, until the
 /// file changes. An empty picture means that the server cannot decode this video.
-pub fn item_still(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+pub fn item_still(id: i64, path: str) -> Option<Vec<u8>> needs { std.sys.Fs, sql.Db, std.tasks.Tasks } fails { std.sys.IoError, sql.Error } {
     let rows = sql"""
         SELECT i.duration_ms, i.stamp, s.stamp AS stored, s.picture FROM items i LEFT JOIN stills s ON s.item = i.id WHERE i.id = $id
         """.query_as<Still>()?

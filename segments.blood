@@ -36,6 +36,8 @@ pub struct StreamInfo {
     pub bitrate: u64,
     pub width: u64,
     pub height: u64,
+    /// `PQ` or `HLG` for HDR pictures, and `SDR` for all others.
+    pub range: str,
     pub duration: f64,
     pub segments: Vec<SegmentTime>,
     /// The sound that plays first is the first one.
@@ -53,7 +55,7 @@ pub enum StreamPart { Header, Segment { index: u64 } }
 @derive(Copy, Eq, Show)
 pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64 } }
 
-priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, zero: i64 }
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, range: str, zero: i64 }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -82,6 +84,7 @@ pub fn probe_segmented(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadM
             width: video.width.to_i64(),
             height: video.height.to_i64(),
             video_codec: codec_label(video),
+            hdr: is_hdr(colour_of(video) ?? remux.Color {}),
         }
         if picked.len() > 1 {
             info.audio_codec = codec_label(media.tracks[picked[1]])
@@ -120,12 +123,13 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source } fails { 
     let rate = picture_rate(media, tracks[0]) catch { e => fail bad(e) }
     let load = load_of(media.tracks[tracks[0]], rate)
     let (width, height) = (media.tracks[tracks[0]].width.to_u64(), media.tracks[tracks[0]].height.to_u64())
+    let range = range_of(colour_of(media.tracks[tracks[0]]) ?? remux.Color {})
     let options = remux.RemuxOptions { tracks: tracks.clone(), target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
     for n in 0..sounds.len() {
         if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
     }
-    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, zero }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, range, zero }
 }
 
 /// Makes the parts of a segmented video.
@@ -157,6 +161,7 @@ priv fn stream_info(p: Plan, bytes: u64, paces: Paces) -> StreamInfo fails { rem
         bitrate: std.num.max((bytes.to_f64() * 8.0 / p.remuxer.duration().max(1.0)).to_u64(), 1),
         width: p.width,
         height: p.height,
+        range: p.range.clone(),
         duration: p.remuxer.duration(),
         segments: [SegmentTime { start: s.start, duration: s.duration } for s in p.remuxer.segments()],
         sounds: p.sounds.clone(),

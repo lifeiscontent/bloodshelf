@@ -43,15 +43,42 @@ priv fn taps(from: u64, to: u64) -> Taps {
     out
 }
 
+/// A sample of a picture, with 8 or 10 bits.
+priv trait Level {
+    fn number(x: Self) -> i32
+    fn of(n: i32) -> Self
+    /// The bits above 8. The sums have less space for them.
+    fn more() -> i32
+}
+
+impl Level for u8 {
+    @inline
+    fn number(x: Self) -> i32 { x.to_i32() }
+    @inline
+    fn of(n: i32) -> Self { std.num.clamp(n, 0i32, 255i32).to_u8() }
+    @inline
+    fn more() -> i32 { 0 }
+}
+
+impl Level for u16 {
+    @inline
+    fn number(x: Self) -> i32 { x.to_i32() }
+    @inline
+    fn of(n: i32) -> Self { std.num.clamp(n, 0i32, 1023i32).to_u16() }
+    @inline
+    fn more() -> i32 { 2 }
+}
+
 @overflow(wrap)
-priv fn shrink_row(row: [u8], across: Taps, mut out: [i32]) {
+priv fn shrink_row<T: Level>(row: [T], across: Taps, mut out: [i32]) {
+    let shift = 7 + Level.more<T>()
     let size = across.size
     for x in 0..out.len() {
         let old = row[across.first[x]..across.first[x] + size]
         let weights = across.weights[x * size..x * size + size]
         let sum: i32 = 0
-        for i in 0..size { sum += old[i].to_i32() * weights[i] }
-        out[x] = (sum + 64) >> 7
+        for i in 0..size { sum += Level.number(old[i]) * weights[i] }
+        out[x] = (sum + (1i32 << (shift - 1))) >> shift
     }
 }
 
@@ -62,14 +89,12 @@ priv fn add_row(mut sums: [i32], row: [i32], weight: i32) {
 }
 
 @overflow(wrap)
-priv fn finish_row(sums: [i32], mut out: Vec<u8>) {
-    for s in sums {
-        let level = (s + (1i32 << 20)) >> 21
-        out.push(std.num.clamp(level, 0i32, 255i32).to_u8())
-    }
+priv fn finish_row<T: Level>(sums: [i32], mut out: Vec<T>) {
+    let shift = 21 - Level.more<T>()
+    for s in sums { out.push(Level.of<T>((s + (1i32 << (shift - 1))) >> shift)) }
 }
 
-priv fn shrink_plane(plane: [u8], w: u64, h: u64, across: Taps, down: Taps, mut out: Vec<u8>) {
+priv fn shrink_plane<T: Level>(plane: [T], w: u64, h: u64, across: Taps, down: Taps, mut out: Vec<T>) {
     let to_w = across.first.len()
     let rows: Vec<i32> = Vec.filled(to_w * h, 0i32)
     for y in 0..h { shrink_row(plane[y * w..y * w + w], across, mut rows.slice_mut(y * to_w, y * to_w + to_w)) }
@@ -92,10 +117,10 @@ pub fn Shrinker.new(w: u64, h: u64, to_w: u64, to_h: u64) -> Shrinker {
 
 pub fn Shrinker.is_needed(s: Shrinker) -> bool { s.w != s.to_w || s.h != s.to_h }
 
-pub fn Shrinker.shrink(s: Shrinker, planes: [u8]) -> Vec<u8> {
+pub fn Shrinker.shrink<T: Level>(s: Shrinker, planes: [T]) -> Vec<T> {
     let light = s.w * s.h
     let colour = light / 4
-    let out: Vec<u8> = Vec.with_capacity(s.to_w * s.to_h * 3 / 2)
+    let out: Vec<T> = Vec.with_capacity(s.to_w * s.to_h * 3 / 2)
     shrink_plane(planes[0..light], s.w, s.h, s.light.0, s.light.1, mut out)
     shrink_plane(planes[light..light + colour], s.w / 2, s.h / 2, s.colour.0, s.colour.1, mut out)
     shrink_plane(planes[light + colour..light + colour * 2], s.w / 2, s.h / 2, s.colour.0, s.colour.1, mut out)

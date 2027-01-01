@@ -59,6 +59,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 
 - It plays MP4 and MKV files with H.264 or HEVC pictures. It changes the pictures or the sound when a device cannot play them.
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
+- A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while the film plays. A server with one slow core sends the films as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues a film where you stopped, and plays the next episode.
@@ -88,6 +89,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 - It has no music, photos or live TV.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a film does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bootleg/issues) tell what this waits for. The apps do all of this.
+- It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
 - It cannot play DTS and TrueHD sound, or AVI and TS files.
 
 ## Tests
