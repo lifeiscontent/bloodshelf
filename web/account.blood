@@ -57,7 +57,10 @@ priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
         draw_problem(s, mut v)
         v.submit("Sign in", class: "solid", disabled: s.is_busy())
     }
-    v.div(class: "actions") { v => v.button("short", "Sign in with another device", .Short(true), class: "plain", disabled: s.is_busy()) }
+    v.div(class: "actions") { v =>
+        if s.can_passkey { v.button("passkey", "Sign in with a passkey", .UsePasskey, class: "plain", disabled: s.is_busy()) }
+        v.button("short", "Sign in with another device", .Short(true), class: "plain", disabled: s.is_busy())
+    }
     v.p { v =>
         v.text("New here? Ask the owner for an invitation, then ")
         v.link("/join") { v => v.text("enter the code") }
@@ -213,6 +216,7 @@ priv fn draw_safety(s: State, mut v: web.View<Msg>) {
             if s.me.has_second { v.button("second", "Turn off the second step", .Open(.NoSecond), class: "plain") } else { v.button("second", "Add a second step", .Open(.Second), class: "plain") }
         }
     }
+    if s.me.has_password && (s.can_passkey || s.passkeys.len() > 0) { draw_passkeys(s, mut v) }
     v.h2 { v => v.text("Devices") }
     v.ul(class: "list") { v =>
         for d in s.devices {
@@ -229,6 +233,30 @@ priv fn draw_safety(s: State, mut v: web.View<Msg>) {
         if s.me.has_password { v.button("add-device", "Add a device", .Open(.AddDevice), class: "plain") }
         v.button("leave", "Sign out on this device", .Leave, class: "plain", disabled: s.is_busy())
     }
+}
+
+priv fn draw_passkeys(s: State, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Passkeys") }
+    v.ul(class: "list") { v =>
+        if s.passkeys.is_empty() {
+            v.li(key: "none") { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text("Sign in without your password") }
+                    v.span(class: "facts") { v => v.text("Use your fingerprint, your face or the lock of your device.") }
+                }
+            }
+        }
+        for k in s.passkeys {
+            v.li(key: k.id) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(k.name) }
+                    v.span(class: "facts") { v => v.text(if k.used_at == 0 { "Not used yet" } else { "Used to sign in" }) }
+                }
+                let label = "Remove the passkey in ${k.name}"; v.button("remove", "Remove", .Open(.RemovePasskey { id: k.id.clone(), name: k.name.clone() }), class: "small", label: label)
+            }
+        }
+    }
+    if s.can_passkey { v.div(class: "actions") { v => v.button("add-passkey", "Add a passkey", .Open(.AddPasskey), class: "plain") } }
 }
 
 /// The dialog stays in the page, thus the browser can give the focus back when it closes.
@@ -321,6 +349,17 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.h2 { v => v.text("Turn off the second step?") }
                     v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
                     "Turn off"
+                },
+                .AddPasskey => {
+                    v.h2 { v => v.text("Add a passkey") }
+                    v.p { v => v.text("Your browser then asks for your fingerprint, your face or the lock of this device. Nobody can steal a passkey from the server.") }
+                    v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
+                    "Continue"
+                },
+                .RemovePasskey { name, .. } => {
+                    v.h2 { v => v.text("Remove this passkey?") }
+                    v.p { v => v.text("$name can then not sign you in. Your password continues to work.") }
+                    "Remove"
                 },
                 .AddDevice => {
                     v.h2 { v => v.text("Add a device") }

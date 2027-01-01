@@ -64,6 +64,10 @@ pub struct OpenInvite { pub id: i64, pub role: str, pub name: str, pub left: i64
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 
+/// `used_at` is 0 when the person did not use it yet.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Passkey { pub id: str, pub name: str, pub used_at: i64 }
+
 @derive(Eq, Show, web.Wire)
 pub enum Route {
     Home
@@ -173,6 +177,9 @@ pub enum Ask {
     /// Shows the picture, and asks for a code.
     ConfirmSecond { secret: str, address: str, picture: Vec<str> }
     NoSecond
+    /// Asks for the password, and then the browser makes a passkey.
+    AddPasskey
+    RemovePasskey { id: str, name: str }
     /// Asks for the short code that a new device shows, and then if it is the right device.
     AddDevice
     ConfirmDevice { code: str, name: str }
@@ -206,6 +213,9 @@ pub enum Job {
     /// Asks if a person said yes to this browser.
     Claim
     FindDevice
+    Passkeys
+    /// The server sends what the browser needs to make a passkey, or to use one.
+    StartPasskey { new: bool }
     Chosen { id: i64 }
 }
 
@@ -221,6 +231,9 @@ pub struct State {
     pub people: Vec<Person>
     pub devices: Vec<Device>
     pub invites: Vec<OpenInvite>
+    pub passkeys: Vec<Passkey>
+    /// This browser can make and use passkeys.
+    pub can_passkey: bool
     /// The details and the subtitles are those of the video `about`.
     pub about: i64
     pub details: Details
@@ -251,7 +264,7 @@ pub struct State {
     pub waits: Vec<Wait>
 }
 
-pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .Chosen { .. } }) }
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .StartPasskey { .. } || w.job is .Chosen { .. } }) }
 
 pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
 

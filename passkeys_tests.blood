@@ -1,0 +1,108 @@
+namespace bootleg
+
+priv const KEY: [u8; 32] = [7u8; 32]
+priv const SITE: str = "https://films.example.com"
+
+priv fn base64(data: [u8]) -> str { web.auth.base64url_encode(data) }
+
+/// What a browser signs. `kind` is `create` or `get`.
+priv fn client_data(kind: str, challenge: str, site: str) -> str { "{\"type\":\"webauthn.$kind\",\"challenge\":\"$challenge\",\"origin\":\"$site\"}" }
+
+priv fn add_all(mut to: Vec<u8>, from: [u8]) { for b in from { to.push(b) } }
+
+/// The part that a device signs. The flags 5 mean that a person is there, and that the device checked them.
+priv fn device_data(flags: u8, count: u8) -> Vec<u8> {
+    let out = std.crypto.sha256(std.bytes.of_str("films.example.com")).to_vec()
+    add_all(mut out, [flags, 0, 0, 0, count])
+    out
+}
+
+priv fn made_by_device(challenge: str) -> str needs { crypto.Crypto } fails { crypto.Error } {
+    let sk = crypto.p256.SecretKey.from_bytes(KEY)?
+    let key: Result<crypto.p256.PublicKey, crypto.Error> = try sk.public_key()
+    sk.wipe()
+    let xy = key?.to_xy()
+    let data = device_data(0x45, 0)
+    add_all(mut data, [0u8; 16])
+    add_all(mut data, [0, 2, 9, 9, 0xA5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32])
+    add_all(mut data, xy[0..32])
+    add_all(mut data, [0x22, 0x58, 32])
+    add_all(mut data, xy[32..64])
+    let whole: Vec<u8> = [0xA3, 0x63]
+    add_all(mut whole, b"fmt")
+    whole.push(0x64)
+    add_all(mut whole, b"none")
+    whole.push(0x67)
+    add_all(mut whole, b"attStmt")
+    whole.push(0xA0)
+    whole.push(0x68)
+    add_all(mut whole, b"authData")
+    add_all(mut whole, [0x58, data.len().to_u8()])
+    add_all(mut whole, data)
+    let id = base64([9, 9])
+    std.json.encode(NewPasskey { device: "Firefox on Linux", credential: "{\"id\":\"$id\",\"rawId\":\"$id\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"${base64(std.bytes.of_str(client_data("create", challenge, SITE)))}\",\"attestationObject\":\"${base64(whole)}\"}}" })
+}
+
+priv fn signed_by_device(challenge: str, flags: u8, count: u8, site: str, user: i64) -> str needs { crypto.Crypto } fails { crypto.Error } {
+    let text = client_data("get", challenge, site)
+    let data = device_data(flags, count)
+    let all = data.clone()
+    add_all(mut all, std.crypto.sha256(std.bytes.of_str(text)))
+    let sk = crypto.p256.SecretKey.from_bytes(KEY)?
+    let made: Result<crypto.p256.Signature, crypto.Error> = try sk.sign(all)
+    sk.wipe()
+    let raw = made?.to_bytes()
+    // The signature as two DER numbers.
+    let numbers: Vec<u8> = []
+    for part in 0..2u64 {
+        let from = part * 32
+        while raw[from] == 0 { from += 1 }
+        let high = raw[from] > 127
+        numbers.push(2)
+        numbers.push((part * 32 + 32 - from + if high { 1 } else { 0 }).to_u8())
+        if high { numbers.push(0) }
+        add_all(mut numbers, raw[from..part * 32 + 32])
+    }
+    let der: Vec<u8> = [0x30, numbers.len().to_u8()]
+    add_all(mut der, numbers)
+    let id = base64([9, 9])
+    std.json.encode(NewPasskey { device: "Firefox on Linux", credential: "{\"id\":\"$id\",\"rawId\":\"$id\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"${base64(std.bytes.of_str(text))}\",\"authenticatorData\":\"${base64(data)}\",\"signature\":\"${base64(der)}\",\"userHandle\":\"${base64(std.bytes.of_str("$user"))}\"}}" })
+}
+
+priv fn from_site(path: str, cookie: str, body: str) -> http.TestReq { ask(.Post, path, cookie, body).header("Host", "films.example.com").header("Origin", SITE) }
+
+@derive(std.Json)
+priv struct Asked { challenge: str }
+
+test "a passkey signs a person in one time for each question, also with a second step, and stops with a new password" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive, crypto.awslc.Sys, crypto.awslc.Live,
+        GuardLive("", true), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        assert s.call(from_site("/api/me/passkeys/start", ada, "{\"password\":\"wrong\"}")).status == 403
+        // The browsers refuse a passkey for an address without HTTPS.
+        assert s.call(ask(.Post, "/api/me/passkeys/start", ada, "{\"password\":\"$PASSWORD\"}").header("Host", "10.0.0.2").header("Origin", "http://10.0.0.2")).status == 409
+        let start = std.json.decode_bytes<Asked>(s.call(from_site("/api/me/passkeys/start", ada, "{\"password\":\"$PASSWORD\"}")).body)?
+        assert s.call(from_site("/api/me/passkeys", ada, made_by_device(start.challenge)?)).status == 204
+        assert std.text.from_utf8_lossy(s.call(ask(.Get, "/api/me/passkeys", ada, "")).body).contains("Firefox on Linux")
+        let _ = sql"UPDATE people SET second = 'ABCDEFGH'".exec()?
+
+        let questions: Vec<str> = []
+        for _ in 0..4 { questions.push(std.json.decode_bytes<Asked>(s.call(from_site("/api/passkeys", "", "{}")).body)?.challenge.clone()) }
+        let answer = signed_by_device(questions[0], 5, 1, SITE, 1)?
+        let in = s.call(from_site("/api/passkeys/sign-in", "", answer))
+        assert in.status == 204
+        assert s.call(ask(.Get, "/api/items", in.headers_all("set-cookie")[0].split(";")[0], "")).status == 200
+        // The same answer again, a device that did not check the person, and a different site.
+        assert s.call(from_site("/api/passkeys/sign-in", "", answer)).status == 409
+        assert s.call(from_site("/api/passkeys/sign-in", "", signed_by_device(questions[1], 1, 2, SITE, 1)?)).status == 403
+        assert s.call(from_site("/api/passkeys/sign-in", "", signed_by_device(questions[2], 5, 3, "https://films.example.org", 1)?)).status == 403
+
+        let code = invite("home", 1)?
+        assert join(code, Newcomer { name: "", password: "a second password" })? is .Welcome { .. }
+        assert s.call(from_site("/api/passkeys/sign-in", "", signed_by_device(questions[3], 5, 4, SITE, 1)?)).status == 403
+    }
+}

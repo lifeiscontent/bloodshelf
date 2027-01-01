@@ -18,7 +18,7 @@ test "ratings of different countries become ages" {
 test "a person with limits cannot see or play the other films, and cannot go around the limits" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), MediaServer, http.Exchange.FromApp,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
     } {
         open_library()?
         for (path, title) in [("/v/Kids/a.mp4", "Ant"), ("/v/Kids/b.mp4", "Bee"), ("/v/Cat/c.mp4", "Cat"), ("/v/d.mp4", "Dog"), ("/v/Late/e.mp4", "Eel"), ("/v/Late/f.mp4", "Fox")] { put_video(path, title)? }

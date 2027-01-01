@@ -95,7 +95,7 @@ priv fn is_foreign(req: http.Request, open: bool) -> bool {
 }
 
 /// Answers a request that needs no sign-in. The result is `None` for all other requests.
-priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { sql.Error, std.os.Errno } {
     match req.route_id() {
         ME_ROUTE => {
             let cookies = req.header("cookie") ?? ""
@@ -120,6 +120,7 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
             if e is .Wrong { return .Some(http.Response.error_json(403, "wrong", "The name or the password is not correct.")) }
             .Some(entry_response(e))
         },
+        ASK_PASSKEY_ROUTE | USE_PASSKEY_ROUTE => .Some(answer_passkey_sign_in(req)?),
         CODE_ROUTE => {
             let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
             if !has_owner()? { return .Some(http.Response.error_json(409, "refused", "This server has no accounts.")) }
@@ -140,7 +141,7 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
 priv fn only_owner() -> http.Response { http.Response.error_json(403, "not_owner", "Only the owner of the server can do this.") }
 
 /// Answers a request about the accounts from a person who is signed in.
-priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { sql.Error, std.os.Errno } {
     match req.route_id() {
         17 => http.Response.json(200, faces(v)?),
         18 => {
@@ -214,6 +215,7 @@ priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { s
             drop_second(v.person)?
             http.Response.no_content()
         },
+        69 | 70 | 71 | 72 => answer_passkeys(req, v)?,
         _ => not_found(),
     }
 }

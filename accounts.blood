@@ -313,6 +313,7 @@ pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, st
         let _ = sql"UPDATE people SET password = $hash WHERE id = ${i.person}".exec()?
         let _ = sql"DELETE FROM devices WHERE account = ${i.person}".exec()?
         let _ = sql"DELETE FROM waiting WHERE person = ${i.person}".exec()?
+        drop_passkeys(i.person)?
         // They can have lost the phone with their codes.
         drop_second(i.person)?
         return add_device(i.person, who.device)?

@@ -49,6 +49,7 @@ pub fn remove_person(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM watched WHERE person = $id".exec()?
     let _ = sql"DELETE FROM invites WHERE person = $id".exec()?
     let _ = sql"DELETE FROM waiting WHERE person = $id".exec()?
+    drop_passkeys(id)?
     // Another person can watch on a device of this person, and this person on a device of another one.
     let _ = sql"DELETE FROM devices WHERE account = $id".exec()?
     let _ = sql"UPDATE devices SET person = account WHERE person = $id".exec()?

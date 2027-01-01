@@ -143,6 +143,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
 
 pub fn open_library() needs { sql.Db } fails { sql.Error } {
     let _ = sql.migrate(catalogue_versions())?
+    web.auth.sql.migrate_passkeys()?
 }
 
 @derive(Copy)

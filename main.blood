@@ -50,7 +50,7 @@ pub fn main() -> u8 {
         try {
             provide {
                 sql.sqlite.Open(args.database, .{}),
-                std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()),
+                std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()),
             } {
                 open_library()?
                 // Other devices can open the page, also through a different program on this computer. Thus the
@@ -143,7 +143,7 @@ priv fn say_address(args: Args, recover: str) needs { std.sys.Stdio, Guard } {
 }
 
 /// Serves the library until the user stops the program.
-priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tasks, http.Client, tls.Tls, sql.Db, Guard } fails { std.sys.IoError, http.RouteConflict, BadCertificate, sql.Error } {
+priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tasks, http.Client, tls.Tls, sql.Db, Guard, crypto.Crypto } fails { std.sys.IoError, http.RouteConflict, BadCertificate, sql.Error } {
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }

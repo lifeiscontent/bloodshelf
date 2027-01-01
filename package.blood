@@ -7,10 +7,16 @@ Package {
         Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web" }, caps: [] }
         // The JavaScript that starts the web app.
         Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web/runtime" }, caps: [] }
+        // The checks of passkeys, and the table that keeps them.
+        Dep { name: "web.auth", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web/auth" }, caps: [] }
+        Dep { name: "web.auth.sql", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web/auth/sql" }, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // AWS-LC, native code. Blood's own TLS is not audited.
         Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "crypto", source: .Blood }
+        // AWS-LC again, for the signatures of passkeys.
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true, caps: [.Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         // Pre-alpha and without a release, thus the commit is pinned.
