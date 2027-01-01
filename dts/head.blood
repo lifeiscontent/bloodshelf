@@ -1,0 +1,103 @@
+/// The headers of DTS frames. The numbers of clauses and tables are those of ETSI TS 102 114 V1.6.1.
+namespace dts
+
+@derive(Show, Eq)
+pub struct Error { pub reason: str }
+
+/// The start of a core frame. `mask` has one bit for each loudspeaker, as in a WAV file.
+@derive(Copy, Show, Eq)
+pub struct Head {
+    /// The bytes of the frame, and the samples of each channel in it.
+    pub size: u64
+    pub samples: u64
+    pub rate: u64
+    pub channels: u64
+    pub mask: u64
+    /// Table 5-4.
+    layout: u64
+    /// The channels without the one for low tones, and how many of them are in front.
+    main: u64
+    front: u64
+    /// The low tones have one sample for 128 or 64 others, or this is 0.
+    low_step: u64
+    checks: bool
+    gain: bool
+    /// Each group of 8 samples has a mark at its end, and not only the last one.
+    marks: bool
+    remembers: bool
+    sharp: bool
+    fine: bool
+    front_mix: bool
+    back_mix: bool
+    /// The place of the next header, in bits.
+    body: u64
+}
+
+priv const SYNC: u64 = 0x7FFE8001
+/// The start of the part that only DTS-HD decoders know.
+priv const MORE: u64 = 0x64582025
+priv const RATES: [u64; 16] = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 0, 0]
+/// Each layout: the channels, those in front, and the loudspeakers.
+priv const LAYOUTS: [(u64, u64, u64); 10] = [
+    (1, 1, 0x4), (2, 2, 0x3), (2, 2, 0x3), (2, 2, 0x3), (2, 2, 0x3),
+    (3, 3, 0x7), (3, 2, 0x103), (4, 3, 0x107), (4, 2, 0x33), (5, 3, 0x37),
+]
+
+/// Bits from the most significant end. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+fn Bits.peek(b: Bits, count: u64) -> u64 {
+    let (byte, v) = (b.at >> 3, 0u64)
+    for n in 0u64..5 { v = v << 8 | (if byte + n < b.d.len() { b.d[byte + n].to_u64() } else { 0 }) }
+    v >> (40 - (b.at & 7) - count) & ((1u64 << count) - 1)
+}
+
+/// `count` is 32 or less.
+fn Bits.read(mut b: Bits, count: u64) -> u64 {
+    let v = b.peek(count)
+    b.at += count
+    v
+}
+
+fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+/// Reads the header of the core frame at the start of `d`. The result is `None` when there is none.
+pub fn read_head(d: [u8]) -> Option<Head> {
+    if d.len() < 16 || d[0] != 0x7F || d[1] != 0xFE || d[2] != 0x80 || d[3] != 1 { return .None }
+    let b = Bits { d: d[0..16].to_vec(), at: 38 }
+    let checks = b.flag()
+    let blocks = b.read(7) + 1
+    let size = b.read(14) + 1
+    let layout = b.read(6)
+    let rate = RATES[b.read(4)]
+    let speed = b.read(5)
+    b.at += 1
+    let gain = b.flag()
+    b.at += 7
+    let marks = b.flag()
+    let low = b.read(2)
+    let remembers = b.flag()
+    if checks { b.at += 16 }
+    let sharp = b.flag()
+    b.at += 9
+    let (front_mix, back_mix) = (b.flag(), b.flag())
+    b.at += 4
+    if blocks < 6 || size < 96 || layout > 9 || rate == 0 || low == 3 { return .None }
+    let (main, front, mask) = LAYOUTS[layout]
+    .Some(Head {
+        size, samples: blocks * 32, rate, channels: main + (if low > 0 { 1 } else { 0 }), mask: mask | (if low > 0 { 8 } else { 0 })
+        layout, main, front, low_step: if low == 0 { 0 } else { 128 / low }
+        checks, gain, marks, remembers, sharp, fine: speed == 31, front_mix: front_mix || layout == 3, back_mix, body: b.at
+    })
+}
+
+/// The size of the part of DTS-HD at the start of `d`, or `None`. It comes after a core frame. Clause 7.5.2.
+pub fn more_size(d: [u8]) -> Option<u64> {
+    if d.len() < 10 { return .None }
+    let b = Bits { d: d[0..10].to_vec(), at: 0 }
+    if b.read(32) != MORE { return .None }
+    b.at += 10
+    let wide = b.flag()
+    b.at += if wide { 12 } else { 8 }
+    .Some(b.read(if wide { 20 } else { 16 }) + 1)
+}

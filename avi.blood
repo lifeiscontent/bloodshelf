@@ -209,7 +209,7 @@ priv fn avi_sound(mut t: Tape, s: AviStream) -> Option<Strip> needs { remux.Sour
     if tag == 0xfffe && extra.len() >= 8 { tag = le(extra, 6, 2) }
     let start = (s.start * s.scale).to_i64() * rate.to_i64() / s.rate.to_i64()
     let strip = Strip { is_video: false, entry: [], rate: rate.to_i64() }
-    let kind: Option<FrameKind> = match tag { 0x50 => .Some(.Mpeg), 0x55 => .Some(.Mpeg), 0x2000 => .Some(.Ac3), _ => .None }
+    let kind: Option<FrameKind> = match tag { 0x50 => .Some(.Mpeg), 0x55 => .Some(.Mpeg), 0x2000 => .Some(.Ac3), 0x2001 => .Some(.Dts), _ => .None }
     if kind is .Some(k) {
         let cutter = Cutter { kind: k, at: start }
         for c in s.chunks {

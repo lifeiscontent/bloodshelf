@@ -45,6 +45,7 @@ Package {
         Dep { name: "vp8dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp8dec" }, caps: [] }
         Dep { name: "vp9dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp9dec" }, caps: [.Scheduler] }
         Dep { name: "av1dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "av1dec" }, caps: [.Scheduler] }
+        Dep { name: "dts", source: .Path { path: "dts" }, caps: [] }
         Dep { name: "mp2dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mp2dec" }, caps: [] }
         Dep { name: "mp3dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mp3dec" }, caps: [] }
         Dep { name: "opusdec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "opusdec" }, caps: [] }

@@ -76,6 +76,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
+- It makes stereo sound from DTS. From DTS-HD it uses the core, which has all the channels in normal DTS quality.
 - It continues where you stopped, and plays the next episode.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.

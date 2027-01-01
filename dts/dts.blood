@@ -1,0 +1,307 @@
+/// Decodes the core of DTS: up to five channels and one for low tones, at 48 kHz or less. All DTS and most DTS-HD sound
+/// on a disc has a core, and each core has the complete sound. ETSI TS 102 114 V1.6.1.
+///
+/// Limits: the parts of DTS-HD that make the sound more exact, more than 48 kHz, and the channels after 5.1 stay unused.
+/// The core has the sound of those channels in its other channels. The decoder does not change the loudness.
+namespace dts
+
+priv const ADJUST: [f32; 4] = [1.0, 1.125, 1.25, 1.4375]
+/// For the steps 1 to 10: the levels, the first code book, the number of books, and the bits of four samples in one code.
+/// Table 5-26.
+priv const KINDS: [(u64, u64, u64, u64); 11] = [
+    (0, 0, 0, 0), (3, 0, 1, 7), (5, 5, 3, 10), (7, 8, 3, 12), (9, 11, 3, 13), (13, 19, 3, 15),
+    (17, 22, 7, 17), (25, 29, 7, 19), (33, 36, 7, 0), (65, 43, 7, 0), (129, 50, 7, 0),
+]
+priv const TURN_BOOKS: u64 = 1
+priv const SHARE_BOOKS: u64 = 14
+priv const SCALE_BOOKS: u64 = 57
+/// The most samples of a band in one subframe.
+priv const MOST: u64 = 32
+
+/// Finds a code. `bits` is the length of the longest one. Each entry has the place of the level, and the length of the code
+/// in its low 5 bits.
+struct Book { bits: u64, entries: Vec<u16> }
+
+priv fn open_book(n: u64) -> Book {
+    let bits: u64 = 0
+    for k in BOOKS[n]..BOOKS[n + 1] { bits = std.num.max(bits, (CODES[k] >> 16).to_u64()) }
+    let entries = Vec.filled(1u64 << bits, 0u16)
+    for k in BOOKS[n]..BOOKS[n + 1] {
+        let (long, code) = ((CODES[k] >> 16).to_u64(), (CODES[k] & 0xffff).to_u64())
+        let rest = bits - long
+        for i in code << rest..(code + 1) << rest { entries[i] = ((k - BOOKS[n]) << 5 | long).to_u16() }
+    }
+    Book { bits, entries }
+}
+
+/// The side information of one channel.
+struct Side {
+    /// The bands with sound, and those before the bands that come from `high`.
+    bands: u64 = 0
+    coded: u64 = 0
+    /// The channel that gives the high bands, plus one.
+    source: u64 = 0
+    turn_book: u64 = 0
+    scale_book: u64 = 0
+    share_book: u64 = 0
+    /// For each size of step.
+    books: [u64; 11] = [0; 11]
+    adjust: [f32; 11] = [1.0; 11]
+    steps: [u64; 32] = [0; 32]
+    turns: [u64; 32] = [0; 32]
+    scales: [f32; 64] = [0.0; 64]
+    /// The vector for the prediction, plus one.
+    predicts: [u64; 32] = [0; 32]
+    joint: [f32; 32] = [0.0; 32]
+}
+
+pub struct Decoder {
+    priv books: Vec<Book>
+    priv bank: Bank
+    priv high: Vec<u8>
+    priv predictions: Vec<u8>
+    priv pasts: Vec<Past>
+    /// The last four samples of each band of each channel.
+    priv before: Vec<f32>
+    /// The samples of the low tones, the newest one first.
+    priv low: [f32; 8]
+    priv layout: u64
+}
+
+priv fn unpack(text: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { std.Malformed { .. } => [] } }
+
+pub fn Decoder.new() -> Decoder {
+    Decoder {
+        books: [open_book(n) for n in 0..BOOKS.len() - 1], bank: Bank.new(), high: unpack(HIGH_BANDS), predictions: unpack(PREDICTIONS)
+        pasts: [Past.new() for _ in 0..5], before: Vec.filled(5 * 32 * 4, 0.0f32), low: [0.0; 8], layout: 99
+    }
+}
+
+/// Reads a code. The result is the place of its level.
+fn Decoder.code(t: Decoder, mut b: Bits, book: u64) -> u64 {
+    let e = t.books[book].entries[b.peek(t.books[book].bits)].to_u64()
+    b.at += e & 31
+    e >> 5
+}
+
+/// The levels of a book are in the order 0, 1, -1, 2, -2.
+priv fn signed(place: u64) -> i64 { if place & 1 == 1 { (place / 2 + 1).to_i64() } else { -(place / 2).to_i64() } }
+
+/// Reads a scale. `last` is the one before it. Tables 5-24 and 5-28.
+fn Decoder.scale(t: Decoder, mut b: Bits, book: u64, last: i64) -> i64 {
+    if book < 5 { last + signed(t.code(mut b, SCALE_BOOKS + book)) } else { b.read(book + 1).to_i64() }
+}
+
+priv fn scale_value(book: u64, place: i64) -> f32 fails { Error } {
+    let most = if book == 6 { SCALES_7.len() } else { SCALES_6.len() }
+    if place < 0 || place.to_u64() >= most { fail Error { reason: "DTS: a scale is out of range" } }
+    (if book == 6 { SCALES_7[place.to_u64()] } else { SCALES_6[place.to_u64()] }).to_f32()
+}
+
+/// Decodes the core frame at the start of `d`. The result has the channels one after the other for each sample, in the
+/// order of the loudspeakers in `Head.mask`.
+pub fn Decoder.decode(mut t: Decoder, d: [u8]) -> Vec<f32> fails { Error } {
+    let .Some(h) = read_head(d) else { fail Error { reason: "DTS: this is not a core frame" } }
+    if h.size > d.len() { fail Error { reason: "DTS: the frame is not complete" } }
+    let b = Bits { d: d[0..h.size].to_vec(), at: h.body }
+    if h.layout != t.layout {
+        // The sound before this frame is from different loudspeakers.
+        t.layout = h.layout
+        t.pasts = [Past.new() for _ in 0..5]
+        clear(mut t.before)
+        t.low = [0.0; 8]
+    }
+    if !h.remembers { clear(mut t.before) }
+    let subframes = b.read(4) + 1
+    if b.read(3) + 1 != h.main { fail Error { reason: "DTS: the number of channels is wrong" } }
+    let sides = read_sides(mut b, h)?
+    let out = Vec.filled(h.samples * h.channels, 0.0f32)
+    let bands = Vec.filled(h.main * 32 * MOST, 0.0f32)
+    let at: u64 = 0
+    for _ in 0..subframes {
+        let groups = b.read(2) + 1
+        b.at += 3
+        if (at + groups * 8) * 32 > h.samples { fail Error { reason: "DTS: the frame has too many samples" } }
+        clear(mut bands)
+        t.read_scales(mut b, h, mut sides, groups)?
+        t.read_bands(mut b, h, sides, groups, mut bands, mut out, at * 32)?
+        if b.at > h.size * 8 { fail Error { reason: "DTS: the frame ends too early" } }
+        mix_bands(h, sides, groups * 8, mut bands)
+        for c in 0..h.main {
+            // The output has the front centre after left and right, and the low tones after the front.
+            let place = if h.front == 3 && c < 3 { (c + 2) % 3 } else if c >= h.front && h.low_step > 0 { c + 1 } else { c }
+            for n in 0..groups * 8 {
+                let from = (c * MOST + n) * 32
+                t.bank.step(mut t.pasts[c], bands[from..from + 32], h.sharp, mut out, (at + n) * 32 * h.channels + place, h.channels)
+            }
+        }
+        at += groups * 8
+    }
+    out
+}
+
+/// What the header tells about each channel. Table 5-21.
+priv fn read_sides(mut b: Bits, h: Head) -> Vec<Side> fails { Error } {
+    let sides: Vec<Side> = [Side {} for _ in 0..h.main]
+    for c in 0..h.main { sides[c].bands = b.read(5) + 2 }
+    for c in 0..h.main { sides[c].coded = b.read(5) + 1 }
+    for c in 0..h.main { sides[c].source = b.read(3) }
+    for c in 0..h.main { sides[c].turn_book = b.read(2) }
+    for c in 0..h.main { sides[c].scale_book = b.read(3) }
+    for c in 0..h.main { sides[c].share_book = b.read(3) }
+    for n in 1u64..11 { for c in 0..h.main { sides[c].books[n] = b.read(if n == 1 { 1 } else if n < 6 { 2 } else { 3 }) } }
+    for n in 1u64..11 { for c in 0..h.main { if sides[c].books[n] < KINDS[n].2 { sides[c].adjust[n] = ADJUST[b.read(2)] } } }
+    if h.checks { b.at += 16 }
+    for c in 0..h.main {
+        let (bands, source) = (sides[c].bands, sides[c].source)
+        if bands > 32 || sides[c].scale_book == 7 || sides[c].share_book == 7 || source > h.main || source == c + 1 { fail Error { reason: "DTS: the header is damaged" } }
+    }
+    sides
+}
+
+/// The information before the samples of a subframe. Table 5-28.
+fn Decoder.read_scales(t: Decoder, mut b: Bits, h: Head, mut sides: Vec<Side>, groups: u64) fails { Error } {
+    for c in 0..h.main {
+        sides[c].steps = [0; 32]
+        sides[c].turns = [0; 32]
+        for n in 0..32 { sides[c].predicts[n] = if n < sides[c].bands { b.read(1) } else { 0 } }
+    }
+    for c in 0..h.main { for n in 0..sides[c].bands { if sides[c].predicts[n] > 0 { sides[c].predicts[n] = b.read(12) + 1 } } }
+    for c in 0..h.main {
+        let book = sides[c].share_book
+        for n in 0..sides[c].coded {
+            let step = if book < 5 { t.code(mut b, SHARE_BOOKS + book) + 1 } else { b.read(book - 1) }
+            if step > 26 { fail Error { reason: "DTS: a step is out of range" } }
+            sides[c].steps[n] = step
+        }
+    }
+    if groups > 1 {
+        for c in 0..h.main { for n in 0..sides[c].coded { if sides[c].steps[n] > 0 { sides[c].turns[n] = t.code(mut b, TURN_BOOKS + sides[c].turn_book) } } }
+    }
+    for c in 0..h.main {
+        sides[c].scales = [0.0; 64]
+        let (book, last) = (sides[c].scale_book, 0i64)
+        for n in 0..std.num.max(sides[c].bands, sides[c].coded) {
+            if n < sides[c].coded && sides[c].steps[n] == 0 { continue }
+            last = t.scale(mut b, book, last)
+            sides[c].scales[n * 2] = scale_value(book, last)?
+            if n < sides[c].coded && sides[c].turns[n] > 0 {
+                last = t.scale(mut b, book, last)
+                sides[c].scales[n * 2 + 1] = scale_value(book, last)?
+            }
+        }
+    }
+    let joint_books: [u64; 5] = [0; 5]
+    for c in 0..h.main { if sides[c].source > 0 { joint_books[c] = b.read(3) } }
+    for c in 0..h.main {
+        if sides[c].source == 0 { continue }
+        if joint_books[c] == 7 { fail Error { reason: "DTS: the header is damaged" } }
+        for n in sides[c].bands..sides[sides[c].source - 1].bands {
+            // These are not differences.
+            let place = t.scale(mut b, joint_books[c], 0) + 64
+            if place < 0 || place > 128 { fail Error { reason: "DTS: a scale is out of range" } }
+            sides[c].joint[n] = JOINT[place.to_u64()]
+        }
+    }
+    // The change of the loudness for a quiet room, and a check.
+    if h.gain { b.at += 8 }
+    if h.checks { b.at += 16 }
+}
+
+/// The samples of the bands. `bands` has the 32 bands of each sample one after the other. Table 5-29.
+fn Decoder.read_bands(mut t: Decoder, mut b: Bits, h: Head, sides: [Side], groups: u64, mut bands: [f32], mut out: [f32], to: u64) fails { Error } {
+    for c in 0..h.main {
+        for n in sides[c].coded..sides[c].bands {
+            let from = b.read(10) * 32
+            let scale = sides[c].scales[n * 2] / 16.0
+            for m in 0..groups * 8 { bands[(c * MOST + m) * 32 + n] = t.high[from + m].to_i8().to_f32() * scale }
+        }
+    }
+    if h.low_step > 0 {
+        let count = groups * 256 / h.low_step
+        let raw: [f32; 16] = [0.0; 16]
+        for n in 0..count { raw[n] = b.read(8).to_u8().to_i8().to_f32() }
+        let scale = scale_value(6, b.read(8).to_i64())? * 0.035
+        for n in 0..count {
+            for k in 0u64..7 { t.low[7 - k] = t.low[6 - k] }
+            t.low[0] = raw[n] * scale
+            t.bank.low_tones(t.low, h.low_step, mut out, (to + n * h.low_step) * h.channels + h.front, h.channels)
+        }
+    }
+    for g in 0..groups {
+        for c in 0..h.main {
+            for n in 0..sides[c].coded {
+                let step = sides[c].steps[n]
+                let from = (c * MOST + g * 8) * 32 + n
+                if step > 0 {
+                    let size = (if h.fine { FINE_STEPS[step] } else { STEPS[step] }).to_f32() / 4_194_304.0
+                    let late = sides[c].turns[n] > 0 && g >= sides[c].turns[n]
+                    let scale = size * sides[c].scales[n * 2 + (if late { 1 } else { 0 })]
+                    t.read_eight(mut b, step, sides[c], scale, mut bands, from)?
+                }
+                if sides[c].predicts[n] > 0 { t.predict(c, n, sides[c].predicts[n] - 1, mut bands, from, g) }
+            }
+        }
+        if h.marks || g + 1 == groups {
+            if b.read(16) != 0xffff { fail Error { reason: "DTS: a mark is absent" } }
+        }
+    }
+    // The next subframe can predict from these.
+    for c in 0..h.main { for n in 0u64..32 { for k in 0u64..4 { t.before[(c * 32 + n) * 4 + k] = bands[(c * MOST + groups * 8 - 1 - k) * 32 + n] } } }
+}
+
+/// Eight samples of one band. They go to `bands[from]`, 32 from each other.
+fn Decoder.read_eight(t: Decoder, mut b: Bits, step: u64, s: Side, scale: f32, mut bands: [f32], from: u64) fails { Error } {
+    if step <= 10 && s.books[step] < KINDS[step].2 {
+        let (book, size) = (KINDS[step].1 + s.books[step], scale * s.adjust[step])
+        for m in 0u64..8 { bands[from + m * 32] = signed(t.code(mut b, book)).to_f32() * size }
+    } else if step <= 7 {
+        let (levels, _, _, bits) = KINDS[step]
+        for half in 0u64..2 {
+            let code = b.read(bits)
+            for m in 0u64..4 {
+                bands[from + (half * 4 + m) * 32] = ((code % levels).to_i64() - (levels / 2).to_i64()).to_f32() * scale
+                code /= levels
+            }
+            if code > 0 { fail Error { reason: "DTS: a code is out of range" } }
+        }
+    } else {
+        let bits = step - 3
+        for m in 0u64..8 {
+            let v = b.read(bits).to_i64()
+            bands[from + m * 32] = (if v >= 1i64 << (bits - 1).to_i64() { v - (1i64 << bits.to_i64()) } else { v }).to_f32() * scale
+        }
+    }
+}
+
+/// Adds what the four samples before each sample tell about it. C.3.3.
+fn Decoder.predict(t: Decoder, c: u64, n: u64, vector: u64, mut bands: [f32], from: u64, g: u64) {
+    let by: [f32; 4] = [0.0; 4]
+    for k in 0u64..4 { by[k] = (t.predictions[vector * 8 + k * 2].to_u16() << 8 | t.predictions[vector * 8 + k * 2 + 1].to_u16()).to_i16().to_f32() / 8192.0 }
+    for m in 0u64..8 {
+        let sum = bands[from + m * 32]
+        for k in 0u64..4 { sum += by[k] * (if g * 8 + m > k { bands[from + m * 32 - (k + 1) * 32] } else { t.before[(c * 32 + n) * 4 + k - g * 8 - m] }) }
+        bands[from + m * 32] = sum
+    }
+}
+
+/// Bands that come from a different channel, and pairs of channels that are a sum and a difference. C.3.4 and C.3.5.
+priv fn mix_bands(h: Head, sides: [Side], count: u64, mut bands: [f32]) {
+    for c in 0..h.main {
+        if sides[c].source == 0 { continue }
+        let other = sides[c].source - 1
+        for n in sides[c].bands..sides[other].bands { for m in 0..count { bands[(c * MOST + m) * 32 + n] = bands[(other * MOST + m) * 32 + n] * sides[c].joint[n] } }
+    }
+    if h.front_mix && h.front >= 2 { unmix(h.front - 2, count, mut bands) }
+    if h.back_mix && h.main - h.front == 2 { unmix(h.front, count, mut bands) }
+}
+
+priv fn unmix(first: u64, count: u64, mut bands: [f32]) {
+    for i in 0..count * 32 {
+        let (x, y) = (bands[first * MOST * 32 + i], bands[(first + 1) * MOST * 32 + i])
+        bands[first * MOST * 32 + i] = x + y
+        bands[(first + 1) * MOST * 32 + i] = x - y
+    }
+}
+
+priv fn clear(mut values: [f32]) { for i in 0..values.len() { values[i] = 0.0 } }

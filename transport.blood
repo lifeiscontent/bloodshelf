@@ -192,6 +192,7 @@ priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
             0x05 => if size >= 4 { hint = four(d, 0) },
             0x6A => hint = "AC-3",
             0x7A => hint = "EAC3",
+            0x7B => hint = "DTS1",
             _ => {},
         }
         at += 2 + size
@@ -204,9 +205,12 @@ priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
         0x03 | 0x04 => {},
         0x0F => s.cutter.kind = .Adts,
         0x81 | 0x83 | 0x84 | 0x87 | 0xA1 => s.cutter.kind = .Ac3,
+        // A different broadcast can use these numbers for data. Then there is no packet of sound, and no track.
+        0x82 | 0x85 | 0x86 | 0x8A => s.cutter.kind = .Dts,
         0x80 => if is_disc || hint == "HDMV" { s.maker = .Raw; s.flow.lead = 4 } else { s.maker = .Nothing },
         0x06 => match hint {
             "AC-3" | "EAC3" => s.cutter.kind = .Ac3,
+            "DTS1" | "DTS2" | "DTS3" => s.cutter.kind = .Dts,
             "HEVC" => { s.maker = .Pictures; s.units = Units.new(.Hevc) },
             _ => s.maker = .Nothing,
         },
@@ -361,6 +365,10 @@ priv fn program_stream(role: u64, d: [u8]) -> Stream {
         let code = if d[0] == 0 && d[1] == 0 && d[2] == 1 { d[3] } else if d.len() > 4 && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 1 { d[4] } else { 0u8 }
         s.maker = .Pictures
         if code == 9 || code & 31 == 7 && code & 0x60 != 0 && code < 128 { s.units = Units.new(.Avc) }
+    } else if role >= 256 + 0x88 && role <= 256 + 0x8F {
+        s.maker = .Sound
+        s.cutter.kind = .Dts
+        s.flow.lead = 4
     } else if role >= 256 + 0x80 && role <= 256 + 0x87 || role >= 256 + 0xC0 && role <= 256 + 0xCF {
         s.maker = .Sound
         s.cutter.kind = .Ac3

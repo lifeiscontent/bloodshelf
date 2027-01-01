@@ -1,0 +1,2 @@
+/// Decodes DTS sound. It knows nothing about the server.
+Package { name: "dts", deps: [] }

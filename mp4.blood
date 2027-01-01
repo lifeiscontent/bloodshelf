@@ -114,6 +114,7 @@ priv fn codec_name(code: u32) -> str {
         0x6d703461 => "aac",
         0x61632d33 => "ac3",
         0x65632d33 => "eac3",
+        0x64747363 | 0x64747368 | 0x6474736c => "dts",
         0x4f707573 => "opus",
         0x664c6143 => "flac",
         0x616c6163 => "alac",
@@ -162,12 +163,32 @@ priv fn read_track(data: [u8], trak: Mp4Box, mut info: MediaInfo) fails { BadMed
             }
         }
     } else if handler == SOUN && info.audio_codec.is_empty() {
-        info.audio_codec = codec
+        info.audio_codec = if codec == "aac" { mpeg_sound_name(data, stsd)? } else { codec }
     }
+}
+
+/// An `mp4a` entry can have different sound in it than AAC. The number of the format is in `esds`.
+priv fn mpeg_sound_name(data: [u8], stsd: Mp4Box) -> str fails { BadMedia } {
+    let entry = box_header(data[stsd.body + 8..stsd.end], stsd.body + 8, stsd.end)?
+    if entry.end - entry.body < SOUND_ENTRY { return "aac" }
+    let .Some(esds) = find_box(data, entry.body + SOUND_ENTRY, entry.end, ESDS) catch { BadMedia { .. } => .None } else { return "aac" }
+    let at = esds.body + 4
+    // The outer descriptor has three bytes before the inner one. Each size has one to four bytes.
+    for (tag, skip) in [(3u8, 3u64), (4, 0)] {
+        if at >= esds.end || data[at] != tag { return "aac" }
+        at += 1
+        while at < esds.end && data[at] >= 128 { at += 1 }
+        at += 1 + skip
+    }
+    if at >= esds.end { return "aac" }
+    match data[at] { 0xA9 => "dts", 0xA5 => "ac3", 0xA6 => "eac3", 0x69 | 0x6B => "mp3", _ => "aac" }
 }
 
 /// `©mak`, `©mod`, `©xyz` (the place), and the boxes of GoPro and of Canon.
 priv const CAMERA_BOXES: [u32; 6] = [0xa96d616b, 0xa96d6f64, 0xa978797a, 0x4649524d, 0x47504d46, 0x434e5448]
+priv const ESDS: u32 = 0x65736473
+/// The bytes of a sound entry before its boxes.
+priv const SOUND_ENTRY: u64 = 28
 priv const KEYS: u32 = 0x6b657973
 /// The seconds between the start of 1904, where MP4 starts to count, and the start of 1970.
 priv const MP4_EPOCH: i64 = 2_082_844_800

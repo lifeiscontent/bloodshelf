@@ -63,3 +63,20 @@ test "the repair of interlaced pictures removes combs and keeps the rest" {
         for x in 0..w { assert mended[y * w + x] == (if x < 4 { 20 } else if x < 8 { 200 } else { 20 }) }
     }
 }
+
+test "the parts of DTS-HD do not change the packets of a DTS stream" {
+    // Two frames of 96 bytes with 512 samples at 48 kHz, each with a part of 200 bytes after it.
+    let core: Vec<u8> = Vec.filled(96, 0u8)
+    for (n, v) in [(0u64, 0x7Fu8), (1, 0xFE), (2, 0x80), (3, 1), (4, 0xFC), (5, 0x3C), (6, 5), (7, 0xF2), (8, 0x75), (9, 0xE0)] { core[n] = v }
+    let more: Vec<u8> = Vec.filled(200, 0u8)
+    for (n, v) in [(0u64, 0x64u8), (1, 0x58), (2, 0x20), (3, 0x25), (5, 1), (6, 0xE0), (7, 0x18), (8, 0xE0)] { more[n] = v }
+    let d: Vec<u8> = [1, 2, 3]
+    for _ in 0..3 { d.push_bytes(core); d.push_bytes(more) }
+    for step in [1u64, 7, 1000] {
+        let c = Cutter { kind: .Dts }
+        let at: u64 = 0
+        while at < d.len() { let to = std.num.min(at + step, d.len()); c.take(d[at..to], .None); at = to }
+        assert c.rate == 48_000 && c.samples == 512
+        assert [x.from for x in c.clips] == [3, 299, 595] && [x.at for x in c.clips] == [0, 512, 1024] && c.clips.all({ x => x.size == 96 })
+    }
+}

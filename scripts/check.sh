@@ -7,6 +7,7 @@ if [ "$(uname)" = Darwin ]; then
     # as in https://github.com/anomalyco/blood/issues/417. The check and the tests still look at that file.
     blood lint $(ls ./*.blood | grep -v -e '/antenna.blood$' -e '/package.blood$' -e '/workspace.blood$')
     blood lint bloodshelf_web
+    blood lint dts
     blood check bloodshelf_mac
     blood check bloodshelf_ios
 fi

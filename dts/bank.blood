@@ -1,0 +1,80 @@
+/// Makes sound from 32 bands, and from the samples of the low tones.
+namespace dts
+
+struct Bank {
+    /// cos((2i + 1)(2k + 1) pi / 64) for each k and i, then cos(i (2k + 1) pi / 32).
+    waves: Vec<f32>
+    /// The factors of the 32 sums.
+    ends: Vec<f32>
+    sharp: Vec<f32>
+    soft: Vec<f32>
+    low: Vec<f32>
+}
+
+/// What a channel keeps from one frame to the next.
+struct Past { sums: Vec<f32>, at: u64, rest: [f32; 32] }
+
+fn Past.new() -> Past { Past { sums: Vec.filled(512, 0.0f32), at: 0, rest: [0.0; 32] } }
+
+/// The samples of a frame are parts of 2^23.
+priv const WHOLE: f64 = 8_388_608.0
+/// The strength that the standard leaves open: 128 times the square root of 2. With it, a full scale stays a full scale.
+priv const GAIN: f64 = 181.01933598375618
+priv const PI: f64 = 3.14159265358979323846
+
+priv fn whole_filter(half: [f32], sign: f32) -> Vec<f32> {
+    let out = half.to_vec()
+    for n in 0u64..256 { out.push(half[255 - n] * sign) }
+    out
+}
+
+fn Bank.new() -> Bank {
+    let waves: Vec<f32> = Vec.with_capacity(512)
+    for k in 0u64..16 { for i in 0u64..16 { waves.push(std.f64.cos(((2 * i + 1) * (2 * k + 1)).to_f64() * PI / 64.0).to_f32()) } }
+    for k in 0u64..16 { for i in 0u64..16 { waves.push(std.f64.cos((i * (2 * k + 1)).to_f64() * PI / 32.0).to_f32()) } }
+    let ends: Vec<f32> = Vec.with_capacity(32)
+    for k in 0u64..16 { ends.push((0.125 / std.f64.cos((2 * k + 1).to_f64() * PI / 128.0) * GAIN / WHOLE).to_f32()) }
+    for k in 0u64..16 { ends.push((-0.125 / std.f64.sin((2 * k + 1).to_f64() * PI / 128.0) * GAIN / WHOLE).to_f32()) }
+    Bank { waves, ends, sharp: whole_filter(SHARP, -1.0), soft: whole_filter(SOFT, -1.0), low: whole_filter(LOW_TONES, 1.0) }
+}
+
+/// Changes one sample of each band to 32 samples of sound. They go to `out[to]`, `apart` from each other. C.3.6.
+fn Bank.step(b: Bank, mut p: Past, bands: [f32], sharp: bool, mut out: [f32], to: u64, apart: u64) {
+    p.at = (p.at + 512 - 32) & 511
+    for k in 0u64..16 {
+        let (even, odd) = (0.0f32, 0.0f32)
+        let row = k * 16
+        for i in 0u64..16 { even += (bands[2 * i] + bands[2 * i + 1]) * b.waves[row + i] }
+        odd = bands[0]
+        for i in 1u64..16 { odd += (bands[2 * i] + bands[2 * i - 1]) * b.waves[256 + row + i] }
+        p.sums[p.at + k] = b.ends[k] * (even + odd)
+        p.sums[p.at + 31 - k] = b.ends[16 + k] * (even - odd)
+    }
+    for i in 0u64..32 {
+        let (now, next) = (p.rest[i], 0.0f32)
+        for n in 0u64..8 {
+            let j = n * 64
+            let (x, y) = (p.sums[(p.at + j + i) & 511], p.sums[(p.at + j + 31 - i) & 511])
+            if sharp {
+                now += b.sharp[j + i] * (x - y)
+                next -= b.sharp[j + 32 + i] * (x + y)
+            } else {
+                now += b.soft[j + i] * (x - y)
+                next -= b.soft[j + 32 + i] * (x + y)
+            }
+        }
+        out[to + i * apart] = now
+        p.rest[i] = next
+    }
+}
+
+/// Makes `step` samples of sound from the newest of the low tones, `past[0]`, and those before it. C.3.7.
+fn Bank.low_tones(b: Bank, past: [f32], step: u64, mut out: [f32], to: u64, apart: u64) {
+    // The filter for 128 samples is the one for 64 samples with two times the strength.
+    let gain = (step.to_f64() / 64.0 / WHOLE).to_f32()
+    for k in 0..step {
+        let sum = 0.0f32
+        for n in 0..512 / step { sum += past[n] * b.low[k + n * step] }
+        out[to + k * apart] = sum * gain
+    }
+}

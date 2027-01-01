@@ -1,0 +1,44 @@
+namespace dts
+
+/// Three frames of 5.1 sound with random values. They use each way to write a scale, a step and the place of a turn, most
+/// of the code books, prediction, high bands, a shared channel, sums and differences, and low tones.
+priv const FRAMES: str = "f/6AAfx8QPJ3AAM5sBjCKMZZTnOCADADlwcu3R93rej4R/tn/0/OX96/fU+wbeUMEFmgAAAAAB48HP0feWNbh79/q/H/+L3fnnwnn5+fHl+8Jz3cvYM9pG5iQpGSISilVVUklVOv0qWVQnQV5XVOvXvoL/vqZRSUb5NfVId9figJXv32S/ouDoEU+v1mdtaB7OwBxvvUwNTQ3OUwsUxc2eUrjx08tLsAKndG6oVM6jr2KnBTHWIRgwmTcFNmkSNq14khIIjvxvttxvuWLKAQB//+AAAAACPBBB///AIAAIBAAAsstsptTaL+8Af4B/gAD/gHuH80ksscSkBw/9DwT4F13X1X1Xd1d0UklnOMYznmuApvttv11v1dTJraAl6bRcQAAAAB//4AAggfgAAAAs3+F9a4AAgP+Af///o6+Uhir3PX6xf///gH//gID/+ACD+B+ZEwCAH/4Af/gB///8AIBAIB///AABAH4AIH4AH7p0CB+D/+ACcgch3zRCRIhFvtxxxxxtUssgBAABAIAAIBAHgeCQAP+AACAP+AQApUoU1AP/4////Af//AQEvcBrbZpLZK8LnLySCDV3Vdd1d311ZkikecznHMYKXYOtutut99n5dLqGze3tSpYD//4D/gAB/gfgAgg//q7XV8TAD/gAAAf4AAqMxR/esBwZvvgP//gH//gH//+CCCB+AlUnR/8AP///gBACAD/4AAIB/4BAH/////4IP//6Sb//+CB//+j8wd//6N1gAAAAALqkZ6z+TsUKuwnNf/xfpfru+Wfn1M+Ty54fE8uVxgxVjqeVaWgoVRKqBVRApV1olaX0dUKs4q0q/ip3VeEKgFX5z6kqV1+74+77iCzbzWBTfQkeP/3+mrk1Qe3uSLMPrOyQNQ2qniyROyVmFLFIVAhX69L19d/bW/hSqSTzAUy4vadG///AP///////sSReN99tt9t37CySLd9t9+N9uLlev7/xv9v0tNssVOV6qr6q6083lhCSShP+JPPN557zLzGOcznGC0Ntttvvvv1VFKe5vnMZ5zmcYMVdFOHFnAiviZMkQf/////NTR/GrYDU3LVIgKMfV8ArAVwAD+AAAQP8AD/////////8AEAFveLyX/AAD/AQH/AAAPwAfwP///8AABAAAQBAEAAEAAAAAEA/+wDfjjjbjjZwRRVk243343449Uf1+AZd91URkSKa9aqvrruSzTektWWyxISSfGzaSTMtYxzPOcxsGC7dbb9bddKJiSs93M4zzPMam2M4cl5orteV7mtCAfhAH/wmpmtMAS/qf1Ch7UiQM6amb8P8D///wP///////+ACACAB/+ACvMoImAgIB/gH//gIP4IP4AH4AAAAIAACAAAf///4B//oAB/Hw98ncACzmwGMIoxllOc4IAcAuXFy67Ps+96v/380fzf9efvb8YyRf/YmEewAAAAAAEZyQJMzvUVmZOu0NRu5dcFvyx4Hhzw+XRMxRIphvCM4G1rVtrIKwqKQBB8rXj7SpHmo9EtSPvR/HR90P1j7QfW76l0V2FfLLJVv4cYvq/1dF9nwdnk+tPFdV6bWFLq7XF542Kc+WKJy4qR9MOYPyI+wspayYIKrZ3Wh/GYEZamCkMUdeo7NlBtBVpFT/Af8BAQD/AEYCzzPM85mlGm1IfyjHzSiikKMJZLp9ggAgAAAgqP31Xue2zQdDvOc6rAgBwA6HKaloHOc7zofCEAP/+bb3bBqAIPhB8H4P4H////4H/4IIP/whCAH///4H+BA//5dF4/yUjuHJvkI/uR/ekMlx/+AB/+ACAD/+ACAARFrqsZM1h2dKX/gAAAAAD///gB//62UEdeLdgUPeFOGOpUiwCAAACAAP+ATCFnGMc5zlRtRSkU0fumRUoqlhatn14H4P4IIADSF6fl/rrV3gd70OhMh0OcAOd2wYwcDgBwAgAH4fhWmTAWn/gCEP///gAgAg//ggAA/gfh+AIP/CBAfwIED/AGAzj7FSQvz1/SkABRh5yCdAAIAIAIAAAAAP/4AMhgZcmyzpqWAsgAAP/gCAAAACAP//oeeAAAAAAmDqslTX9XjrpaXkSu21y3HI5TOW/tA8vlnowFydmh7HBEduttttaQUKkRVJSHwo+yH1Y+0Ho4DwfaD78eiH6O7HoojmoVI+8H2I/743Hf96wFyB7D+mGJEw3X2AIbHwiF7a4nnsKcoILD5UqsYsFTFWfPrh84KPqB9kPpB9gmLY5eAxCj9R+05oox52oe1Rh0NvKqyssgGSpSNuec5zmMkKyiakqyECJSKopg011KtmFSITId6vTv+9Dnec67/wUXoSSAKPkknz4QAB/4WrjhePG9NGUJfAAAQBB///+AgID/gIH4H4AAH6VScP//gP+AAAAApbnB/AH4QBCAD/+ACAB/+AB/+AAAf+AQCAQB////8AAAAAf//////4eeqSSK96Fe5v/gCAIAf+AIAAB//5+Kof5SKYclLMzLKqFBSpKWec5nHMFAIqUqrQxJKVJp6OU2NqozBH77NBPbfKc70Od5wqTPHFVElJT/A8f/wB/8HwpJkfhUe2k0YwH4AACAICAgACAf4AAAAg/gggApYsYf4CAgICAAIAaymyD//hAAAAAAP/4AIAH/4AP/4BAP/AABAABAH/wAgAAAAH/4AP/vAJqKiruPXw/AD///gCAP/gD////gAAAAH/+gAH8fEKyd+gDObAYwijGWU5zggCwE5cnLvy+T6n7/3P55+8f5j+7f5AVdv3vmRuCAAAAAAGTqjwIub0j0/dHCcOM1xg+c6ec9ej4MUJ7BGtzjvSkLf/9t9/lFYlVISkcOkdDRJJ0BDg4eUdK0nDpD6+q98HvtN+db/v69nC2+4P5HJ+T5NOStJQvubujizK3UtOvuYuXG2JpQWSMD6Y0vL1G+kO1Llw1Q2Fd8IiSbzQdfLS6oBiMu21y2UEdvF2v/AH////AAA/8BQbiYAAIBAIBAAAAH/AAAAH//4BADSS00fvrVA//////AIAAIBT1pYwpklnt9t3/33MyDCwFhmtBm3/yTbaaaS0oCSP/x7igpFW96sgT1E0YT8GyjK+H5mtF/gAD//4CAAL/pM8tUBHXn+AgH+AgH////AD///////gB/+AEAAAAAAAAB/8ALN/pXa5///+AAAB/+AB///+CB/+CB/+AD+CAB+DLhgD/4AACAP////+1Uy3clsxDB4B///AIBAP/AC/pgigAAIAAAAAH/AIBAH/AAA///ACabaakL1qgAD//8Af//gAArS29iqzT2ef//924qARfYSvrW22b5e209e/UUgk9/d3rQ1Xqu1Cyk60if9qu5Su3ZXuaAgP+AgH///709jutkBIkQAAf/+A//+Af//+AEAAAf///ACAAAIAf///ACAH/6u3VfrEAAAD/+ACACAB////+B+B//+ACACAD+AC4Jf+AH/gCAH/gAAP//o1QAAAAAAJHxTQ+eDneculyO4bWnh9z8eGeHPL4uZWW9pKUZEONt/vt9+AJBREiEqPnSrVQ0cfg1hD0Dai9SSoqA++zi9m/GV65f1jxK0cHebQ9lnBnmZpmGMWcp2ojRQyvKK1BtawJBqQeH/unxBTxQUPt24ooJzpWpWjf4D//4AA///Ky0squgGt1LprbYUENLLMqyek0nsFQ/ykUxdbmtrcsLDN/pYDitXLT2aytGhMtlqW01Btxtxtvxtat9u/G+/G+3C/PcMgkQiiIT/d3eulm+OAP+AACAf/////wAAQAAACAACBAgQH8B/AAH/gH/gD//////+AgICAAACvrXX6xAIAA/4B/gP+AB/+B/+C3HoHwv0F/Sxyjy9YaQgB8H/hD/8AIAAAABAAAEAC3clqhf4CAf/////+qsyq0umN2tKklrYeD9mVpmZfv0jYpH/6P3jbWq622gIKv1JX68679s3lnFjICpYtSgEBvvxtvxvxff+vHHG/G+3C/oXPokgkgj3f548vJ15+AACAACAQAAf+Af//wAAQAAQAAAgAIH+BAAEAAAA//////gIAAAIB//4CvrXX2EgH+AgH+A/4AD/+D+B+Aui39o4cG4ixkyAnuUkhAAIfhB///////gA/+AH/6REUdwf/+AA=="
+
+/// Some samples of that sound from a different decoder, FFmpeg.
+priv const SAMPLES: [(u64, [f32; 6]); 7] = [
+    (200, [0.002610, 0.000722, 0.001636, -0.000713, 0.002198, -0.002195]),
+    (500, [-0.070324, 0.010763, -0.002760, -0.001826, 0.026108, -0.027110]),
+    (700, [0.025598, 0.064549, -0.001799, 0.001863, -0.005961, 0.005058]),
+    (900, [0.013925, 0.059102, 0.002245, -0.001874, -0.001970, 0.011670]),
+    (1100, [0.087864, 0.008658, 0.034114, -0.002764, 0.004247, -0.002219]),
+    (1300, [0.018043, 0.023225, 0.026959, 0.002201, -0.029326, 0.021754]),
+    (1500, [-0.028524, 0.014009, -0.008107, -0.000745, -0.009135, 0.017371]),
+]
+
+test "the sound of each channel is correct" {
+    let d = std.enc.base64_decode_vec(std.bytes.of_str(FRAMES), .Standard)?
+    let t = Decoder.new()
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let .Some(h) = read_head(d[at..]) else { break }
+        assert h.channels == 6 && h.mask == 0x3f && h.rate == 48_000
+        for v in t.decode(d[at..at + h.size])? { out.push(v) }
+        at += h.size
+    }
+    assert out.len() == 3072 * 6
+    for (n, want) in SAMPLES { for c in 0u64..6 { assert (out[n * 6 + c] - want[c]).abs() < 0.000_004 } }
+}
+
+test "a damaged frame gives an error or sound, and the next frame is correct again" {
+    let d = std.enc.base64_decode_vec(std.bytes.of_str(FRAMES), .Standard)?
+    let .Some(h) = read_head(d) else { assert false; return }
+    for n in 12..h.size {
+        let bad = d[0..h.size].to_vec()
+        bad[n] = bad[n] ^ 0xff
+        let t = Decoder.new()
+        let _ = t.decode(bad) catch { Error { .. } => [] }
+        assert t.decode(d[0..h.size])?.len() == h.samples * 6
+    }
+    assert read_head(d[0..8]) is .None
+}
