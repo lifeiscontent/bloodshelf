@@ -16,13 +16,13 @@ priv fn cookie_in(e: Entry) -> str {
 test "each route needs a sign-in, and a device that signs out is a stranger again" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
-        GuardLive("123"), http.Client.Stub(.empty()), TmdbMatches("token"), MediaServer, http.Exchange.FromApp,
+        GuardLive("K7QF-29XM-T4B0"), http.Client.Stub(.empty()), TmdbMatches("token"), MediaServer, http.Exchange.FromApp,
     } {
         open_library()?
         let s = http.TestServer.new()?
         assert std.text.from_utf8_lossy(s.get("/api/me").body).contains("setup")
-        assert s.call(ask(.Post, "/api/setup", "", "{\"token\":\"124\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}")).status == 409
-        let made = s.call(ask(.Post, "/api/setup", "", "{\"token\":\"123\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}"))
+        assert s.call(ask(.Post, "/api/setup", "", "{\"token\":\"K7QF-29XM-T4B1\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}")).status == 409
+        let made = s.call(ask(.Post, "/api/setup", "", "{\"token\":\"k7qf29xm t4bo\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}"))
         assert made.status == 204
 
         let paths: Vec<str> = ["/api/items", "/api/people", "/api/devices", "/media/1", "/media/1/init", "/media/1/0", "/media/1/poster", "/media/1/subtitles/t1", "/media/1/film.m3u8", "/api/items/1/details", "/api/items/1/stream", "/api/items/1/subtitles"]
@@ -59,10 +59,10 @@ test "the watch history of the first person goes to the owner, and there is one 
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
         open_library()?
         let first = person_of("")?
-        let .Some(v) = visitor(cookie_in(make_owner("", "Ada", PASSWORD, "")?))? else { fail std.NotFound {} }
+        let .Some(v) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
         assert v.person == first && v.role == "owner"
         assert visitor("")? is .None
-        assert make_owner("", "Bo", PASSWORD, "")? is .Refused { .. }
+        assert make_owner("", Newcomer { name: "Bo", password: PASSWORD.clone() })? is .Refused { .. }
         assert !remove_person(first)?
     }
 }
@@ -70,9 +70,9 @@ test "the watch history of the first person goes to the owner, and there is one 
 test "a person in the home cannot become a person with a secret, and a guest stays who they are" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
         open_library()?
-        let .Some(ada) = visitor(cookie_in(make_owner("", "Ada", PASSWORD, "")?))? else { fail std.NotFound {} }
+        let .Some(ada) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
         let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
-        let bo_cookie = cookie_in(join(invite("home", 0)?, "Bo", "a second password", "Phone")?)
+        let bo_cookie = cookie_in(join(invite("home", 0)?, Newcomer { name: "Bo", password: "a second password", device: "Phone" })?)
         let .Some(bo) = visitor(bo_cookie)? else { fail std.NotFound {} }
         assert bo.role == "home"
 
@@ -88,7 +88,7 @@ test "a person in the home cannot become a person with a secret, and a guest sta
         assert change_person(now, bo.person, "")? is .Wrong
         assert change_person(now, bo.person, "1234")? is .Welcome { .. }
 
-        let .Some(guest) = visitor(cookie_in(join(invite("guest", 0)?, "Gus", "a third password", "")?))? else { fail std.NotFound {} }
+        let .Some(guest) = visitor(cookie_in(join(invite("guest", 0)?, Newcomer { name: "Gus", password: "a third password" })?))? else { fail std.NotFound {} }
         assert change_person(guest, kid.id, "")? is .Refused { .. }
         assert change_person(ada, guest.person, "a third password")? is .Refused { .. }
     }
@@ -97,12 +97,12 @@ test "a person in the home cannot become a person with a secret, and a guest sta
 test "an invitation works one time, and a new password signs the other devices out" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
         open_library()?
-        let old = cookie_in(make_owner("", "Ada", PASSWORD, "Mac")?)
+        let old = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone(), device: "Mac" })?)
         let token = invite("home", 0)?
         // A bad name does not use the invitation.
-        assert join(token, "ada", "a second password", "")? is .Refused { .. }
-        assert join(token, "Bo", "a second password", "")? is .Welcome { .. }
-        assert join(token, "Cy", "a second password", "")? is .Refused { .. }
+        assert join(token, Newcomer { name: "ada", password: "a second password" })? is .Refused { .. }
+        assert join(token, Newcomer { name: "Bo", password: "a second password" })? is .Welcome { .. }
+        assert join(token, Newcomer { name: "Cy", password: "a second password" })? is .Refused { .. }
 
         let here = cookie_in(sign_in("Ada", PASSWORD, "Phone")?)
         let .Some(v) = visitor(here)? else { fail std.NotFound {} }
@@ -112,7 +112,7 @@ test "an invitation works one time, and a new password signs the other devices o
         assert visitor(old)? is .None
         assert visitor(here)?.is_some()
 
-        assert join(invite("home", v.person)?, "", "one more password", "")? is .Welcome { .. }
+        assert join(invite("home", v.person)?, Newcomer { name: "", password: "one more password" })? is .Welcome { .. }
         assert visitor(here)? is .None
         assert sign_in("Ada", "one more password", "")? is .Welcome { .. }
     }

@@ -161,7 +161,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                     sh.clear_external(bootleg_client.FILM)
                     s.film.clear()
                 },
-                .Connect | .Person { .. } | .Leave | .Focus | .Matches | .Choose { .. } => match bootleg_client.obey(mut s, album, mut l, o) {
+                _ => match bootleg_client.obey(mut s, album, mut l, o) {
                     .KeepSettings => write_settings(start.settings, bootleg_client.settings_of(s, l)),
                     .FocusField => { to_field = true },
                     .Nothing | .Player => {},

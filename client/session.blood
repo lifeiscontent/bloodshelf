@@ -51,29 +51,56 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             return new
         },
         .People { people, me } => {
-            let other = s.me != me
+            let other = s.me != me.person
             s.people = move people
-            s.me = me
-            l.to.person = me
+            s.me = me.person
+            l.to.person = me.person
+            s.account.state = me.state.clone()
+            s.account.role = me.role.clone()
+            s.account.has_password = me.has_password
+            s.account.has_pin = me.has_pin
             return other
         },
         .Changed { id } => {
             s.me = id
             s.pages.clear()
             s.walls.clear()
-            s.unlock = Unlock {}
+            s.form = Form {}
             restart(mut s, album, mut l)
             l.ask(.Home)
         },
-        .Denied { note } => { s.unlock = Unlock { note: move note } },
+        .Denied { note } => {
+            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } {
+                // A wrong secret goes away. A name stays, thus the person can correct it.
+                let one = if s.pages[s.pages.len() - 1] == (Page.Form { ask: .Add }) { s.form.one.clone() } else { "" }
+                s.form = Form { one, note: move note }
+                s.orders.push(.Focus)
+            } else { s.account.note = move note }
+        },
+        .Devices { devices } => { s.account.devices = move devices },
+        .Done { deed, code } => {
+            s.form = Form {}
+            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { let _: Option<Page> = try s.pages.pop() }
+            s.account.note = note_of(deed)
+            s.account.code = move code
+            if deed is .Invite { guest, id } {
+                s.account.code_for = if find_person(s, id) is .Some(p) { "This code gives ${p.name} a new password." } else if guest { "This code adds a guest, who sees only themselves." } else { "This code adds a person to your home." }
+                s.pages.push(.Form { ask: .Invited })
+            }
+            l.ask(.People)
+            l.ask(.Devices)
+        },
         .Welcome { cookie } => {
             l.to.cookie = move cookie
             l.ask(.Home)
         },
-        .Closed { note } => {
+        .Closed { note, setup } => {
             // The proof can become invalid at any time, for example when the password changes.
             l.to.cookie = ""
-            s.sign = Sign { open: true, closed: true, address: l.to.address.clone(), name: s.sign.name.clone(), note: move note }
+            let way = if setup { Way.Setup } else if s.sign.way == .Setup { Way.SignIn } else { s.sign.way }
+            // A new setup page asks for the code. The page of an open server does not.
+            let coded = way == .Join || (way == .Setup && (s.sign.coded || note.is_empty()))
+            s.sign = Sign { open: true, closed: true, way, coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), note: move note }
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { album.add(pixels, width, height) }
@@ -114,9 +141,9 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.fixing.busy = false
                 s.fixing.note = text.clone()
             }
-            if s.unlock.busy { s.unlock = Unlock { note: text.clone() } }
+            if s.form.busy { s.form = Form { note: text.clone() } }
             // A library that is on the screen stays there while the server is away.
-            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
+            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
         },
     }
     false
@@ -201,13 +228,14 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             if address != l.to.address { l.to.cookie = "" }
             l.to.address = address
             let name = s.sign.name.trim().clone()
+            let (way, code) = (s.sign.way, s.sign.code.clone())
             let password = s.sign.password.clone()
             restart(mut s, album, mut l)
-            if s.sign.closed && password.len() > 0 { l.ask(.Enter { name, password }) } else { l.ask(.Home) }
+            if s.sign.closed && password.len() > 0 { l.ask(.Enter { way, code, name, password }) } else { l.ask(.Home) }
             .Nothing
         },
         .Person { id } => {
-            l.ask(.Change { id, secret: s.unlock.text.clone() })
+            l.ask(.Change { id, secret: s.form.one.clone() })
             .Nothing
         },
         .Leave => {
@@ -218,10 +246,32 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             s.people.clear()
             s.pages.clear()
             s.walls.clear()
+            s.account = Account {}
             s.sign = Sign { open: true, address: l.to.address.clone() }
             .KeepSettings
         },
         .Focus => .FocusField,
+        .Account => {
+            l.ask(.People)
+            if s.account.state == "in" { l.ask(.Devices) }
+            .Nothing
+        },
+        .Submit => {
+            if deed_of(s) is .Some(deed) { l.ask(.Do { deed }) }
+            .Nothing
+        },
+        .Invite { guest, id } => {
+            l.ask(.Do { deed: .Invite { guest, id } })
+            .Nothing
+        },
+        .NoPin { id } => {
+            l.ask(.Do { deed: .Pin { id, pin: "" } })
+            .Nothing
+        },
+        .SignOut { id } => {
+            l.ask(.Do { deed: .SignOut { id } })
+            .Nothing
+        },
         .Matches => {
             l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() })
             .Nothing

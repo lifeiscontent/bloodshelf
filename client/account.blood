@@ -1,0 +1,271 @@
+/// The pages for the account of a person, for their devices, and for the other people of the server.
+namespace bootleg_client
+
+/// What the page `Form` asks for.
+@derive(Copy, Eq, Show)
+pub enum Question {
+    /// The PIN or the password of a person, to change to them.
+    Unlock { id: i64 }
+    Password
+    MyPin
+    NoPin
+    /// A PIN for a person without a password.
+    Pin { id: i64 }
+    Add
+    Remove { id: i64 }
+    /// Shows the code of a new invitation.
+    Invited
+}
+
+pub struct Form { pub one: str = "", pub two: str = "", pub note: str = "", pub busy: bool = false }
+
+/// What the server knows about the person who watches, and about their devices.
+pub struct Account {
+    /// It is `in`, or `open` on a server without accounts.
+    pub state: str = "open",
+    pub role: str = "owner",
+    pub has_password: bool = false,
+    pub has_pin: bool = false,
+    pub devices: Vec<Device> = [],
+    /// The result of the last change.
+    pub note: str = "",
+    /// The last invitation, and what it is for.
+    pub code: str = "",
+    pub code_for: str = "",
+}
+
+/// A change to the accounts.
+@derive(Eq, Show)
+pub enum Deed {
+    Password { old: str, new: str }
+    /// An empty PIN removes it.
+    MyPin { password: str, pin: str }
+    Pin { id: i64, pin: str }
+    Add { name: str }
+    Remove { id: i64 }
+    /// `id` is the person who gets a new password, or 0 for a new person.
+    Invite { guest: bool, id: i64 }
+    SignOut { id: i64 }
+}
+
+priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
+
+priv fn asks_of(s: State, q: Question) -> Asks {
+    let name = match q {
+        .Unlock { id } | .Pin { id } | .Remove { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
+        .Password | .MyPin | .NoPin | .Add | .Invited => "",
+    }
+    match q {
+        .Unlock { id } => {
+            let pin = if find_person(s, id) is .Some(p) { p.need == "pin" } else { false }
+            Asks { title: "Watch as $name", lead: "", button: "Continue", labels: [if pin { "PIN" } else { "Password" }], hidden: true }
+        },
+        .Password => Asks { title: "Change password", lead: "Your other devices must then sign in again.", button: "Save password", labels: ["Password now", "New password"], hidden: true },
+        .MyPin => Asks { title: "Your PIN", lead: "A PIN stops other people who use the same device. It has 4 to 8 digits.", button: "Save PIN", labels: ["Password", "New PIN"], hidden: true },
+        .NoPin => Asks { title: "Remove your PIN", lead: "", button: "Remove PIN", labels: ["Password"], hidden: true },
+        .Pin { .. } => Asks { title: "PIN for $name", lead: "It has 4 to 8 digits.", button: "Save PIN", labels: ["New PIN"], hidden: true },
+        .Add => Asks { title: "Add a person", lead: "A person without a password watches on the devices of your home. This is good for children.", button: "Add", labels: ["Name"], hidden: false },
+        .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
+        .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
+    }
+}
+
+/// The change that the form asks for. Changing to a person is not a change to the accounts.
+pub fn deed_of(s: State) -> Option<Deed> {
+    if s.pages.is_empty() { return .None }
+    let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
+    let one = s.form.one.clone()
+    match ask {
+        .Unlock { .. } | .Invited => .None,
+        .Password => .Some(.Password { old: one, new: s.form.two.clone() }),
+        .MyPin => .Some(.MyPin { password: one, pin: s.form.two.clone() }),
+        .NoPin => .Some(.MyPin { password: one, pin: "" }),
+        .Pin { id } => .Some(.Pin { id, pin: one }),
+        .Add => .Some(.Add { name: one }),
+        .Remove { id } => .Some(.Remove { id }),
+    }
+}
+
+/// What the account page says after a change.
+pub fn note_of(d: Deed) -> str {
+    match d {
+        .Password { .. } => "Your new password is saved.",
+        .MyPin { pin, .. } => if pin.is_empty() { "You have no PIN now." } else { "Your PIN is saved." },
+        .Pin { pin, .. } => if pin.is_empty() { "The PIN is removed." } else { "The PIN is saved." },
+        .Add { name } => "$name can watch now.",
+        .Remove { .. } => "The person is removed.",
+        .Invite { .. } | .SignOut { .. } => "",
+    }
+}
+
+priv fn open_form(mut s: State, ask: Question) {
+    s.form = Form {}
+    s.pages.push(.Form { ask })
+    if asks_of(s, ask).labels.len() > 0 { s.orders.push(.Focus) }
+}
+
+priv fn submit(mut s: State) {
+    if s.pages.is_empty() || s.form.busy { return }
+    let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
+    let count = asks_of(s, ask).labels.len()
+    // The Enter key in the first field goes to the second one.
+    if (count > 0 && s.form.one.trim().is_empty()) || (count > 1 && s.form.two.is_empty()) {
+        s.orders.push(.Focus)
+        return
+    }
+    s.form.busy = true
+    s.form.note = ""
+    s.orders.push(if ask is .Unlock { id } { Order.Person { id } } else { Order.Submit })
+}
+
+priv fn form_place() -> ui.Id { ui.key("root").child("form").child("sheet") }
+pub fn form_field(second: bool) -> ui.Id { form_place().child(if second { "two" } else { "one" }).child("field") }
+
+priv fn text_field(mut v: ui.View<Msg>, key: str, name: str, text: str, second: bool) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
+        let st = v.style(field_style(text))
+        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => if second { .Two { text } } else { .One { text } } })
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+    }
+}
+
+/// A page with one question. Each letter makes the vial fuller.
+priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
+    let a = asks_of(s, ask)
+    let phone = is_phone(size)
+    let id = match ask { .Unlock { id } | .Pin { id } | .Remove { id } => id, .Password | .MyPin | .NoPin | .Add | .Invited => s.me }
+    let letters = std.num.min(s.form.one.len() + s.form.two.len(), 12).to_f32()
+    v.row("form", ui.Box { justify: .Center, align: if phone { .Start } else { .Center }, gap: 70.0, pad: ui.Insets { left: 20.0, top: if phone { s.over + 80.0 } else { 20.0 }, right: 20.0, bottom: 20.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        if !phone { tube(mut v, "vial", 110.0, 290.0, tint_of(id), 0.15 + 0.055 * letters) }
+        v.col("sheet", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 380.0) }, gap: 9.0 }) { mut v =>
+            write(mut v, "title", a.title, ui.Font { line_height: 40.0, ..face(HEAVY, 34.0) }, LABEL)
+            if a.lead.len() > 0 { write(mut v, "lead", a.lead, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
+            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            for n in 0..a.labels.len() {
+                let (label, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
+                write(mut v, label, a.labels[n], face(BOLD, 14.0), LABEL)
+                if a.hidden { secret_field(mut v, key, a.labels[n], text, if n == 0 { .One } else { .Two }, .Submit) } else { text_field(mut v, key, a.labels[n], text, n == 1) }
+            }
+            if s.form.note.len() > 0 { write(mut v, "note", s.form.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
+            if ask == .Invited { write(mut v, "code", s.account.code, face(HEAVY, 34.0), LABEL) }
+            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                if ask == .Invited {
+                    pill(mut v, "done", a.button, true, .Back)
+                    return
+                }
+                pill(mut v, "go", if s.form.busy { "Wait" } else { a.button }, true, .Submit)
+                pill(mut v, "stop", "Cancel", false, .Back)
+            }
+        }
+    }
+}
+
+priv struct Button { text: str, msg: Msg, solid: bool = false }
+
+/// Buttons beside each other. A phone has two in a row.
+priv fn buttons(mut v: ui.View<Msg>, key: str, all: [Button], phone: bool) {
+    let most = if phone { 2u64 } else { 8u64 }
+    v.col(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        let n: u64 = 0
+        while n < all.len() {
+            let end = std.num.min(n + most, all.len())
+            v.row_ix(n, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                for i in n..end { v.row_ix(i, ui.Box { w: .Hug }) { mut v => pill(mut v, "button", all[i].text, all[i].solid, all[i].msg.clone()) } }
+            }
+            n = end
+        }
+    }
+}
+
+/// A device or a person, with what you can do.
+priv fn line(mut v: ui.View<Msg>, key: str, n: u64, name: str, facts: str, all: [Button], phone: bool) {
+    let st = v.style(ui.Style { bg: .Some(BENCH), radius: 10.0 })
+    let pad = ui.Insets.xy(18.0, 14.0)
+    if phone {
+        v.col_at(key, n, ui.Box { w: .Fill, gap: 12.0, pad, style: st }) { mut v =>
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                write(mut v, "name", name, face(BOLD, 16.0), LABEL)
+                write(mut v, "facts", facts, face(MEDIUM, 13.5), SOFT)
+            }
+            if all.len() > 0 { buttons(mut v, "buttons", all, true) }
+        }
+        return
+    }
+    v.row_at(key, n, ui.Box { w: .Fill, align: .Center, gap: 12.0, pad, style: st }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            write(mut v, "name", name, face(BOLD, 16.0), LABEL)
+            write(mut v, "facts", facts, face(MEDIUM, 13.5), SOFT)
+        }
+        if all.len() > 0 { buttons(mut v, "buttons", all, false) }
+    }
+}
+
+priv fn idle_text(seconds: i64) -> str {
+    if seconds < 5400 { return "Used in the last hour" }
+    if seconds < 36 * 3600 { return "Used ${seconds / 3600} hours ago" }
+    "Used ${(seconds + 43_200) / 86_400} days ago"
+}
+
+priv fn facts_of_person(p: Person) -> str {
+    let out: Vec<str> = [if p.role == "owner" { "Owner" } else if p.role == "guest" { "Guest" } else { "In the home" }]
+    if p.has_password { out.push("signs in with a password") }
+    if p.has_pin { out.push("has a PIN") }
+    std.text.join(out, ", ")
+}
+
+priv fn person_buttons(s: State, p: Person) -> Vec<Button> {
+    let out: Vec<Button> = []
+    let signed = s.account.state == "in"
+    if signed && p.id != s.me { out.push(Button { text: if p.has_password { "New password" } else { "Give a password" }, msg: .Do { order: .Invite { guest: p.role == "guest", id: p.id } } }) }
+    if signed && !p.has_password {
+        out.push(Button { text: if p.has_pin { "Change PIN" } else { "Set a PIN" }, msg: .Ask { ask: .Pin { id: p.id } } })
+        if p.has_pin { out.push(Button { text: "Remove PIN", msg: .Do { order: .NoPin { id: p.id } } }) }
+    }
+    if p.role != "owner" && s.people.len() > 1 { out.push(Button { text: "Remove", msg: .Ask { ask: .Remove { id: p.id } } }) }
+    out
+}
+
+/// Tells if this person has an account page. A child without a password has none.
+priv fn has_account(s: State) -> bool { s.account.state == "open" || s.account.has_password }
+
+priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let phone = is_phone(size)
+    let side = if phone { 20.0 } else { std.f32.max((size.w - 820.0) / 2.0, SIDE) }
+    let signed = s.account.state == "in"
+    let name = if find_me(s) is .Some(p) { p.name.clone() } else { "" }
+    v.scroll("account", ui.Box.fill()) { mut v =>
+        v.col("all", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { left: side, top: s.over + 78.0, right: side, bottom: 50.0 + s.under, specified: true } }) { mut v =>
+            write(mut v, "title", if signed { name } else { "Accounts" }, face(HEAVY, if phone { 36.0 } else { 50.0 }), LABEL)
+            if signed {
+                let mine: Vec<Button> = [Button { text: "Change password", msg: .Ask { ask: .Password } }, Button { text: if s.account.has_pin { "Change PIN" } else { "Set a PIN" }, msg: .Ask { ask: .MyPin } }]
+                if s.account.has_pin { mine.push(Button { text: "Remove PIN", msg: .Ask { ask: .NoPin } }) }
+                mine.push(Button { text: "Sign out", msg: .Change })
+                buttons(mut v, "mine", mine, phone)
+            } else {
+                write(mut v, "lead", "This server has no sign-in, and only its own computer can use it. Make an account to invite other people and to use other devices.", ui.Font { line_height: 23.0, ..face(MEDIUM, 16.0) }, SOFT)
+                buttons(mut v, "mine", [Button { text: "Make your account", msg: .Own, solid: true }], phone)
+            }
+            if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), LABEL) }
+            if signed {
+                v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
+                write(mut v, "devices", "Devices", face(HEAVY, 22.0), LABEL)
+                for n in 0..s.account.devices.len() {
+                    let d = s.account.devices[n]
+                    let all: Vec<Button> = if d.here { [] } else { [Button { text: "Sign out", msg: .Do { order: .SignOut { id: d.id } } }] }
+                    line(mut v, "device", n, d.name, if d.here { "This device" } else { idle_text(d.idle) }, all, phone)
+                }
+            }
+            if s.account.role == "owner" {
+                v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
+                write(mut v, "people", "People", face(HEAVY, 22.0), LABEL)
+                for n in 0..s.people.len() { line(mut v, "person", n, s.people[n].name, if signed { facts_of_person(s.people[n]) } else { "" }, person_buttons(s, s.people[n]), phone) }
+                let more: Vec<Button> = [Button { text: "Add a person", msg: .Ask { ask: .Add } }]
+                if signed {
+                    more.push(Button { text: "Invite to your home", msg: .Do { order: .Invite { guest: false, id: 0 } } })
+                    more.push(Button { text: "Invite a guest", msg: .Do { order: .Invite { guest: true, id: 0 } } })
+                }
+                buttons(mut v, "more", more, phone)
+            }
+        }
+    }
+}

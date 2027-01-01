@@ -43,7 +43,7 @@ priv fn faces(v: Visitor) -> Vec<Face> needs { sql.Db } fails { sql.Error } {
     for r in rows { if r.id == v.account { account_role = r.role.clone() } }
     let out: Vec<Face> = []
     for r in rows {
-        let need = if v.device == 0 { Need.Nothing } else { need_for(v.account, account_role, r.id, r.role, r.has_password, r.has_pin) }
+        let need = if v.device == 0 { Need.Nothing } else { need_for(v.account, account_role, r.id, r.role, Locks { password: r.has_password, pin: r.has_pin }) }
         // Only the owner sees the guests.
         if need == .Never && v.role != "owner" { continue }
         let word = match need { .Nothing => "nothing", .Pin => "pin", .Password => "password", .Never => "never" }
@@ -104,8 +104,8 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
             }
             let e = match req.route_id() {
                 LOGIN_ROUTE => sign_in(k.name, k.password, k.device)?,
-                SETUP_ROUTE => make_owner(k.token, k.name, k.password, k.device)?,
-                _ => join(k.token, k.name, k.password, k.device)?,
+                SETUP_ROUTE => make_owner(k.token, Newcomer { name: k.name.clone(), password: k.password.clone(), device: k.device.clone() })?,
+                _ => join(k.token, Newcomer { name: k.name.clone(), password: k.password.clone(), device: k.device.clone() })?,
             }
             if e is .Wrong { return .Some(http.Response.error_json(403, "wrong", "The name or the password is not correct.")) }
             .Some(entry_response(e))

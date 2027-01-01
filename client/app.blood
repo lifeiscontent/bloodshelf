@@ -3,7 +3,7 @@
 namespace bootleg_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 }, Match { id: i64 }, Unlock { id: i64 } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question } }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -36,9 +36,22 @@ pub enum Msg {
     Change
     People
     Person { id: i64 }
-    /// The PIN or the password of the person on the page `Unlock`.
-    Secret { text: str }
-    Unlock
+    /// The fields of the page `Form`.
+    One { text: str }
+    Two { text: str }
+    Submit
+    Account
+    /// Opens the page `Form`.
+    Ask { ask: Question }
+    Do { order: Order }
+    /// The code of an invitation or of the first owner.
+    Code { text: str }
+    /// Changes between a sign-in and an invitation.
+    Way { way: Way }
+    /// Opens the page that makes the first owner.
+    Own
+    /// Goes back from the sign-in to the library.
+    Stay
     OpenWall { wall: Wall }
     /// Shows only one genre on the wall. An empty name is all genres.
     Genre { name: str }
@@ -56,7 +69,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 } }
+pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -98,13 +111,18 @@ pub struct Fixing {
     pub busy: bool = false,
 }
 
-/// The page that asks for the PIN or the password of a person.
-pub struct Unlock { pub text: str = "", pub note: str = "", pub busy: bool = false }
+/// How a person gets into a server.
+@derive(Copy, Eq, Show)
+pub enum Way { SignIn, Join, Setup }
 
 /// The page that asks for the server, and for a name and a password.
 pub struct Sign {
     pub open: bool = false,
     pub address: str = "",
+    pub way: Way = .SignIn,
+    /// The server asks for a code. A server that only its own computer can use needs none.
+    pub coded: bool = false,
+    pub code: str = "",
     pub name: str = "",
     pub password: str = "",
     /// The app waits for the server.
@@ -117,7 +135,8 @@ pub struct Sign {
 pub struct State {
     pub sign: Sign = Sign {},
     pub people: Vec<Person> = [],
-    pub unlock: Unlock = Unlock {},
+    pub form: Form = Form {},
+    pub account: Account = Account {},
     /// The person who watches.
     pub me: i64 = 0,
     pub home: Home = Home {},
@@ -279,7 +298,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .People | .Unlock { .. } | .Match { .. } => {},
+            .Player | .People | .Account | .Form { .. } | .Match { .. } => {},
         }
     }
     if hero_of(s.home) is .Some(i) { out.push((scene_key(i.id), .Scene)) }
@@ -384,7 +403,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if hero_of(s.home) is .Some(i) { out.push(i.id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Unlock { .. } | .Wall { .. } | .Match { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .People | .Account | .Form { .. } | .Wall { .. } | .Match { .. } => {} }
     }
     out
 }
@@ -465,7 +484,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Name { text } => { s.sign.name = text.clone() },
         .Connect => {
             // The Enter key in the field of the name goes to the field of the password.
-            if s.sign.closed && (s.sign.name.trim().is_empty() || s.sign.password.is_empty()) {
+            if s.sign.closed && ((s.sign.coded && s.sign.code.trim().is_empty()) || s.sign.name.trim().is_empty() || s.sign.password.is_empty()) {
                 s.orders.push(.Focus)
             } else if !s.sign.busy && s.sign.address.trim().len() > 0 {
                 s.sign.busy = true
@@ -478,25 +497,39 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Person { id } => {
             let need = "nothing"
             for p in s.people { if p.id == id { need = p.need.clone() } }
-            s.unlock = Unlock {}
             if id == s.me {
                 s.pages.clear()
                 s.walls.clear()
             } else if need == "nothing" {
                 s.orders.push(.Person { id })
             } else {
-                s.pages.push(.Unlock { id })
-                s.orders.push(.Focus)
+                open_form(mut s, .Unlock { id })
             }
         },
-        .Secret { text } => { s.unlock.text = text.clone() },
-        .Unlock => {
-            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Unlock { id } && !s.unlock.busy && s.unlock.text.len() > 0 {
-                s.unlock.busy = true
-                s.unlock.note = ""
-                s.orders.push(.Person { id })
-            }
+        .One { text } => { s.form.one = text.clone() },
+        .Two { text } => { s.form.two = text.clone() },
+        .Submit => submit(mut s),
+        .Account => {
+            s.account.note = ""
+            s.account.code = ""
+            s.pages.push(.Account)
+            s.orders.push(.Account)
         },
+        .Ask { ask } => open_form(mut s, ask),
+        .Do { order } => s.orders.push(order),
+        .Code { text } => { s.sign.code = text.clone() },
+        .Way { way } => {
+            s.sign.way = way
+            s.sign.coded = way != .SignIn
+            s.sign.password = ""
+            s.sign.note = ""
+            s.orders.push(.Focus)
+        },
+        .Own => {
+            s.sign = Sign { open: true, closed: true, way: .Setup, address: s.sign.address.clone() }
+            s.orders.push(.Focus)
+        },
+        .Stay => { s.sign = Sign { address: s.sign.address.clone() } },
         .OpenWall { wall } => on_wall(mut s, wall),
         .Find => {
             on_wall(mut s, Wall { group: .Search { text: "" } })
@@ -894,7 +927,7 @@ priv fn draw_credit(mut v: ui.View<Msg>, s: State, id: i64) {
 }
 
 priv fn find_person(s: State, id: i64) -> Option<Person> {
-    for p in s.people { if p.id == id { return .Some(Person { id, name: p.name.clone(), need: p.need.clone() }) } }
+    for p in s.people { if p.id == id { return .Some(p.clone()) } }
     .None
 }
 
@@ -927,7 +960,10 @@ priv fn draw_people(mut v: ui.View<Msg>, s: State) {
                 }
             }
         }
-        pill(mut v, "change", "Use a different server", false, .Change)
+        v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+            if has_account(s) { pill(mut v, "account", "Account", false, .Account) }
+            pill(mut v, "change", "Use a different server", false, .Change)
+        }
     }
 }
 
@@ -955,17 +991,17 @@ priv fn tube(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ink: ui.Color, level
 
 priv fn sign_form() -> ui.Id { ui.key("root").child("sign").child("form") }
 priv fn password_place() -> ui.Id { sign_form().child("password").child("field") }
-priv fn secret_place() -> ui.Id { ui.key("root").child("unlock").child("form").child("secret").child("field") }
 
 /// The field that gets the keyboard when the page opens.
 pub fn first_field(s: State) -> ui.Id {
     if s.sign.open {
         if !s.sign.closed { return sign_form().child("address") }
+        if s.sign.coded && s.sign.code.trim().is_empty() { return sign_form().child("code") }
         return if s.sign.name.trim().is_empty() { sign_form().child("name-field") } else { password_place() }
     }
     if s.pages.len() > 0 {
         if s.pages[s.pages.len() - 1] is .Match { .. } { return match_place() }
-        if s.pages[s.pages.len() - 1] is .Unlock { .. } { return secret_place() }
+        if s.pages[s.pages.len() - 1] is .Form { .. } { return form_field(!s.form.one.is_empty() && s.form.two.is_empty()) }
     }
     search_place(s.opened)
 }
@@ -977,23 +1013,30 @@ pub fn typed(s: State, place: ui.Id, move text: str) -> Option<Msg> {
     if place == sign_form().child("address") { return .Some(.Address { text }) }
     if place == sign_form().child("name-field") { return .Some(.Name { text }) }
     if place == password_place() { return .Some(.Password { text }) }
-    if place == secret_place() { return .Some(.Secret { text }) }
+    if place == sign_form().child("code") { return .Some(.Code { text }) }
+    if place == form_field(false) { return .Some(.One { text }) }
+    if place == form_field(true) { return .Some(.Two { text }) }
     if place == match_place() { return .Some(.FixName { text }) }
     if place == search_place(s.opened) { return .Some(.Search { text }) }
     .None
 }
 
-priv fn field_style() -> ui.Style {
-    ui.Style { bg: .Some(BENCH), radius: 8.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 12.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(MEDIUM, 16.0) }
+/// The style of a field. Without text, the field shows its hint in a weaker colour.
+priv fn field_style(text: str) -> ui.Style {
+    ui.Style { bg: .Some(BENCH), radius: 8.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 12.0), color: .Some(if text.is_empty() { ui.Color.over_srgb(BENCH, SOFT, 0.62) } else { LABEL }), caret_ink: .Some(LABEL), font: face(MEDIUM, 16.0) }
 }
 
+/// What a secret field changes.
+@derive(Copy)
+priv enum Into { Password, One, Two }
+
 /// A field that shows a dot for each letter. The field draws its text and its caret with no colour, and
-/// the dots are above it. `code` is true on the page `Unlock`.
-priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, code: bool, move enter: Msg) {
+/// the dots are above it.
+priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: Into, move enter: Msg) {
     let clear = ui.Color.srgb(255, 255, 255, 0.0)
-    let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field_style() })
+    let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field_style(text) })
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 } }) { mut v =>
-        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: hidden }, { move text => if code { .Secret { text } } else { .Password { text } } })
+        v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: hidden }, { move text => match into { .Password => .Password { text }, .One => .One { text }, .Two => .Two { text } } })
         v.on_key(.Enter, ui.Mods {}, move enter)
         let dots: Vec<str> = []
         for _ in 0..std.num.min(text.len(), 34) { dots.push("•") }
@@ -1003,44 +1046,43 @@ priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, code: 
     }
 }
 
-/// Asks for the PIN or the password of a person, below their vial. Each digit makes the vial fuller.
-priv fn draw_unlock(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
-    let .Some(p) = find_person(s, id) else { return }
-    let pin = p.need == "pin"
-    v.col("unlock", ui.Box { align: .Center, justify: if is_phone(size) { .Start } else { .Center }, gap: 26.0, pad: ui.Insets { left: 20.0, top: s.over + 70.0, right: 20.0, bottom: 20.0, specified: true }, ..ui.Box.fill() }) { mut v =>
-        tube(mut v, "vial", 62.0, 124.0, tint_of(id), 0.2 + 0.1 * std.num.min(s.unlock.text.len(), 6).to_f32())
-        v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 320.0) }, gap: 12.0 }) { mut v =>
-            write(mut v, "title", if pin { "PIN of ${p.name}" } else { "Password of ${p.name}" }, face(HEAVY, 28.0), LABEL)
-            secret_field(mut v, "secret", if pin { "PIN" } else { "Password" }, s.unlock.text, true, .Unlock)
-            if s.unlock.note.len() > 0 { write(mut v, "note", s.unlock.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
-            v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => pill(mut v, "go", "Continue", true, .Unlock) }
-        }
-    }
+priv fn go_text(s: Sign) -> str {
+    if !s.closed { return "Connect" }
+    match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account" }
 }
 
 priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
         if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
         v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 400.0) }, gap: 9.0 }) { mut v =>
-            write(mut v, "name", "Bootleg", face(HEAVY, 54.0), LABEL)
+            write(mut v, "name", if s.sign.closed && s.sign.way == .Setup { "Make your account" } else if s.sign.way == .Join { "You are invited" } else { "Bootleg" }, face(HEAVY, if s.sign.way == .SignIn { 54.0 } else { 38.0 }), LABEL)
+            if s.sign.way == .Setup { write(mut v, "lead", if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server." }, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
-            write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
-            let st = v.style(field_style())
-            v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => .Address { text } })
-            v.on_key(.Enter, ui.Mods {}, .Connect)
-            if s.sign.closed {
-                v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-                write(mut v, "name-label", "Name", face(BOLD, 14.0), LABEL)
-                v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => .Name { text } })
+            if !s.sign.closed {
+                write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
+                v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.address)) }, { move text => .Address { text } })
                 v.on_key(.Enter, ui.Mods {}, .Connect)
-                v.spacer("space-3", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-                write(mut v, "password-label", "Password", face(BOLD, 14.0), LABEL)
-                secret_field(mut v, "password", "Password", s.sign.password, false, .Connect)
+            }
+            if s.sign.closed {
+                if s.sign.coded {
+                    write(mut v, "code-label", if s.sign.way == .Setup { "Setup code" } else { "Invitation code" }, face(BOLD, 14.0), LABEL)
+                    v.field("code", "K7QF-29XM-T4BW", s.sign.code, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                }
+                write(mut v, "name-label", "Name", face(BOLD, 14.0), LABEL)
+                v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
+                v.on_key(.Enter, ui.Mods {}, .Connect)
+                write(mut v, "password-label", if s.sign.way == .SignIn { "Password" } else { "New password, 8 characters or more" }, face(BOLD, 14.0), LABEL)
+                secret_field(mut v, "password", "Password", s.sign.password, .Password, .Connect)
             }
             if s.sign.note.len() > 0 { write(mut v, "note", s.sign.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
-            v.row("actions", ui.Box { pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                pill(mut v, "connect", if s.sign.busy { "Connecting" } else if s.sign.closed { "Sign in" } else { "Connect" }, true, .Connect)
+            v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                pill(mut v, "connect", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, true, .Connect)
+                if s.sign.closed && s.sign.way == .SignIn { pill(mut v, "way", "I have an invitation", false, .Way { way: .Join }) }
+                if s.sign.closed && s.sign.way == .Join { pill(mut v, "way", "Sign in", false, .Way { way: .SignIn }) }
+                if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { pill(mut v, "way", "Cancel", false, .Stay) }
             }
+            if s.sign.closed && (s.sign.way != .Setup || s.sign.coded) { pill(mut v, "other", "Use a different server", false, .Change) }
         }
     }
 }
@@ -1314,7 +1356,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
                 .People => draw_people(mut v, s),
-                .Unlock { id } => draw_unlock(mut v, s, id, size),
+                .Account => draw_account(mut v, s, size),
+                .Form { ask } => draw_form(mut v, s, ask, size),
                 .Match { .. } => draw_match(mut v, s, size),
                 .Wall { n } => draw_wall(mut v, s, n, size),
                 .Player => { if s.film.len() > 0 { draw_player(mut v, s.film[0], size, s.lines) } },

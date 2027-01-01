@@ -38,7 +38,7 @@ pub fn main() -> u8 {
                 let r = scan(args.directory)?
                 say("Found ${r.found} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
                 // Each device on the network can open the page. Thus the first owner needs a code.
-                let setup = if args.lan && !has_owner()? { new_token()?[0..12].clone() } else { "" }
+                let setup = if args.lan && !has_owner()? { new_code()? } else { "" }
                 let recover = if args.recover.is_empty() { "" } else {
                     let .Some(id) = sql"SELECT id FROM people WHERE name = ${args.recover} COLLATE NOCASE".scalar_opt<i64>()? else {
                         return fatal("cannot make a link", "nobody has the name ${args.recover}")

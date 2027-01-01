@@ -46,13 +46,36 @@ pub struct Person {
     pub name: str,
     /// What this device must send to change to the person: `nothing`, `pin`, `password` or `never`.
     pub need: str = "nothing",
+    /// It is `owner`, `home` or `guest`.
+    pub role: str = "home",
+    pub has_password: bool = false,
+    pub has_pin: bool = false,
 }
 
-@derive(std.Json)
-priv struct Me { state: str, person: i64 }
+/// A device that a person signed in on. `idle` is the time since its last use, in seconds.
+@derive(std.Json, Eq, Show)
+pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 
 @derive(std.Json)
-priv struct Knock { name: str, password: str, device: str }
+priv struct Code { token: str }
+
+@derive(std.Json)
+priv struct NewPassword { old: str, new: str }
+
+@derive(std.Json)
+priv struct NewPin { password: str, pin: str }
+
+@derive(std.Json)
+priv struct NewName { name: str }
+
+@derive(std.Json)
+priv struct NewInvite { role: str, person: i64 }
+
+@derive(std.Json)
+pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool }
+
+@derive(std.Json)
+priv struct Knock { token: str, name: str, password: str, device: str }
 
 @derive(std.Json)
 priv struct Change { id: i64, secret: str }
@@ -117,7 +140,10 @@ pub enum Ask {
     Home
     People
     /// Asks for the cookie of this device.
-    Enter { name: str, password: str }
+    Enter { way: Way, code: str, name: str, password: str }
+    /// Changes the accounts.
+    Do { deed: Deed }
+    Devices
     /// Changes the person who watches. `secret` is their PIN or password.
     Change { id: i64, secret: str }
     /// Signs this device out.
@@ -140,10 +166,14 @@ pub enum Ask {
 
 pub enum Answer {
     Home { home: Home }
-    People { people: Vec<Person>, me: i64 }
+    People { people: Vec<Person>, me: Me }
+    Devices { devices: Vec<Device> }
+    /// `code` is the code of a new invitation.
+    Done { deed: Deed, code: str }
     Welcome { cookie: str }
     /// The server wants a name and a password. `note` tells what was wrong with the last ones.
-    Closed { note: str }
+    /// `setup` is true when the server waits for its first owner.
+    Closed { note: str, setup: bool }
     Changed { id: i64 }
     /// The server did not change the person.
     Denied { note: str }
@@ -184,13 +214,30 @@ priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client } 
     send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()?
 }
 
-/// Signs in, as the page of the server does.
-priv fn enter(to: Server, name: str, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let knock = Knock { name: name.clone(), password: password.clone(), device: to.device.clone() }
-    let res = send(to, http.ClientRequest.post("${to.address}/api/login").with_json_body(std.json.encode(knock)))?
+/// Changes the accounts.
+priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let at = to.address
+    let req = match d {
+        .Password { old, new } => http.ClientRequest.put("$at/api/me/password").with_json_body(std.json.encode(NewPassword { old: old.clone(), new: new.clone() })),
+        .MyPin { password, pin } => http.ClientRequest.put("$at/api/me/pin").with_json_body(std.json.encode(NewPin { password: password.clone(), pin: pin.clone() })),
+        .Pin { id, pin } => http.ClientRequest.put("$at/api/people/$id/pin").with_json_body(std.json.encode(NewPin { password: "", pin: pin.clone() })),
+        .Add { name } => http.ClientRequest.post("$at/api/people").with_json_body(std.json.encode(NewName { name: name.clone() })),
+        .Remove { id } => http.ClientRequest.delete("$at/api/people/$id"),
+        .Invite { guest, id } => http.ClientRequest.post("$at/api/invites").with_json_body(std.json.encode(NewInvite { role: if guest { "guest" } else { "home" }, person: id })),
+        .SignOut { id } => http.ClientRequest.delete("$at/api/devices/$id"),
+    }
+    let res = send(to, move req)?
+    if res.status >= 300 { return .Denied { note: problem_of(res) } }
+    .Done { deed: d.clone(), code: if d is .Invite { .. } { res.json<Code>()?.token.clone() } else { "" } }
+}
+
+/// Signs in, uses an invitation, or makes the first owner.
+priv fn enter(to: Server, way: Way, code: str, name: str, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let knock = Knock { token: code.clone(), name: name.clone(), password: password.clone(), device: to.device.clone() }
+    let res = send(to, http.ClientRequest.post("${to.address}${match way { .SignIn => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
     let given = res.header("Set-Cookie") ?? ""
     let end = given.find(";") ?? given.len()
-    if res.status != 204 || end == 0 { return .Closed { note: problem_of(res) } }
+    if res.status != 204 || end == 0 { return .Closed { note: problem_of(res), setup: way == .Setup } }
     .Welcome { cookie: given[0..end].clone() }
 }
 
@@ -250,8 +297,7 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
 priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
     if res.status == 401 {
-        if get(to, "/api/me")?.json<Me>()?.state == "setup" { return .Trouble { text: "This server has no owner yet. Open the link that it shows when it starts." } }
-        return .Closed { note: "" }
+        return .Closed { note: "", setup: get(to, "/api/me")?.json<Me>()?.state == "setup" }
     }
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }
@@ -265,8 +311,10 @@ priv fn problem_of(res: http.ClientResponse) -> str {
 priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
-        .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()?.person }),
-        .Enter { name, password } => .Some(enter(to, name, password)?),
+        .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
+        .Devices => .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()? }),
+        .Do { deed } => .Some(do_deed(to, deed)?),
+        .Enter { way, code, name, password } => .Some(enter(to, way, code, name, password)?),
         .Change { id, secret } => {
             let res = send(to, http.ClientRequest.put("${to.address}/api/me/person").with_json_body(std.json.encode(Change { id, secret: secret.clone() })))?
             .Some(if res.status == 204 { .Changed { id } } else { .Denied { note: problem_of(res) } })
@@ -340,7 +388,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
     let made: Option<Option<Answer>> = try do_ask(to, move ask)
     let answer: Option<Answer> = match move made {
         .Some(got) => move got,

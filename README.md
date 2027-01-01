@@ -1,0 +1,62 @@
+# Bootleg
+
+Bootleg is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the films and shows in a directory on your computer. Your accounts stay on your own server: no company takes part in a sign-in.
+
+It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
+
+## Start the server
+
+You need Blood 0.0.28 and macOS.
+
+```
+blood build -o ./bootleg
+./bootleg ~/Movies
+```
+
+Then open `http://localhost:8666`, or use the app for the Mac or the iPhone.
+
+To use other devices, add `--lan`. The server then shows a setup code. Use the code to make your account, which owns the server. The connection has no encryption, thus use it only on a network that you trust.
+
+```
+./bootleg --lan ~/Movies
+```
+
+If you forget your password, start the server with `--recover YOUR_NAME`. It shows a link that gives you a new one.
+
+## Names of files
+
+Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## What it does
+
+- It plays MP4 and MKV files with H.264 or HEVC pictures. It changes the pictures or the sound when a device cannot play them.
+- It continues a film where you stopped, and plays the next episode.
+- It shows subtitles, and lets you choose the language of the sound.
+- It finds new and removed files while it runs.
+- Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
+- A PIN keeps the people of a shared device apart. Each person sees their devices and can sign them out.
+
+## The apps
+
+```
+sh mac/bundle.sh DIRECTORY      makes Bootleg.app for the Mac
+sh ios/bundle.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
+```
+
+The two apps share their pages, which are in `client/`. The app for a real iPhone needs your own signing identity.
+
+## What it cannot do yet
+
+- It has no music, photos or live TV.
+- It has no app for a TV, Android, Windows or Linux.
+- It does not encrypt the connection.
+- It cannot play DTS and TrueHD sound, or AVI and TS files.
+
+## Tests
+
+```
+blood test
+sh e2e/run.sh
+```
+
+`e2e/run.sh` tells which tools it needs.

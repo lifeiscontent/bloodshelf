@@ -2,7 +2,8 @@
 /// of the first episode of a show and of a film. It makes no window, unless there is a fifth word. The
 /// variable `SHOTS_SETTINGS` is the file that keeps the settings. With the variables
 /// `SHOTS_NAME` and `SHOTS_PASSWORD`, the script only signs in: first with a wrong password, then with
-/// that one. With `SHOTS_PIN`, it changes to the person 2, and back to the person 1. With the variable
+/// that one. With `SHOTS_PIN`, it changes to the person 2, and back to the person 1. With `SHOTS_CODE`, which
+/// is the setup code, it makes the owner, sets the PIN 2468, adds a child and makes an invitation. With the variable
 /// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
 namespace bootleg_mac.shots
@@ -25,6 +26,29 @@ pub fn main() -> u8 {
             script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
             script.push(bootleg_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
             script.push(bootleg_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+        } else if std.sys.Env.var("SHOTS_CODE") is .Some(code) {
+            for step in [
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/setup.png", text: code.clone() },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 0.4, text: "Ada" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 0.4, text: "short" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/setup-short.png", text: "correct-horse" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Account) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/account-new.png", msg: .Some(.Ask { ask: .MyPin }) },
+                bootleg_mac.Step { seconds: 0.5, text: "correct-horse" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 0.5, text: "2468" },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/account-pin.png", enter: true },
+                bootleg_mac.Step { seconds: 1.5, msg: .Some(.Ask { ask: .Add }) },
+                bootleg_mac.Step { seconds: 0.5, text: "Kid" },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/account-add.png", enter: true },
+                bootleg_mac.Step { seconds: 1.5, msg: .Some(.Do { order: .Invite { guest: false, id: 0 } }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/account.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
                 bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },

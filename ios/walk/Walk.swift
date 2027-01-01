@@ -89,27 +89,42 @@ final class Walk: XCTestCase {
         picture("people")
     }
 
-    /// The server at localhost:8667 must have the password `a test vial`.
-    func testPassword() {
+    /// A person uses an invitation, signs out and signs in again. The server at localhost:8668 must have an
+    /// owner, and the variable `INVITE` must have the code of an invitation to the home.
+    func testAccount() throws {
+        let code = try XCTUnwrap(ProcessInfo.processInfo.environment["INVITE"])
         app.launch()
-        if part("People").waitForExistence(timeout: 5) {
-            touch("People")
-            touch("Use a different server")
-        }
         touch("For example")
-        if app.staticTexts["http://localhost:8666"].exists { app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30)) }
-        app.typeText("localhost:8667\n")
-        XCTAssertTrue(part("Password").waitForExistence(timeout: 10))
+        app.typeText("localhost:8668\n")
+        touch("I have an invitation")
+        sleep(1)
+        app.typeText(code.lowercased() + "\n")
+        sleep(1)
+        app.typeText("Bo\n")
+        sleep(1)
+        app.typeText("a test vial\n")
+        XCTAssertTrue(part("Two Tongues").waitForExistence(timeout: 15))
+
+        touch("People")
+        touch("Account")
+        XCTAssertTrue(part("iPhone app").waitForExistence(timeout: 5))
+        sleep(1)
+        picture("account")
+        touch("Sign out")
+        touch("Connect")
+        XCTAssertTrue(part("Sign in").waitForExistence(timeout: 10))
+        sleep(1)
+        app.typeText("bo\n")
         sleep(1)
         app.typeText("wrong\n")
-        XCTAssertTrue(part("That password is not correct.").waitForExistence(timeout: 10))
+        XCTAssertTrue(part("The name or the password is not correct.").waitForExistence(timeout: 10))
         sleep(1)
         picture("wrong")
-        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + "a test vial\n")
-        XCTAssertTrue(part("Keep watching").waitForExistence(timeout: 15))
+        app.typeText("a test vial\n")
+        XCTAssertTrue(part("Two Tongues").waitForExistence(timeout: 15))
 
-        // The player must also have the proof of the password.
-        touch("Resume at")
+        // The player must also have the proof of the sign-in.
+        touch("Play")
         sleep(6)
         app.tap()
         XCTAssertTrue(part("Close").waitForExistence(timeout: 3))
