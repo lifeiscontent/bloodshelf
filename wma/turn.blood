@@ -1,0 +1,103 @@
+/// Changes a spectrum to sound.
+namespace wma
+
+priv const PI: f64 = 3.14159265358979323846
+
+/// The factors for blocks of one length. `size` is a power of 2.
+struct Turn {
+    size: u64
+    /// cos and sin of -pi (8k + 1) / (8 size), one after the other.
+    twist: Vec<f32>
+    /// cos and sin of -2 pi k / (size / 2), one after the other.
+    roots: Vec<f32>
+    /// The first half of a sine window.
+    window: Vec<f32>
+}
+
+fn Turn.new(size: u64) -> Turn {
+    let (twist, roots, window): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    for k in 0..size / 2 {
+        let a = -PI * (8 * k + 1).to_f64() / (8 * size).to_f64()
+        twist.push(std.f64.cos(a).to_f32())
+        twist.push(std.f64.sin(a).to_f32())
+    }
+    for k in 0..size / 4 {
+        let a = -4.0 * PI * k.to_f64() / size.to_f64()
+        roots.push(std.f64.cos(a).to_f32())
+        roots.push(std.f64.sin(a).to_f32())
+    }
+    for n in 0..size { window.push(std.f64.sin((n.to_f64() + 0.5) * PI / (2 * size).to_f64()).to_f32()) }
+    Turn { size, twist, roots, window }
+}
+
+/// Fast Fourier transform of `work`, which has pairs of a real and an imaginary part.
+fn Turn.fourier(t: Turn, mut work: Vec<f32>) {
+    let count = t.size / 2
+    let k: u64 = 0
+    for n in 1..count {
+        let bit = count >> 1
+        while k & bit != 0 { k = k ^ bit; bit = bit >> 1 }
+        k = k | bit
+        if n < k {
+            let (a, b) = (work[2 * n], work[2 * n + 1])
+            work[2 * n] = work[2 * k]
+            work[2 * n + 1] = work[2 * k + 1]
+            work[2 * k] = a
+            work[2 * k + 1] = b
+        }
+    }
+    let half: u64 = 1
+    while half < count {
+        let step = count / (half * 2)
+        let at: u64 = 0
+        while at < count {
+            for i in 0..half {
+                let (c, s) = (t.roots[2 * i * step], t.roots[2 * i * step + 1])
+                let (p, q) = (2 * (at + i), 2 * (at + i + half))
+                let (x, y) = (work[q] * c - work[q + 1] * s, work[q] * s + work[q + 1] * c)
+                work[q] = work[p] - x
+                work[q + 1] = work[p + 1] - y
+                work[p] += x
+                work[p + 1] += y
+            }
+            at += half * 2
+        }
+        half *= 2
+    }
+}
+
+/// Changes `size` numbers of a spectrum to `2 size` samples. Each half has to be added to the block next to it.
+fn Turn.samples(t: Turn, spectrum: [f32]) -> Vec<f32> {
+    let m = t.size
+    let work: Vec<f32> = Vec.with_capacity(m)
+    for k in 0..m / 2 {
+        let (a, b, c, s) = (spectrum[2 * k], spectrum[m - 1 - 2 * k], t.twist[2 * k], t.twist[2 * k + 1])
+        work.push(a * c - b * s)
+        work.push(a * s + b * c)
+    }
+    t.fourier(mut work)
+    let wave: Vec<f32> = Vec.filled(m, 0.0f32)
+    for n in 0..m / 2 {
+        let (a, b, c, s) = (work[2 * n], work[2 * n + 1], t.twist[2 * n], t.twist[2 * n + 1])
+        wave[2 * n] = a * c - b * s
+        wave[m - 1 - 2 * n] = -(a * s + b * c)
+    }
+    let out: Vec<f32> = Vec.with_capacity(2 * m)
+    for n in 0..m / 2 { out.push(wave[n + m / 2]) }
+    for n in 0..m { out.push(-wave[m - 1 - n]) }
+    for n in 0..m / 2 { out.push(-wave[n]) }
+    out
+}
+
+test "one number of a spectrum is one tone" {
+    let t = Turn.new(128)
+    let d: Vec<f32> = Vec.filled(128, 0.0f32)
+    d[5] = 1.0
+    d[90] = -0.5
+    let got = t.samples(d)
+    for n in 0u64..256 {
+        let x = (n.to_f64() + 0.5 + 64.0) * PI / 128.0
+        let want = std.f64.cos(x * 5.5) - 0.5 * std.f64.cos(x * 90.5)
+        assert std.f64.abs(got[n].to_f64() - want) < 0.00002
+    }
+}

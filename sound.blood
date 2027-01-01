@@ -8,7 +8,8 @@ namespace bloodshelf
 priv const AAC_FRAME: i64 = 1024
 /// The packets that the encoder needs before the first packet that the server sends.
 priv const AAC_EARLY: i64 = 2
-priv const AAC_BITRATE: u64 = 192_000
+/// The bits of one second. A packet has room for 12288 bits, thus slow sound gets fewer.
+priv fn aac_bitrate(rate: u64) -> u64 { std.num.min(192_000, rate * 12) }
 const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
 pub fn can_convert(t: remux.Track) -> bool { sound_codec(t).is_some() && t.sample_rate <= 96_000u32 }
@@ -32,7 +33,7 @@ pub fn time_zero(media: remux.Media, tracks: [u64]) -> i64 needs { remux.Source 
 
 priv fn aac_muxer(rate: u64) -> remux.Muxer fails { BadMedia } {
     let silence: Vec<u8> = Vec.filled(4 * AAC_FRAME.to_u64(), 0)
-    let made = aacenc.encode(silence, rate, 2, AAC_BITRATE) catch { aacenc.Error { reason } => fail bad_sound(reason) }
+    let made = aacenc.encode(silence, rate, 2, aac_bitrate(rate)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
     let track = remux.MuxTrack {
         kind: .Audio, codec: .Aac, codec_private: made.config, timescale: rate.to_u32(), sample_rate: rate.to_u32(), channels: 2,
     }
@@ -85,10 +86,10 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
         let grid = grid_of(codec, length)
         let since = NANOSECOND.convert(base.convert(p.pts, NANOSECOND) - begin, samples)
         let place_of_packet = (since + grid / 2).div_floor(grid) * grid
-        if codec is .Pcm && base.den.to_u64() < rate {
+        if codec is .Pcm | .Wma && base.den.to_u64() < rate {
             // Most files have packets of one length. Without this, each packet starts up to half a millisecond wrong.
             let whole = (since + length / 2).div_floor(length) * length
-            if length > rate.to_i64() / 100 && (whole - since).abs() <= rate.to_i64() / 1000 { place_of_packet = whole }
+            if codec is .Pcm && length > rate.to_i64() / 100 && (whole - since).abs() <= rate.to_i64() / 1000 { place_of_packet = whole }
             if goes_on is .Some(end) && (end - since).abs() <= rate.to_i64() / 500 { place_of_packet = end }
             goes_on = .Some(place_of_packet + length)
         }
@@ -121,7 +122,7 @@ pub fn aac_segment(media: remux.Media, track: u64, zero: i64, part: remux.Segmen
     let end = std.num.max(first_aac_frame(part.start + part.duration, rate), first + 1)
     let from = (first - AAC_EARLY) * AAC_FRAME
     let pcm = decode_stereo(media, track, zero, rate, from, (end + 2) * AAC_FRAME)?
-    let made = aacenc.encode(pcm, rate, 2, AAC_BITRATE) catch { aacenc.Error { reason } => fail bad_sound(reason) }
+    let made = aacenc.encode(pcm, rate, 2, aac_bitrate(rate)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
     // The packet n gives the 1024 samples before the sample n * 1024.
     let packets: Vec<remux.Packet> = []
     for frame in first..end {

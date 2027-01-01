@@ -199,48 +199,100 @@ priv fn avi_avc(mut t: Tape, s: AviStream) -> Strip needs { remux.Source } fails
     out
 }
 
-priv fn avi_sound(mut t: Tape, s: AviStream) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
-    if s.format.len() < 16 { return .None }
-    let (tag, channels, rate, block) = (le(s.format, 0, 2), le(s.format, 2, 2), le(s.format, 4, 4), std.num.max(le(s.format, 12, 2), 1))
-    let bits = le(s.format, 14, 2)
-    if channels == 0 || channels > 8 || rate < 4000 || rate > 192_000 || s.scale == 0 || s.rate == 0 { return .None }
-    let extra: Vec<u8> = if s.format.len() > 18 { s.format[18..].to_vec() } else { [] }
+/// The sound in a `WAVEFORMATEX`.
+@derive(Copy)
+priv struct Wave { tag: u64, channels: u64, rate: u64, block: u64, bits: u64 }
+
+priv fn wave_of(d: [u8]) -> Option<Wave> {
+    if d.len() < 16 { return .None }
+    let w = Wave { tag: le(d, 0, 2), channels: le(d, 2, 2), rate: le(d, 4, 4), block: std.num.max(le(d, 12, 2), 1), bits: le(d, 14, 2) }
     // This number says that the real one comes later.
-    if tag == 0xfffe && extra.len() >= 8 { tag = le(extra, 6, 2) }
-    let start = (s.start * s.scale).to_i64() * rate.to_i64() / s.rate.to_i64()
-    let strip = Strip { is_video: false, entry: [], rate: rate.to_i64() }
-    let kind: Option<FrameKind> = match tag { 0x50 => .Some(.Mpeg), 0x55 => .Some(.Mpeg), 0x2000 => .Some(.Ac3), 0x2001 => .Some(.Dts), _ => .None }
-    if kind is .Some(k) {
-        let cutter = Cutter { kind: k, at: start }
-        for c in s.chunks {
-            if c.size == 0 { continue }
-            strip.runs.push(Run { from: strip.size, at: c.at })
-            let from = t.reach(c.at, c.size)?
-            cutter.take(t.window[from..from + c.size], .None)
-            strip.size += c.size
-        }
-        let .Some(entry) = cutter.entry() else { return .None }
-        strip.entry = entry
-        strip.clips = std.mem.replace(mut cutter.clips, [])
-        strip.rate = cutter.rate.to_i64()
-        strip.last = cutter.samples.to_i64()
-        return .Some(strip)
+    if w.tag == 0xfffe && d.len() >= 26 { w.tag = le(d, 24, 2) }
+    if w.channels == 0 || w.channels > 8 || w.rate < 4000 || w.rate > 192_000 { .None } else { .Some(w) }
+}
+
+/// The sounds whose packets tell their own length.
+priv fn frame_kind_of(tag: u64) -> Option<FrameKind> {
+    match tag { 0x50 => .Some(.Mpeg), 0x55 => .Some(.Mpeg), 0x2000 => .Some(.Ac3), 0x2001 => .Some(.Dts), _ => .None }
+}
+
+priv fn wave_entry(w: Wave, format: [u8]) -> Vec<u8> {
+    let more: Vec<u8> = if format.len() > 18 { format[18..].to_vec() } else { [] }
+    match w.tag {
+        1 => sound_entry(if w.bits == 8 { "raw " } else { "sowt" }, w.channels, w.bits, w.rate, []),
+        3 => sound_entry("fl32", w.channels, w.bits, w.rate, []),
+        0xff => sound_entry("mp4a", w.channels, 16, w.rate, [mpeg_box(0x40, false, more)]),
+        0x160 | 0x161 => sound_entry("wma ", w.channels, 16, w.rate, [mp4_box("wfex", [format.to_vec()])]),
+        _ => sound_entry("none", w.channels, 16, w.rate, []),
     }
-    match tag {
-        1 => strip.entry = sound_entry(if bits == 8 { "raw " } else { "sowt" }, channels, bits, rate, []),
-        3 => strip.entry = sound_entry("fl32", channels, bits, rate, []),
-        0xff => strip.entry = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0x40, false, extra)]),
-        _ => strip.entry = sound_entry("none", channels, 16, rate, []),
+}
+
+/// Gives each block of sound its time. With `is_timed`, the blocks have the times that the file tells, which are not exact.
+priv fn time_wave(mut t: Tape, w: Wave, format: [u8], blocks: [Clip], is_timed: bool, mut strip: Strip) needs { remux.Source } fails { BadMedia } {
+    let head = wma.read_head(format)
+    let clips: Vec<Clip> = []
+    let told: Vec<i64> = []
+    for b in blocks {
+        let .Some(h) = head else { clips.push(b); told.push(b.at); continue }
+        for n in 0..b.size / h.size { clips.push(Clip { from: b.from + n * h.size, size: h.size, at: b.at, key: true }); told.push(if n == 0 { b.at } else { -1 }) }
     }
-    let time = start
+    let lengths: Vec<i64> = []
+    for c in clips {
+        lengths.push(if head is .Some(h) {
+            let first = t.bytes(strip.runs[run_at(strip.runs, c.from)].at + c.from - strip.runs[run_at(strip.runs, c.from)].from, 1)?
+            (h.frames(first) * h.frame).to_i64()
+        } else if w.tag == 1 || w.tag == 3 { (c.size / w.block).to_i64() } else { 1024 })
+    }
+    if clips.is_empty() { return }
+    let now = clips[0].at
+    if is_timed && head is .Some(h) && clips.len() > 1 && told[1] >= 0 {
+        // The first packet of WMA also has the frames before the start, but tells the time of the start.
+        let early = now + lengths[0] - told[1]
+        if early > 0 && early <= 3 * h.frame.to_i64() { now -= early }
+    }
+    for n in 0..clips.len() {
+        // The blocks follow each other if none is absent.
+        if is_timed && n > 0 && told[n] >= 0 && (told[n] - now).abs() > w.rate.to_i64() / 50 { now = told[n] }
+        clips[n].at = now
+        now += lengths[n]
+    }
+    strip.last = lengths[lengths.len() - 1]
+    strip.clips = move clips
+}
+
+/// Gives the packets that the cutter found to the track.
+priv fn cut_strip(move cutter: Cutter, move strip: Strip) -> Option<Strip> {
+    let (made, c) = (move strip, move cutter)
+    made.entry = c.entry()?
+    made.clips = std.mem.replace(mut c.clips, [])
+    made.rate = c.rate.to_i64()
+    made.last = c.samples.to_i64()
+    .Some(move made)
+}
+
+priv fn avi_sound(mut t: Tape, s: AviStream) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
+    let .Some(w) = wave_of(s.format) else { return .None }
+    if s.scale == 0 || s.rate == 0 { return .None }
+    let start = (s.start * s.scale).to_i64() * w.rate.to_i64() / s.rate.to_i64()
+    let strip = Strip { is_video: false, entry: [], rate: w.rate.to_i64() }
+    let blocks: Vec<Clip> = []
     for c in s.chunks {
         if c.size == 0 { continue }
         strip.runs.push(Run { from: strip.size, at: c.at })
-        strip.clips.push(Clip { from: strip.size, size: c.size, at: time, key: true })
+        blocks.push(Clip { from: strip.size, size: c.size, at: start, key: true })
         strip.size += c.size
-        strip.last = if tag == 1 || tag == 3 { (c.size / block).to_i64() } else { 1024 }
-        time += strip.last
     }
+    if frame_kind_of(w.tag) is .Some(kind) {
+        let cutter = Cutter { kind, at: start }
+        for c in s.chunks {
+            if c.size == 0 { continue }
+            let from = t.reach(c.at, c.size)?
+            cutter.take(t.window[from..from + c.size], .None)
+        }
+        return cut_strip(move cutter, move strip)
+    }
+    strip.entry = wave_entry(w, s.format)
+    time_wave(mut t, w, s.format, blocks, false, mut strip)?
     .Some(strip)
 }
 

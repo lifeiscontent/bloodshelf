@@ -1,0 +1,2 @@
+/// Decodes Windows Media Audio, versions 1 and 2. It knows nothing about the server.
+Package { name: "wma", deps: [] }

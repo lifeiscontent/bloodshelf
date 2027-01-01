@@ -76,10 +76,10 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
-- It makes stereo sound from DTS and Dolby TrueHD, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
+- It makes stereo sound from WMA (versions 1 and 2), DTS and Dolby TrueHD, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
 - It continues where you stopped, and plays the next episode.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
-- It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
+- It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis and WMA files (versions 1 and 2) as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
 - Each person makes their own playlists, with songs or with films and episodes. Songs can repeat, mix, and play next or last. The music page shows one genre when you choose it.
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
@@ -127,4 +127,4 @@ sh e2e/run.sh
 
 ## License
 
-[MIT](LICENSE). The typeface is Instrument Sans, which has the [SIL Open Font License](fonts/OFL.txt).
+[MIT](LICENSE). Some parts come from [other projects](THIRD-PARTY-NOTICES.md). The typeface is Instrument Sans, which has the [SIL Open Font License](fonts/OFL.txt).

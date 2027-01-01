@@ -1,5 +1,5 @@
 /// Reads the tags of a song: its title, its album, its length and its cover. It knows MP3 (ID3v2), M4A, FLAC,
-/// WAV, AIFF, AAC and Ogg.
+/// WAV, AIFF, AAC, Ogg and WMA.
 ///
 /// Files are untrusted: each load is bounds-checked, because a trap stops the server.
 namespace bloodshelf
@@ -25,7 +25,7 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
@@ -37,8 +37,12 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if n.ends_with(".aif") || n.ends_with(".aiff") || n.ends_with(".aifc") { return .Some(.Aiff) }
     if n.ends_with(".aac") { return .Some(.Aac) }
     if is_ogg(n) { return .Some(.Ogg) }
+    if is_wma(n) { return .Some(.Wma) }
     .None
 }
+
+/// Tells if the server changes the song to AAC, because many players cannot play it.
+pub fn is_far_song(name: str) -> bool { is_ogg(name) || is_wma(name) }
 
 /// Reads the number at the start of a text such as `3/12` or `1997-05-21`.
 priv fn first_number(text: str) -> Option<i64> {
@@ -479,7 +483,7 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
         .Flac => read_flac(fd, size)?,
         _ => provide { remux.file.OnDisk(path) } {
             let tape = Tape.open()?
-            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, _ => ogg_tags(mut tape)? }
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, _ => ogg_tags(mut tape)? }
         },
     }
 }

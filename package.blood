@@ -47,6 +47,7 @@ Package {
         Dep { name: "av1dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "av1dec" }, caps: [.Scheduler] }
         Dep { name: "dts", source: .Path { path: "dts" }, caps: [] }
         Dep { name: "truehd", source: .Path { path: "truehd" }, caps: [] }
+        Dep { name: "wma", source: .Path { path: "wma" }, caps: [] }
         Dep { name: "subpics", source: .Path { path: "subpics" }, caps: [] }
         Dep { name: "png", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "png" }, caps: [] }
         Dep { name: "mp2dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "mp2dec" }, caps: [] }

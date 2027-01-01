@@ -1,0 +1,362 @@
+/// Reads the files of Windows Media: WMA, WMV and ASF. It makes the index of the file, and does not decode anything.
+///
+/// The sound and the pictures are in packets of one size. A packet has pieces of one or more objects. An object is a
+/// picture or a piece of sound, and it can be in more than one packet.
+namespace bloodshelf
+
+/// The first four bytes of the names of the parts.
+priv const ASF_HEAD: u64 = 0x75B2_2630
+priv const ASF_DATA: u64 = 0x75B2_2636
+priv const ASF_FILE: u64 = 0x8CAB_DCA1
+priv const ASF_STREAM: u64 = 0xB7DC_0791
+priv const ASF_MORE: u64 = 0x5FBF_03B5
+priv const ASF_STREAM_MORE: u64 = 0x14E6_A5CB
+priv const ASF_TEXTS: u64 = 0x75B2_2633
+priv const ASF_TAGS: u64 = 0xD2D0_A440
+priv const ASF_LIBRARY: u64 = 0x4423_1C94
+priv const ASF_LOCKS: [u64; 3] = [0x2211_B3FB, 0x298A_E614, 0x4305_8533]
+priv const ASF_SOUND: u64 = 0xF869_9E40
+priv const ASF_PICTURES: u64 = 0xBC19_EFC0
+/// A sound with this kind of repair has its bytes in a different order.
+priv const ASF_SPREAD: u64 = 0xBFC3_CD50
+/// The name and the size of a part.
+priv const ASF_PART: u64 = 24
+
+/// A piece of an object. Objects come one after the other in `AsfStream.pieces`.
+@derive(Copy)
+priv struct AsfObject { first: u64, size: u64, time: i64, key: bool }
+
+priv struct AsfStream {
+    number: u64,
+    is_video: bool,
+    /// A `WAVEFORMATEX` or a `BITMAPINFOHEADER`.
+    format: Vec<u8>,
+    width: u64 = 0,
+    height: u64 = 0,
+    /// The packets and the bytes of the order of the sound. See `unspread`.
+    span: u64 = 1,
+    packet: u64 = 0,
+    chunk: u64 = 0,
+    objects: Vec<AsfObject> = [],
+    /// Where the bytes are in the file, and how many there are.
+    pieces: Vec<(u64, u64)> = [],
+    /// The object that is not complete yet: its number, its size, and the bytes that are here.
+    open: Option<u64> = .None,
+    wanted: u64 = 0,
+    got: u64 = 0,
+}
+
+priv struct Asf {
+    streams: Vec<AsfStream> = [],
+    tags: Tags = Tags {},
+    /// The size of each packet.
+    packet: u64 = 0,
+    /// The times in the file start at this number of milliseconds.
+    early: i64 = 0,
+    /// The bytes with the packets.
+    from: u64 = 0,
+    to: u64 = 0,
+    locked: bool = false,
+}
+
+pub fn is_wma(name: str) -> bool { std.text.ascii_lower_str(name).ends_with(".wma") }
+
+/// Text with two bytes for each letter, up to the first zero.
+priv fn wide_text(d: [u8]) -> str { id3_text(1, d) }
+
+priv fn take_asf_tag(mut t: Tags, name: str, kind: u64, d: [u8]) {
+    let words = if kind == 0 { wide_text(d) } else if kind >= 2 && kind <= 5 { "${le(d, 0, std.num.min(d.len(), 7))}" } else { "" }
+    if name == "WM/Picture" {
+        if kind != 1 || d.len() < 7 || !t.cover.is_empty() { return }
+        // The kind of the picture, its size, then two texts.
+        let (size, at) = (le(d, 1, 4), 5u64)
+        for _ in 0..2u64 {
+            while at + 1 < d.len() && (d[at] != 0 || d[at + 1] != 0) { at += 2 }
+            at += 2
+        }
+        if size > 0 && at <= d.len() && size <= d.len() - at { t.cover = d[at..at + size].to_vec() }
+        return
+    }
+    if words.is_empty() { return }
+    match name {
+        "WM/AlbumTitle" => t.album = words,
+        "WM/AlbumArtist" => t.album_artist = words,
+        "WM/Year" => t.year = tag_year(words),
+        "WM/Genre" => t.genres.push(words),
+        "WM/TrackNumber" => t.track = first_number(words) ?? 0,
+        // The older one of the two counts from zero.
+        "WM/Track" => if t.track == 0 { t.track = (first_number(words) ?? -1) + 1 },
+        "WM/PartOfSet" => t.disc = first_number(words) ?? 0,
+        _ => {},
+    }
+}
+
+priv fn read_asf_stream(d: [u8], mut out: Asf) {
+    if d.len() < 54 || out.streams.len() >= MAX_AVI_STREAMS { return }
+    let (kind, size, repair, number) = (le(d, 0, 4), le(d, 40, 4), le(d, 44, 4), le(d, 48, 2))
+    if size > d.len() - 54 || repair > d.len() - 54 - size { return }
+    if number & 0x8000 != 0 { out.locked = true }
+    let own = d[54..54 + size]
+    let s = AsfStream { number: number & 127, is_video: kind == ASF_PICTURES, format: [] }
+    if out.streams.any({ o => o.number == s.number }) { return }
+    if kind == ASF_PICTURES {
+        if size < 11 + 40 { return }
+        s.width = le(own, 0, 4)
+        s.height = le(own, 4, 4)
+        s.format = own[11..].to_vec()
+    } else if kind == ASF_SOUND {
+        s.format = own.to_vec()
+        let more = d[54 + size..54 + size + repair]
+        if le(d, 16, 4) == ASF_SPREAD && more.len() >= 5 {
+            s.span = more[0].to_u64()
+            s.packet = le(more, 1, 2)
+            s.chunk = le(more, 3, 2)
+            if s.chunk == 0 || s.packet % s.chunk != 0 || s.packet == 0 { s.span = 1 }
+        }
+    } else { return }
+    out.streams.push(move s)
+}
+
+/// Reads the parts of the header between `from` and `to`.
+priv fn read_asf_parts(mut t: Tape, from: u64, to: u64, mut out: Asf) needs { remux.Source } fails { BadMedia } {
+    let at = from
+    while at + ASF_PART <= to {
+        let head = t.bytes(at, ASF_PART)?
+        let (kind, size) = (le(head, 0, 4), le(head, 16, 8))
+        if size < ASF_PART || size > to - at { break }
+        let (body, end) = (at + ASF_PART, at + size)
+        at = end
+        if kind == ASF_MORE { if end - body > 22 { read_asf_parts(mut t, body + 22, end, mut out)? }; continue }
+        if ASF_LOCKS.any({ l => l == kind }) { out.locked = true; continue }
+        if end - body > MAX_TAG { continue }
+        match kind {
+            ASF_FILE => {
+                let d = t.bytes(body, end - body)?
+                if d.len() < 80 { fail bad_reel("the header is too short") }
+                out.packet = le(d, 68, 4)
+                out.early = (le(d, 56, 8) & 0x7fff_ffff).to_i64()
+                out.tags.duration_ms = std.num.max((le(d, 40, 8) & 0xff_ffff_ffff_ffff).to_i64() / 10_000 - out.early, 0)
+            },
+            ASF_STREAM => read_asf_stream(t.bytes(body, end - body)?, mut out),
+            ASF_STREAM_MORE => {
+                // A stream that is not for each player has its description in here, after the names and the systems.
+                let d = t.bytes(body, end - body)?
+                let (names, systems) = (le(d, 60, 2), le(d, 62, 2))
+                let p: u64 = 64
+                for _ in 0..names { p += 4 + le(d, p + 2, 2) }
+                for _ in 0..systems { p += 22 + le(d, p + 18, 4) }
+                if p + ASF_PART <= d.len() && le(d, p, 4) == ASF_STREAM { read_asf_stream(d[p + ASF_PART..], mut out) }
+            },
+            ASF_TEXTS => {
+                let d = t.bytes(body, end - body)?
+                let (title, artist) = (le(d, 0, 2), le(d, 2, 2))
+                if 10 + title + artist <= d.len() {
+                    out.tags.title = wide_text(d[10..10 + title])
+                    out.tags.artist = wide_text(d[10 + title..10 + title + artist])
+                }
+            },
+            ASF_TAGS => {
+                let d = t.bytes(body, end - body)?
+                let p: u64 = 2
+                for _ in 0..le(d, 0, 2) {
+                    let name = p + 2
+                    let value = name + le(d, p, 2) + 4
+                    if value > d.len() { break }
+                    let size = le(d, value - 2, 2)
+                    if size > d.len() - value { break }
+                    take_asf_tag(mut out.tags, wide_text(d[name..value - 4]), le(d, value - 4, 2), d[value..value + size])
+                    p = value + size
+                }
+            },
+            ASF_LIBRARY => {
+                let d = t.bytes(body, end - body)?
+                let p: u64 = 2
+                for _ in 0..le(d, 0, 2) {
+                    let name = p + 12
+                    let value = name + le(d, p + 4, 2)
+                    let size = le(d, p + 8, 4)
+                    if value > d.len() || size > d.len() - value { break }
+                    take_asf_tag(mut out.tags, wide_text(d[name..value]), le(d, p + 6, 2), d[value..value + size])
+                    p = value + size
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn read_asf_head(mut t: Tape) -> Asf needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(0, std.num.min(t.size, 30))?
+    let out = Asf {}
+    if d.len() < 30 || le(d, 0, 4) != ASF_HEAD { fail bad_reel("not a file of Windows Media") }
+    let end = le(d, 16, 8)
+    if end < 30 || end > t.size { fail bad_reel("the header is damaged") }
+    read_asf_parts(mut t, 30, end, mut out)?
+    if out.locked { fail bad_reel("a copy protection locks the file") }
+    if end + 50 > t.size { fail bad_reel("the file has no sound and no pictures") }
+    let data = t.bytes(end, ASF_PART)?
+    if le(data, 0, 4) != ASF_DATA || out.packet < 16 || out.packet > TAPE_WINDOW { fail bad_reel("the header is damaged") }
+    let size = le(data, 16, 8)
+    out.from = end + 50
+    // A live recording has no size here.
+    out.to = if size < 50 || size > t.size - end { t.size } else { end + size }
+    out
+}
+
+/// A number with 0, 1, 2 or 4 bytes. `kind` is its two bits.
+priv fn asf_number(d: [u8], mut at: u64, kind: u64) -> u64 {
+    let size = [0u64, 1, 2, 4][kind & 3]
+    at += size
+    le(d, at - size, size)
+}
+
+/// Adds a piece of the object `number`. `whole` is the size of the object, and `at` is the place of the piece in it.
+fn AsfStream.add(mut s: AsfStream, number: u64, whole: u64, at: u64, place: u64, size: u64, time: i64, key: bool) {
+    if at == 0 {
+        s.drop_open()
+        s.open = .Some(number)
+        s.wanted = whole
+        s.got = 0
+        s.objects.push(AsfObject { first: s.pieces.len(), size: whole, time, key })
+    } else if s.open != .Some(number) || s.got != at { s.drop_open(); return }
+    if size > s.wanted - s.got || s.objects.len() > MAX_CLIPS { s.drop_open(); return }
+    s.pieces.push((place, size))
+    s.got += size
+    if s.got == s.wanted { s.open = .None }
+}
+
+/// Takes the last object away if it is not complete.
+fn AsfStream.drop_open(mut s: AsfStream) {
+    if s.open.is_none() { return }
+    s.open = .None
+    let last: Option<AsfObject> = try s.objects.pop()
+    if last is .Some(o) { s.pieces.truncate(o.first) }
+}
+
+/// Reads the packet at `at`.
+priv fn read_asf_packet(d: [u8], at: u64, mut out: Asf) {
+    let p: u64 = 0
+    if d[0] & 0x80 != 0 { p = 1 + (d[0] & 15).to_u64() }
+    if p + 2 > d.len() { return }
+    let (shape, sizes) = (d[p].to_u64(), d[p + 1].to_u64())
+    p += 2
+    let length = asf_number(d, mut p, shape >> 5)
+    let _ = asf_number(d, mut p, shape >> 1)
+    let empty = asf_number(d, mut p, shape >> 3)
+    p += 6
+    let end = if length > 0 && length < d.len() { length } else { d.len() }
+    if empty > end || p > end - empty { return }
+    end -= empty
+    let is_many = shape & 1 != 0
+    let (count, size_kind): (u64, u64) = (1, 0)
+    if is_many {
+        if p >= end { return }
+        count = (d[p] & 63).to_u64()
+        size_kind = (d[p] >> 6).to_u64()
+        p += 1
+    }
+    for _ in 0..count {
+        if p >= end { return }
+        let (number, key) = ((d[p] & 127).to_u64(), d[p] & 128 != 0)
+        p += 1
+        let object = asf_number(d, mut p, sizes >> 4)
+        let offset = asf_number(d, mut p, sizes >> 2)
+        let more = asf_number(d, mut p, sizes)
+        if p > end || more > end - p { return }
+        let (whole, time) = (le(d, p, 4), le(d, p + 4, 4).to_i64())
+        let step: u64 = if more == 1 { d[p].to_u64() } else { 0 }
+        p += more
+        let size = if is_many { asf_number(d, mut p, size_kind) } else { end - p }
+        if p > end || size > end - p { return }
+        let (from, last) = (p, p + size)
+        p = last
+        let .Some(n) = out.streams.find_index({ s => s.number == number }) else { continue }
+        if more >= 8 { out.streams[n].add(object, whole, offset, at + from, size, time - out.early, key); continue }
+        if more != 1 { continue }
+        // Small objects, each with its size before it. The offset is their time.
+        let (q, now) = (from, offset.to_i64())
+        while q < last {
+            let one = d[q].to_u64()
+            q += 1
+            if one > last - q { break }
+            if one > 0 { out.streams[n].add(object, one, 0, at + q, one, now - out.early, key) }
+            q += one
+            now += step.to_i64()
+            object = object + 1 & 255
+        }
+    }
+}
+
+/// Puts the bytes of a sound in their order. A file can spread them, to hide the hole that a lost packet makes: a block of
+/// `span` packets is a table with one packet in each line, and the file has the table column by column.
+fn AsfStream.unspread(mut s: AsfStream) {
+    if s.span < 2 { return }
+    let (lines, across) = (s.span, s.packet / s.chunk)
+    let out: Vec<(u64, u64)> = []
+    for o in 0..s.objects.len() {
+        let (first, size) = (s.objects[o].first, s.objects[o].size)
+        s.objects[o].first = out.len()
+        let last = if o + 1 < s.objects.len() { s.objects[o + 1].first } else { s.pieces.len() }
+        let whole = size == lines * s.packet && last == first + 1
+        if !whole { for p in s.pieces[first..last] { out.push(p) }; continue }
+        let place = s.pieces[first].0
+        for n in 0..lines * across { out.push((place + (n / across + n % across * lines) * s.chunk, s.chunk)) }
+    }
+    s.pieces = move out
+}
+
+fn AsfStream.pieces_of(s: AsfStream, o: u64) -> [(u64, u64)] {
+    s.pieces[s.objects[o].first..if o + 1 < s.objects.len() { s.objects[o + 1].first } else { s.pieces.len() }]
+}
+
+/// The time of a stream in the unit `rate`.
+fn AsfObject.at(o: AsfObject, rate: u64) -> i64 { o.time * rate.to_i64() / 1000 }
+
+priv fn asf_sound(mut t: Tape, s: AsfStream) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
+    let .Some(w) = wave_of(s.format) else { return .None }
+    let strip = Strip { is_video: false, entry: [], rate: w.rate.to_i64() }
+    for p in s.pieces { strip.runs.push(Run { from: strip.size, at: p.0 }); strip.size += p.1 }
+    if frame_kind_of(w.tag) is .Some(kind) {
+        let cutter = Cutter { kind }
+        for o in 0..s.objects.len() {
+            let time: Option<i64> = .Some(s.objects[o].time * REEL_CLOCK / 1000)
+            for p in s.pieces_of(o) {
+                let from = t.reach(p.0, p.1)?
+                cutter.take(t.window[from..from + p.1], time)
+                time = .None
+            }
+        }
+        return cut_strip(move cutter, move strip)
+    }
+    strip.entry = wave_entry(w, s.format)
+    let from: u64 = 0
+    let blocks: Vec<Clip> = []
+    for o in s.objects { blocks.push(Clip { from, size: o.size, at: o.at(w.rate), key: true }); from += o.size }
+    time_wave(mut t, w, s.format, blocks, true, mut strip)?
+    .Some(strip)
+}
+
+/// Makes the tracks of a file of Windows Media.
+priv fn index_asf(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let a = read_asf_head(mut t)?
+    let at = a.from
+    while at + a.packet <= a.to {
+        let from = t.reach(at, a.packet)?
+        read_asf_packet(t.window[from..from + a.packet], at, mut a)
+        at += a.packet
+    }
+    let out: Vec<Strip> = []
+    for n in 0..a.streams.len() {
+        a.streams[n].drop_open()
+        a.streams[n].unspread()
+    }
+    for s in a.streams { if !s.is_video && !s.objects.is_empty() && asf_sound(mut t, s)? is .Some(made) { out.push(made) } }
+    out
+}
+
+/// Reads the tags and the length of a WMA file, without its sound.
+priv fn wma_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let out = read_asf_head(mut t)?.tags.clone()
+    out.codec = "wma"
+    out
+}
