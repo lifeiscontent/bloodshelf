@@ -6,7 +6,7 @@ priv const SAVE_EVERY: f64 = 5.0
 /// One step of a script. The tests use a script in place of a person.
 pub struct Step {
     pub seconds: f64,
-    pub msg: Option<Msg> = .None,
+    pub msg: Option<media_client.Msg> = .None,
     pub shot: str = "",
     /// Text that goes to the field with the keyboard focus.
     pub text: str = "",
@@ -45,15 +45,15 @@ pub fn main() -> u8 {
 
 /// Runs the app until the window closes, or until the script ends.
 pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, http.Client } {
-    let asks: std.sync.Channel<Asked> = std.sync.Channel.new(0)
-    let answers: std.sync.Channel<Answered> = std.sync.Channel.new(0)
+    let asks: std.sync.Channel<media_client.Asked> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<media_client.Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
     scope {
         // These threads load the pictures and the texts.
-        let first = fork { work(asks, answers) }
-        let second = fork { work(asks, answers) }
-        let third = fork { work(asks, answers) }
-        let fourth = fork { work(asks, answers) }
+        let first = fork { media_client.work(asks, answers) }
+        let second = fork { media_client.work(asks, answers) }
+        let third = fork { media_client.work(asks, answers) }
+        let fourth = fork { media_client.work(asks, answers) }
         code = window(start, asks, answers)
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move first)
@@ -66,192 +66,32 @@ pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc
     code
 }
 
-/// The server, and the questions for it. `Line.send` gives the questions to the threads that load.
-priv struct Line { to: Server, waiting: Vec<Asked> = [], asked: std.Set<str> }
-
-priv fn Line.ask(mut l: Line, move ask: Ask) { l.waiting.push(Asked { to: l.to.clone(), ask: move ask }) }
-
-priv fn Line.send(mut l: Line, asks: std.sync.Channel<Asked>) {
-    for a in move std.mem.replace(mut l.waiting, []) { let _ = asks.try_send(move a) }
-}
-
-/// Forgets all that came from the server before, and asks again.
-priv fn restart(mut s: State, mut sh: ui.Window, mut l: Line) needs { ui.WindowHost } {
-    for key in s.pictures.keys() {
-        let old: Option<Loaded> = try s.pictures.get(key)
-        if old is .Some(p) { sh.release_image(p.image) }
-    }
-    s.pictures = std.Map.new()
-    s.abouts = std.Map.new()
-    s.casts = std.Map.new()
-    take_home(mut s, Home {})
-    s.loaded = false
-    s.starts.clear()
-    l.asked = std.Set.new()
-    l.to.turn += 1
-    l.to.person = s.me
-}
-
 priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
     let sh = ui.Window.open(1180.0, 760.0, "Blood Media", ui.tokens.Theme.Dark, mode)
     if sh.is_open() {
-        let _ = sh.font(HEAVY, "Avenir Next Heavy", 3u8)
-        let _ = sh.font(BOLD, "Avenir Next", 2u8)
-        let _ = sh.font(MEDIUM, "Avenir Next", 1u8)
+        let _ = sh.font(media_client.HEAVY, "Avenir Next Heavy", 3u8)
+        let _ = sh.font(media_client.BOLD, "Avenir Next", 2u8)
+        let _ = sh.font(media_client.MEDIUM, "Avenir Next", 1u8)
     }
     sh
 }
 
-/// Puts an answer of the server into the state. The result is true when the settings are different.
-priv fn take(mut s: State, mut sh: ui.Window, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost } {
-    match move a {
-        .Home { home } => {
-            take_home(mut s, move home)
-            let new = !s.loaded
-            s.loaded = true
-            s.sign = Sign { address: l.to.address.clone() }
-            if new { l.ask(.People) }
-            return new
-        },
-        .People { people } => { s.people = move people },
-        .Welcome { cookie } => {
-            l.to.cookie = move cookie
-            l.ask(.Home)
-        },
-        .Closed { note } => {
-            // The proof can become invalid at any time, for example when the password changes.
-            l.to.cookie = ""
-            s.sign = Sign { open: true, closed: true, address: l.to.address.clone(), note: move note }
-        },
-        .Picture { key, width, height, pixels } => {
-            let image = if pixels.is_empty() { ui.ImageId.none() } else { sh.upload_image(pixels, width, height) }
-            let _ = s.pictures.put(move key, Loaded { image })
-        },
-        .About { id, about } => { let _ = s.abouts.put(id, move about) },
-        .Cast { name, ids } => {
-            let _ = s.casts.put(move name, move ids)
-            fill_wall(mut s)
-        },
-        .Tracks { id, sounds, subtitles, qualities } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
-        .Cues { id, track, cues } => {
-            if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
-        },
-        .Matches { id, name, found, note } => {
-            // A person can change the name while the server searches.
-            if s.fixing.id == id && s.fixing.asked == name && !s.fixing.busy {
-                s.fixing.found = move found
-                s.fixing.note = move note
-            }
-        },
-        .Chose { id, note } => {
-            if note.is_empty() {
-                forget(mut s, mut sh, mut l, ids_with(s.home, id))
-                l.ask(.Home)
-                if s.fixing.id == id { leave_fixing(mut s) }
-            } else if s.fixing.id == id {
-                s.fixing.busy = false
-                s.fixing.note = move note
-            }
-        },
-        .Next { item } => {
-            // The person can leave the player while the server looks for the next episode.
-            if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
-        },
-        .Trouble { text } => {
-            if s.fixing.id != 0 {
-                s.fixing.busy = false
-                s.fixing.note = text.clone()
-            }
-            // A library that is on the screen stays there while the server is away.
-            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, address: l.to.address.clone(), password: s.sign.password.clone(), note: move text } }
-        },
-    }
-    false
-}
-
-/// The app keeps about this number of pictures. A poster uses almost 1 MB.
-priv const MOST_PICTURES: u64 = 240
-
-/// Drops the pictures and the texts of `ids`, thus the app asks for them again.
-priv fn forget(mut s: State, mut sh: ui.Window, mut l: Line, ids: Vec<i64>) needs { ui.WindowHost } {
-    for id in ids {
-        for key in [poster_key(id), wide_key(id), still_key(id), scene_key(id)] {
-            let old: Option<Loaded> = s.pictures.remove(key)
-            if old is .Some(p) { if !p.image.is_none() { sh.release_image(p.image) } }
-            let _ = l.asked.remove(key)
-        }
-        let _ = s.abouts.remove(id)
-        let _ = l.asked.remove("about $id")
-    }
-}
-
-/// Asks the server for what the pages need and do not have.
-priv fn ask_missing(mut s: State, mut sh: ui.Window, mut l: Line) needs { ui.WindowHost } {
-    let now = wanted(s)
-    for w in now {
-        if l.asked.contains(w.0) { continue }
-        let _ = l.asked.insert(w.0.clone())
-        l.ask(.Picture { key: w.0.clone(), shape: w.1 })
-    }
-    if s.pictures.len() > MOST_PICTURES {
-        let needed: std.Set<str> = std.Set.new()
-        for w in now { let _ = needed.insert(w.0.clone()) }
-        for key in s.pictures.keys() {
-            if needed.contains(key) { continue }
-            let old: Option<Loaded> = s.pictures.remove(key)
-            if old is .Some(p) { if !p.image.is_none() { sh.release_image(p.image) } }
-            let _ = l.asked.remove(key)
-        }
-    }
-    for id in wanted_abouts(s) {
-        let name = "about $id"
-        if l.asked.contains(name) { continue }
-        let _ = l.asked.insert(name)
-        l.ask(.About { id })
-    }
-    for actor in wanted_casts(s) {
-        let name = "cast $actor"
-        if l.asked.contains(name) { continue }
-        let _ = l.asked.insert(name)
-        l.ask(.Cast { name: actor.clone() })
-    }
-}
-
-/// Tells the pages how large the window is, and how far they moved. The pages draw again only after a
-/// long movement, because they also have the rows close to the screen.
-priv fn look(mut s: State, mut w: ui.Scene<Msg>) {
-    let size = w.vp()
-    let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let home_at = if top is .None { w.scroll_of(home_place()) } else { s.home_at }
-    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else { s.wall_at }
-    if size == s.size && std.f32.abs(home_at - s.home_at) < 160.0 && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
-    s.size = size
-    s.home_at = home_at
-    s.wall_at = wall_at
-    w.invalidate()
-}
-
-priv fn save(s: State, mut l: Line) {
-    if s.film.is_empty() || !s.film[0].ready { return }
-    l.ask(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
-}
-
-priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
+priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers: std.sync.Channel<media_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden)
     if !sh.is_open() { return 2 }
-    let s = State {}
+    let s = media_client.State {}
     let kept = read_settings(start.settings)
-    let given = full_address(start.address)
+    let given = media_client.full_address(start.address)
     // The proof of one server must not go to a different one.
-    if given.len() > 0 && given != kept.address { kept = Settings { address: given } }
+    if given.len() > 0 && given != kept.address { kept = media_client.Settings { address: given } }
     if kept.address.is_empty() { kept.address = "http://localhost:8666" }
     s.me = kept.person
     s.sign.address = kept.address.clone()
-    let l = Line { to: Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person }, asked: std.Set.new() }
-    let w = ui.Scene.open<Msg>(256, 1180.0, 760.0)
+    let l = media_client.Line { to: media_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person }, asked: std.Set.new() }
+    let w = ui.Scene.open<media_client.Msg>(256, 1180.0, 760.0)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
@@ -266,27 +106,27 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, draw, on)
+            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, media_client.draw, media_client.on)
         }
         if !open { break }
         s.now = host_now()
         if hidden {
             run_player_events()
             // A display moves the animations. Without a window there is no display.
-            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, draw, on)
+            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, media_client.draw, media_client.on)
         }
         loop {
-            let got: Option<Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+            let got: Option<media_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
             let .Some(a) = move got else { break }
             if a.turn != l.to.turn { continue }
             let was_closed = s.sign.closed
-            if take(mut s, mut sh, mut l, a.answer) { write_settings(start.settings, Settings { address: l.to.address.clone(), cookie: l.to.cookie.clone(), person: s.me }) }
+            if media_client.take(mut s, mut sh, mut l, a.answer) { write_settings(start.settings, media_client.Settings { address: l.to.address.clone(), cookie: l.to.cookie.clone(), person: s.me }) }
             // The keyboard goes to the field that the person must fill in.
             if s.sign.closed && !was_closed { to_password = true }
             w.invalidate()
         }
-        look(mut s, mut w)
-        ask_missing(mut s, mut sh, mut l)
+        media_client.look(mut s, mut w)
+        media_client.ask_missing(mut s, mut sh, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
@@ -310,46 +150,46 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
                     if film.len() > 0 { film[0].pause() }
-                    save(s, mut l)
+                    media_client.save(s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
-                    save(s, mut l)
+                    media_client.save(s, mut l)
                     close_all(mut film)
-                    sh.clear_external(FILM)
+                    sh.clear_external(media_client.FILM)
                     s.film.clear()
                 },
                 .Connect => {
-                    let address = full_address(s.sign.address)
+                    let address = media_client.full_address(s.sign.address)
                     if address != l.to.address { l.to.cookie = "" }
                     l.to.address = address
                     let password = s.sign.password.clone()
-                    restart(mut s, mut sh, mut l)
+                    media_client.restart(mut s, mut sh, mut l)
                     if password.len() > 0 { l.ask(.Enter { password }) } else { l.ask(.Home) }
                 },
                 .Person { id } => {
                     s.me = id
-                    restart(mut s, mut sh, mut l)
+                    media_client.restart(mut s, mut sh, mut l)
                     l.ask(.Home)
                 },
                 .Search => { to_search = true },
                 .Matches => l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() }),
                 .Choose { work } => l.ask(.Choose { id: s.fixing.id, work }),
                 .Leave => {
-                    restart(mut s, mut sh, mut l)
+                    media_client.restart(mut s, mut sh, mut l)
                     l.to.cookie = ""
                     s.people.clear()
                     s.pages.clear()
                     s.walls.clear()
-                    s.sign = Sign { open: true, address: l.to.address.clone() }
-                    write_settings(start.settings, Settings { address: l.to.address.clone() })
+                    s.sign = media_client.Sign { open: true, address: l.to.address.clone() }
+                    write_settings(start.settings, media_client.Settings { address: l.to.address.clone() })
                 },
             }
         }
         if film.len() > 0 && s.film.len() > 0 {
             if film[0].picture() is .Some(p) {
-                if sh.bind_external(FILM, .PixelBuffer, p.address(), false) {
+                if sh.bind_external(media_client.FILM, .PixelBuffer, p.address(), false) {
                     let size = p.size()
                     s.film[0].ready = true
                     s.film[0].width = size.0
@@ -368,45 +208,45 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
                 s.film[0].trouble = "The player cannot play this video."
                 w.invalidate()
             }
-            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > QUIET_AFTER {
+            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > media_client.QUIET_AFTER {
                 s.film[0].quiet = true
                 w.invalidate()
             }
             if s.film[0].playing && s.now - saved > SAVE_EVERY {
-                save(s, mut l)
+                media_client.save(s, mut l)
                 saved = s.now
             }
             if s.film[0].ready && s.film[0].playing && s.film[0].length > 0.0 && film[0].position() >= s.film[0].length - 0.05 {
                 s.film[0].playing = false
                 s.film[0].position = s.film[0].length
-                save(s, mut l)
+                media_client.save(s, mut l)
                 if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
                 w.invalidate()
             }
         }
         l.send(asks)
-        let kind = w.step_host_with(s, mut sh, draw)
+        let kind = w.step_host_with(s, mut sh, media_client.draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
         }
         // The keyboard can go only to a field that is on the screen.
         if to_password && !(kind is ui.engine.FrameKind.Idle) {
             to_password = false
-            w.input_with(mut s, .Focus { id: field_place(true) }, draw, on)
+            w.input_with(mut s, .Focus { id: media_client.field_place(true) }, media_client.draw, media_client.on)
             w.invalidate()
         }
         if to_search && !(kind is ui.engine.FrameKind.Idle) {
             to_search = false
-            w.input_with(mut s, .Focus { id: if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { match_place() } else { search_place(s.opened) } }, draw, on)
+            w.input_with(mut s, .Focus { id: if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { media_client.match_place() } else { media_client.search_place(s.opened) } }, media_client.draw, media_client.on)
             w.invalidate()
         }
         if step < script.len() && s.now - step_at > script[step].seconds {
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
-            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, draw, on) }
-            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, draw, on) }
-            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, draw, on) }
+            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, media_client.draw, media_client.on) }
+            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, media_client.draw, media_client.on) }
+            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, media_client.draw, media_client.on) }
             if script[step].msg is .Some(m) {
-                let _ = on(mut s, m.clone(), ui.Cmds.new<Msg>())
+                let _ = media_client.on(mut s, m.clone(), ui.Cmds.new<media_client.Msg>())
                 w.invalidate()
             }
             step += 1
@@ -414,7 +254,7 @@ priv fn window(start: Start, asks: std.sync.Channel<Asked>, answers: std.sync.Ch
             if step == script.len() { break }
         }
     }
-    save(s, mut l)
+    media_client.save(s, mut l)
     l.send(asks)
     Vec.drain_with(move film) { move f => f.close() }
     sh.close()

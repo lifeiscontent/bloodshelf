@@ -1,0 +1,11 @@
+/// The part of Blood Media that all the apps share: the pages, and the questions for the server.
+Package {
+    name: "media_client"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "jpeg", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "jpeg" }, caps: [] }
+        Dep { name: "png", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "png" }, caps: [] }
+    ]
+}

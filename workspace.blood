@@ -1,0 +1,12 @@
+/// The media server, and its apps.
+Workspace {
+    members: [".", "client", "mac"]
+    toolchain: "0.0.28"
+    grants: [
+        // The AAC encoder uses only its types, but the package can also read files.
+        Grant { via: ["aacenc", "mp4read"], source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", path: "mp4read" }, caps: [.Fs] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

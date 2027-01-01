@@ -1,7 +1,6 @@
 Package {
     name: "blood_media"
     version: "0.1.0"
-    toolchain: "0.0.28"
     entry: "blood_media.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -22,12 +21,5 @@ Package {
         Dep { name: "hevcdec", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "70e958eb7b37323658f998b5ef0a5a3a73a311cc", path: "hevcdec" }, caps: [.Scheduler] }
         Dep { name: "jpeg", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "jpeg" }, caps: [] }
         Dep { name: "aacenc", source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", rev: "3921a51d828e435ba210f714602b449baa9624d8", path: "aacenc" }, caps: [.Fs] }
-    ]
-    grants: [
-        // The AAC encoder uses only its types, but the package can also read files.
-        Grant { via: ["aacenc", "mp4read"], source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", path: "mp4read" }, caps: [.Fs] }
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

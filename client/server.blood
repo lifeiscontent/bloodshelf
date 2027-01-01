@@ -1,5 +1,5 @@
 /// Talks to the media server. The work is done in other threads, thus the window never waits.
-namespace media_mac
+namespace media_client
 
 @derive(std.Json, Eq, Show)
 pub struct Item {
