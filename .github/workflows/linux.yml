@@ -46,7 +46,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Install the pinned Blood
         run: bash scripts/install-toolchain.sh
-      - name: Build the server and get its page
+      - name: Package the server, install it, and get its page
         run: |
-          sh scripts/build.sh out
-          sh scripts/smoke-server.sh out
+          sh scripts/package-linux.sh out
+          sh scripts/smoke-install.sh out/*.tar.gz

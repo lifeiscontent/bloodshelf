@@ -10,6 +10,19 @@ The app has the server inside it. Open the app and choose the directory with you
 
 There is no download yet. To build the app, see [The apps](#the-apps).
 
+## Put the server on a rented computer
+
+You need a computer with Linux and systemd, and a name that has the address of that computer. This command installs the server, gets a certificate from Let's Encrypt, and starts the server with the computer. It needs the first release, which does not exist yet.
+
+```
+curl -fsSL https://raw.githubusercontent.com/lifeiscontent/bootleg/main/scripts/install.sh |
+    sudo sh -s -- --name films.example.com
+```
+
+Open the link that it shows, and make your account. Then type `https://films.example.com` in the apps. The Mac app can copy your films to the server.
+
+The server gets new versions each night. When a new version does not start, the old one runs again. The films are in `/srv/films`; `--films DIRECTORY` uses a different directory. At home, leave out `--name`: the server then uses port 8666, without HTTPS. To use TMDB, put `TMDB_TOKEN=...` in `/etc/bootleg/environment` and run `sudo systemctl restart bootleg`. `sudo sh /opt/bootleg/now/install.sh --remove` removes the server and keeps the films.
+
 ## Start the server without the app
 
 You need Blood 0.0.29 on macOS or Linux. `scripts/install-toolchain.sh` puts that version in `.toolchain/`. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
@@ -71,7 +84,6 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 - It has no music, photos or live TV.
 - It has no app for a TV, Android, Windows or Linux.
-- It does not get a certificate for you.
 - In the browser, a film does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bootleg/issues) tell what this waits for. The apps do all of this.
 - It cannot play DTS and TrueHD sound, or AVI and TS files.
 

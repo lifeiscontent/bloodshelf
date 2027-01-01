@@ -90,12 +90,19 @@ jobs:
 
   build-linux:
     needs: plan
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { cpu: x64, runner: ubuntu-24.04 }
+          - { cpu: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
+    # Each of the two jobs sets its own output.
     outputs:
-      digest: ${{ steps.upload.outputs.digest }}
+      digest-x64: ${{ steps.digest.outputs.digest-x64 }}
+      digest-arm64: ${{ steps.digest.outputs.digest-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,16 +111,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Install the pinned Blood
         run: bash scripts/install-toolchain.sh
-      - name: Package the server, then start it from the package
+      - name: Package the server, then install it from the package
         run: |
           sh scripts/package-linux.sh "$RUNNER_TEMP/linux"
-          tar -xzf "$RUNNER_TEMP/linux/bootleg-$BOOTLEG_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP"
-          sh scripts/smoke-server.sh "$RUNNER_TEMP/bootleg-$BOOTLEG_VERSION-linux-x64"
+          sh scripts/smoke-install.sh "$RUNNER_TEMP/linux/bootleg-$BOOTLEG_VERSION-linux-${{ matrix.cpu }}.tar.gz"
       - id: upload
         uses: ./.github/release/upload
         with:
-          name: build-linux-x64
+          name: build-linux-${{ matrix.cpu }}
           path: ${{ runner.temp }}/linux
+      - id: digest
+        run: echo "digest-${{ matrix.cpu }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
 
   sign-macos:
     needs: [plan, build-macos]
@@ -194,10 +202,11 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/release/download
         with:
-          pattern: "{sign-macos,build-linux-x64}"
+          pattern: "{sign-macos,build-linux-x64,build-linux-arm64}"
           digests: >-
             sign-macos=${{ needs.sign-macos.outputs.digest }}
-            build-linux-x64=${{ needs.build-linux.outputs.digest }}
+            build-linux-x64=${{ needs.build-linux.outputs.digest-x64 }}
+            build-linux-arm64=${{ needs.build-linux.outputs.digest-arm64 }}
       - name: Tag
         env:
           BOOTLEG_RELEASE_TAG_TEST: ${{ inputs.channel == 'check' && '1' || '' }}

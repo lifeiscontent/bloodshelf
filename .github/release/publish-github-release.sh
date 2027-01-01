@@ -14,7 +14,7 @@ repo=$GITHUB_REPOSITORY
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for name in macos-arm64.dmg macos-arm64.zip linux-x64.tar.gz; do
+for name in macos-arm64.dmg macos-arm64.zip linux-{x64,arm64}.tar.gz{,.sha256}; do
   ls "$dist"/*-"$BOOTLEG_VERSION-$name" > /dev/null || die "The release has no $name."
 done
 bash "$(dirname "$0")/release-notes.sh" "$BOOTLEG_VERSION" > "$work/notes.md"
