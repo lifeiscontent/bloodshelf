@@ -180,6 +180,10 @@ pub enum Shape {
     Glow
 }
 
+/// A film or episodes that the owner removed. See the server for the meaning of 0.
+@derive(std.Json, Eq, Show)
+pub struct Removed { pub key: str, pub title: str, pub season: i64, pub episodes: i64, pub episode: i64, pub bytes: u64, pub left: i64 }
+
 pub enum Ask {
     Home
     People
@@ -192,6 +196,8 @@ pub enum Ask {
     /// Changes the accounts.
     Do { deed: Deed }
     Devices
+    /// What the owner can put back.
+    Removed
     /// Asks what a person can see.
     Limits { id: i64 }
     /// Changes the person who watches. `secret` is their PIN or password.
@@ -226,6 +232,7 @@ pub enum Answer {
     People { people: Vec<Person>, me: Me }
     /// Only the owner gets invitations.
     Devices { devices: Vec<Device>, invites: Vec<OpenInvite> }
+    Removed { list: Vec<Removed> }
     Limits { id: i64, limits: Limits }
     /// `code` is the code of a new invitation.
     Done { deed: Deed, code: str }
@@ -305,6 +312,9 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         // A person who sees all libraries also sees the new ones.
         .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
         .Age { id, age } => http.ClientRequest.put("$at/api/items/$id/age").with_json_body(std.json.encode(NewAge { age })),
+        .Discard { id, part } => http.ClientRequest.delete("$at/api/items/$id/$part"),
+        .PutBack { key, .. } => http.ClientRequest.post("$at/api/removed/$key"),
+        .Drop { key } => http.ClientRequest.delete("$at/api/removed/$key"),
         .CancelInvite { id } => http.ClientRequest.delete("$at/api/invites/$id"),
         .SignOut { id } => http.ClientRequest.delete("$at/api/devices/$id"),
         .StartSecond { password } => http.ClientRequest.post("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
@@ -484,6 +494,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()?, invites })
         },
         .Limits { id } => .Some(.Limits { id, limits: get(to, "/api/people/$id/limits")?.json<Limits>()? }),
+        .Removed => .Some(.Removed { list: get(to, "/api/removed")?.json<Vec<Removed>>()? }),
         .Do { deed } => .Some(do_deed(to, deed)?),
         .Enter { way, code, name, password } => .Some(enter(to, way, code, name, password)?),
         .Send { path, name, size, from, pause } => {
@@ -568,7 +579,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }
     let waits = if ask is .Claim { token } { token.clone() } else { "" }

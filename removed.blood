@@ -1,0 +1,185 @@
+/// Removes films. The files go to a directory that the scan does not see, and stay there for some time. Thus
+/// the owner can put them back. The catalogue keeps the item, and with it the watch history.
+namespace bootleg
+
+priv const REMOVE_ROUTE: u32 = 76
+priv const REMOVED_ROUTE: u32 = 77
+priv const PUT_BACK_ROUTE: u32 = 78
+priv const DROP_ROUTE: u32 = 79
+
+/// The name of a removal is its time and the first item. It has one directory for each item.
+priv const REMOVED_DIR: str = ".bootleg-removed"
+priv const KEEP_SECONDS: i64 = 30 * 24 * 3600
+
+/// A removal that the owner can take back. `season` is 0 when there are many, and `episodes` is 0 for a film.
+/// `left` is in seconds.
+@derive(std.Json, Eq, Show)
+pub struct Removed { pub key: str, pub title: str, pub season: i64, pub episodes: i64, pub episode: i64, pub bytes: u64, pub left: i64 }
+
+@derive(Eq, Show)
+pub enum Removal { Done, Unknown, Refused { reason: str } }
+
+@derive(sql.Row)
+priv struct Gone { id: i64, path: str, title: str, season: Option<i64>, episode: Option<i64> }
+
+/// Reads the time and the item. The name comes from a different computer, thus it must not leave the directory.
+priv fn parts_of_key(key: str) -> Option<(i64, i64)> {
+    let words = key.split("-")
+    if words.len() != 2 { return .None }
+    for w in words { for n in 0..w.len() { if w.byte(n) < '0' || w.byte(n) > '9' { return .None } } }
+    let at: Option<i64> = try std.num.parse_i64(words[0])
+    let id: Option<i64> = try std.num.parse_i64(words[1])
+    if at is .Some(a) && id is .Some(i) { .Some((a, i)) } else { .None }
+}
+
+/// Finds the files that belong to the video `name`: its subtitles, its description and its pictures. A file of
+/// `Alien.2.mkv` also starts with `Alien.`, thus the video with the longest name gets it.
+priv fn names_of_video(names: Vec<str>, name: str) -> Vec<str> {
+    let base = std.text.ascii_lower_str(stem(name))
+    let others: Vec<str> = [std.text.ascii_lower_str(stem(n)) for n in names if n != name && !(classify(n) is .Other)]
+    let found: Vec<str> = [name.clone()]
+    for n in names {
+        let lower = std.text.ascii_lower_str(n)
+        if !(lower.ends_with(".srt") || lower.ends_with(".nfo") || lower.ends_with(".jpg") || lower.ends_with(".png")) { continue }
+        if !lower.starts_with("$base.") && !lower.starts_with("$base-") { continue }
+        if others.any({ o => o.len() >= base.len() && (lower.starts_with("$o.") || lower.starts_with("$o-")) }) { continue }
+        found.push(n.clone())
+    }
+    found
+}
+
+/// Removes the item `id`. `part` is `one`, or `season` or `show` for all episodes that are with it.
+pub fn remove_items(id: i64, part: str) -> Removal needs { Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let items = match part {
+        "one" => sql"SELECT id, path, title, season, episode FROM items WHERE id = $id AND missing = 0".query_as<Gone>()?,
+        "season" | "show" => sql"""
+            SELECT i.id, i.path, i.title, i.season, i.episode FROM items i JOIN items f ON f.id = $id
+            WHERE i.missing = 0 AND i.season IS NOT NULL AND f.season IS NOT NULL AND lower(i.title) = lower(f.title) AND COALESCE(i.year, 0) = COALESCE(f.year, 0)
+            AND (i.season = f.season OR ${part == "show"}) ORDER BY i.season, i.episode
+            """.query_as<Gone>()?,
+        _ => [],
+    }
+    if items.is_empty() { return .Unknown }
+    let root = Shelf.root()
+    let to = std.path.join(std.path.join(root, REMOVED_DIR), "${now_seconds()}-$id")
+    let moved = try {
+        for i in items {
+            let place = std.path.join(to, "${i.id}")
+            let from = std.path.parent(i.path) ?? root
+            let names = names_of_video(names_beside(i.path)?, std.path.file_name(i.path) ?? "")
+            std.sys.Fs.make_dir_all(place)?
+            // The video is the first name. When it stays, the other files stay with it.
+            for n in names { std.sys.Fs.rename(std.path.join(from, n), std.path.join(place, n))? }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    // The library must show what is there, also when the disk refused one of many files.
+    let _ = scan(root)?
+    if moved { .Done } else { .Refused { reason: "The server cannot move the files. Make sure that it can write in the directory of your films." } }
+}
+
+/// The items of a removal, with the files of each one.
+priv fn items_of(key: str) -> Vec<(Gone, Vec<str>)> needs { Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let out: Vec<(Gone, Vec<str>)> = []
+    let dir = std.path.join(std.path.join(Shelf.root(), REMOVED_DIR), key)
+    for e in std.sys.Fs.list(dir)? {
+        let id: Option<i64> = try std.num.parse_i64(e.name)
+        if e.kind != .Dir || id.is_none() { continue }
+        let found = sql"SELECT id, path, title, season, episode FROM items WHERE id = ${id ?? 0}".query_as<Gone>()?
+        if found.is_empty() { continue }
+        let files: Vec<str> = [f.name.clone() for f in std.sys.Fs.list(std.path.join(dir, e.name))? if f.kind == .File]
+        out.push((Gone { id: found[0].id, path: found[0].path.clone(), title: found[0].title.clone(), season: found[0].season, episode: found[0].episode }, files))
+    }
+    out
+}
+
+/// What the owner can put back, the last removal first.
+pub fn list_removed() -> Vec<Removed> needs { Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let out: Vec<Removed> = []
+    let dir = std.path.join(Shelf.root(), REMOVED_DIR)
+    if !std.sys.Fs.exists(dir)? { return out }
+    for e in std.sys.Fs.list(dir)? {
+        let .Some((at, _)) = parts_of_key(e.name) else { continue }
+        let items = items_of(e.name)?
+        if items.is_empty() { continue }
+        let bytes: u64 = 0
+        let first = items[0].0.season ?? 0
+        let same = true
+        for i in items {
+            if (i.0.season ?? 0) != first { same = false }
+            for f in i.1 { bytes += std.sys.Fs.stat(std.path.join(std.path.join(std.path.join(dir, e.name), "${i.0.id}"), f))?.len }
+        }
+        out.push(Removed {
+            key: e.name.clone(), title: items[0].0.title.clone(), season: if same { first } else { 0 },
+            episodes: if items[0].0.season.is_some() { items.len().to_i64() } else { 0 }, episode: if items.len() == 1 { items[0].0.episode ?? 0 } else { 0 },
+            bytes, left: std.num.max(at + KEEP_SECONDS - now_seconds(), 0),
+        })
+    }
+    out.sort_by_key({ r => -r.left })
+    out
+}
+
+/// Puts the files back where they were. It never replaces a file.
+pub fn put_back(key: str) -> Removal needs { Shelf, std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if parts_of_key(key).is_none() { return .Unknown }
+    let root = Shelf.root()
+    let dir = std.path.join(std.path.join(root, REMOVED_DIR), key)
+    if !std.sys.Fs.exists(dir)? { return .Unknown }
+    let items = items_of(key)?
+    // The owner can move the library to a different directory in the meantime.
+    for i in items { if !i.0.path.starts_with(root) { return .Refused { reason: "The films are now in a different directory. Move the files from $dir." } } }
+    for i in items { for f in i.1 {
+        if std.sys.Fs.exists(std.path.join(std.path.parent(i.0.path) ?? root, f))? { return .Refused { reason: "The library has a file with the name $f. Remove that one first." } }
+    } }
+    let moved = try {
+        for i in items {
+            let home = std.path.parent(i.0.path) ?? root
+            std.sys.Fs.make_dir_all(home)?
+            for f in i.1 { std.sys.Fs.rename(std.path.join(std.path.join(dir, "${i.0.id}"), f), std.path.join(home, f))? }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if moved { std.sys.Fs.remove_tree(dir)? }
+    let _ = scan(root)?
+    Shelf.put()
+    if moved { .Done } else { .Refused { reason: "The server cannot move the files. Make sure that it can write in the directory of your films." } }
+}
+
+/// Deletes the files of one removal. Nobody can take this back.
+pub fn drop_removed(key: str) -> Removal needs { Shelf, std.sys.Fs } fails { std.sys.IoError } {
+    if parts_of_key(key).is_none() { return .Unknown }
+    let dir = std.path.join(std.path.join(Shelf.root(), REMOVED_DIR), key)
+    if !std.sys.Fs.exists(dir)? { return .Unknown }
+    std.sys.Fs.remove_tree(dir)?
+    .Done
+}
+
+/// Deletes what nobody put back in time.
+pub fn drop_old_removed() needs { Shelf, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.path.join(Shelf.root(), REMOVED_DIR)
+    if !std.sys.Fs.exists(dir)? { return }
+    for e in std.sys.Fs.list(dir)? {
+        if parts_of_key(e.name) is .Some((at, _)) && at + KEEP_SECONDS < now_seconds() { let _ = drop_removed(e.name)? }
+    }
+}
+
+priv fn answer_removed(req: http.Request, v: Visitor) -> http.Response needs { Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if v.role != "owner" { return only_owner() }
+    if req.route_id() == REMOVED_ROUTE { return http.Response.json(200, list_removed()?) }
+    let done = if req.route_id() == REMOVE_ROUTE {
+        let .Some(id) = item_id(req) else { return not_found() }
+        remove_items(id, req.param(1) ?? "")?
+    } else if req.route_id() == PUT_BACK_ROUTE { put_back(req.param(0) ?? "")? } else { drop_removed(req.param(0) ?? "")? }
+    match done {
+        .Done => http.Response.no_content(),
+        .Unknown => not_found(),
+        .Refused { reason } => http.Response.error_json(409, "refused", reason),
+    }
+}
+
+priv fn add_removed_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Delete, "/api/items/{id}/{part}", REMOVE_ROUTE)?
+    b.add(.Get, "/api/removed", REMOVED_ROUTE)?
+    b.add(.Post, "/api/removed/{key}", PUT_BACK_ROUTE)?
+    b.add(.Delete, "/api/removed/{key}", DROP_ROUTE)?
+}

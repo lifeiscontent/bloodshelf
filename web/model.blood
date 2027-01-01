@@ -65,6 +65,14 @@ pub struct OpenInvite { pub id: i64, pub role: str, pub name: str, pub left: i64
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 
+/// What the owner can put back. See `removed.blood` for the meaning of 0.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Removed { pub key: str, pub title: str, pub season: i64, pub episodes: i64, pub episode: i64, pub bytes: u64, pub left: i64 }
+
+/// A part of a show that the owner can remove. `value` is the end of its address.
+@derive(Eq, Show, web.Wire)
+pub struct Part { pub name: str, pub value: str }
+
 /// `used_at` is 0 when the person did not use it yet.
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Passkey { pub id: str, pub name: str, pub used_at: i64 }
@@ -173,6 +181,10 @@ pub enum Ask {
     Limits { person: i64, name: str, limits: Limits }
     /// The age that a film is for.
     Age { item: i64, name: str, age: i64 }
+    /// Asks before a film or episodes go away.
+    Discard { name: str, parts: Vec<Part> }
+    /// Asks before the server deletes the files of a removal.
+    Drop { key: str, name: str }
     /// Asks for the password, before the page shows the picture for the authenticator app.
     Second
     /// Shows the picture, and asks for a code.
@@ -196,6 +208,9 @@ pub enum Job {
     People
     Devices
     Invites
+    Removed
+    /// The film or the episodes went away.
+    Discarded
     Limits { person: i64 }
     Details { id: i64 }
     Subtitles { id: i64 }
@@ -234,6 +249,7 @@ pub struct State {
     pub people: Vec<Person>
     pub devices: Vec<Device>
     pub invites: Vec<OpenInvite>
+    pub removed: Vec<Removed>
     pub passkeys: Vec<Passkey>
     /// This browser can make and use passkeys.
     pub can_passkey: bool
@@ -271,7 +287,7 @@ pub struct State {
     pub waits: Vec<Wait>
 }
 
-pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .StartPasskey { .. } || w.job is .Chosen { .. } }) }
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Discarded || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .StartPasskey { .. } || w.job is .Chosen { .. } }) }
 
 pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
 

@@ -169,6 +169,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Together,
             http.Response.json(200, next)
         },
         UPLOAD_ROUTE | PIECE_ROUTE => answer_upload(req, v)?,
+        REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         VIEWINGS_ROUTE | JOIN_VIEWING_ROUTE | SAY_ROUTE => answer_together(req, v)?,
         _ => answer_account(req, v)?,
@@ -205,6 +206,7 @@ pub layer MediaServer: http.App needs { Together, std.tasks.Tasks, std.sys.Fs, s
         add_limit_routes(mut b)?
         add_passkey_routes(mut b)?
         add_together_routes(mut b)?
+        add_removed_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?

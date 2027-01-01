@@ -54,6 +54,8 @@ test "a person with limits cannot see or play the other films, and cannot go aro
         assert s.call(ask(.Put, "/api/items/$fox/position", ada, "{\"position_ms\":9}")).status == 404
         assert s.call(ask(.Put, at, ada, "{\"age\":-1,\"all\":true}")).status == 403
         assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":0}")).status == 403
+        assert s.call(ask(.Delete, "/api/items/$fox/one", ada, "")).status == 403
+        assert s.call(ask(.Get, "/api/removed", ada, "")).status == 403
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1}")).status == 403
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1,\"secret\":\"$PASSWORD\"}")).status == 204
         assert titles_for(1)? == "Ant Bee Cat Dog Eel Fox"

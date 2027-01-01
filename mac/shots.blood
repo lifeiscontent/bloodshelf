@@ -123,6 +123,22 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
                 bootleg_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
+            for step in [
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-film.png", msg: .Some(.Ask { ask: .Discard { id: film ?? 0 } }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-ask.png", msg: .Some(.Submit) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/remove-gone.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-show.png", msg: .Some(.Ask { ask: .Discard { id: show ?? 0 } }) },
+                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Part { n: 2 }) },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/remove-season.png", msg: .Some(.Submit) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/remove-left.png", msg: .Some(.Account) },
+                bootleg_mac.Step { seconds: 1.5, wheel: 400.0 },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-list.png", msg: .Some(.Do { order: .PutBack { n: 1 } }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-back.png", msg: .Some(.Ask { ask: .Drop { n: 0 } }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-drop.png", msg: .Some(.Submit) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-end.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_LIMITS") is .Some(_) {
             for step in [
                 bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },

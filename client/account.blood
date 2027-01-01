@@ -17,6 +17,10 @@ pub enum Question {
     Limits { id: i64 }
     /// The age that a film is for.
     Age { id: i64 }
+    /// Asks before a film or episodes go away.
+    Discard { id: i64 }
+    /// Asks before the server deletes the removal with this number.
+    Drop { n: u64 }
     /// Shows the code of a new invitation.
     Invited
     /// Asks for the password, and then for a code of the authenticator app.
@@ -30,7 +34,8 @@ pub enum Question {
     Recovery
 }
 
-pub struct Form { pub one: str = "", pub two: str = "", pub note: str = "", pub busy: bool = false }
+/// `part` is the number of the choice on the page that removes a show.
+pub struct Form { pub one: str = "", pub two: str = "", pub note: str = "", pub busy: bool = false, pub part: u64 = 0 }
 
 /// What the server knows about the person who watches, and about their devices.
 pub struct Account {
@@ -45,6 +50,7 @@ pub struct Account {
     pub recovery: Vec<str> = [],
     pub devices: Vec<Device> = [],
     pub invites: Vec<OpenInvite> = [],
+    pub removed: Vec<Removed> = [],
     /// The limits that the owner changes now.
     pub limits: Limits = Limits {},
     /// The new device that the person signs in now.
@@ -69,6 +75,10 @@ pub enum Deed {
     /// -1 is the age that TMDB gives.
     Age { id: i64, age: i64 }
     CancelInvite { id: i64 }
+    /// `part` is `one`, `season` or `show`.
+    Discard { id: i64, part: str }
+    PutBack { key: str, title: str }
+    Drop { key: str }
     /// `id` is the person who gets a new password, or 0 for a new person.
     Invite { guest: bool, id: i64 }
     SignOut { id: i64 }
@@ -85,7 +95,8 @@ priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden:
 priv fn asks_of(s: State, q: Question) -> Asks {
     let name = match q {
         .Unlock { id } | .Pin { id } | .Remove { id } | .Limits { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
-        .Age { id } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
+        .Drop { n } => if n < s.account.removed.len() { name_of_removed(s.account.removed[n]) } else { "" },
+        .Age { id } | .Discard { id } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         _ => "",
     }
     match q {
@@ -101,6 +112,8 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
         .Limits { .. } => Asks { title: "What $name can see", lead: "With an age, they do not see a film whose age nobody knows. You can add the age on the page of the film.", button: "Save", labels: [], hidden: false },
         .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
+        .Discard { .. } => Asks { title: "Remove $name?", lead: "It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.", button: "Remove", labels: [], hidden: false },
+        .Drop { .. } => Asks { title: "Delete $name?", lead: "The server deletes the files now. Nobody can put them back.", button: "Delete", labels: [], hidden: false },
         .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
         .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
@@ -131,7 +144,55 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .Remove { id } => .Some(.Remove { id }),
         .Limits { id } => .Some(.Limit { id, limits: s.account.limits.clone() }),
         .Age { id } => .Some(.Age { id, age: s.account.limits.age }),
+        .Discard { id } => {
+            let all = parts_of(s, id)
+            if all.is_empty() { .Some(.Discard { id, part: "one" }) } else { let p = all[std.num.min(s.form.part, all.len() - 1)]; .Some(.Discard { id: p.id, part: p.part.clone() }) }
+        },
+        .Drop { n } => if n < s.account.removed.len() { .Some(.Drop { key: s.account.removed[n].key.clone() }) } else { .None },
     }
+}
+
+/// A choice of the page that removes a show. `id` is an episode in that part.
+priv struct Part { name: str, id: i64, part: str }
+
+/// There are no choices for a film.
+priv fn parts_of(s: State, id: i64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let .Some(i) = find_item(s.home, id) else { return out }
+    if i.season.is_none() { return out }
+    let .Some(show) = find_show(s.home, id) else { return out }
+    out.push(Part { name: if show.episodes.len() == 1 { "The only episode" } else { "All ${show.episodes.len()} episodes" }, id, part: "show" })
+    let last: i64 = -1
+    for e in show.episodes {
+        let n = e.season ?? 0
+        if n == last { continue }
+        last = n
+        out.push(Part { name: if n == 0 { "Specials" } else { "Season $n" }, id: e.id, part: "season" })
+    }
+    // One season is the same as all episodes.
+    if out.len() == 2 { out.truncate(1) }
+    out
+}
+
+/// The name of a film, an episode, a season or a show that the owner removed.
+priv fn name_of_removed(r: Removed) -> str {
+    if r.episode > 0 { return "${r.title}, season ${r.season}, episode ${r.episode}" }
+    if r.season > 0 { "${r.title}, season ${r.season}" } else { r.title.clone() }
+}
+
+priv fn size_text(bytes: u64) -> str {
+    let mb = bytes / 1_000_000
+    if mb < 1000 { return "${std.num.max(mb, 1)} MB" }
+    if mb < 100_000 { "${mb / 1000}.${mb % 1000 / 100} GB" } else { "${mb / 1000} GB" }
+}
+
+priv fn facts_of_removed(r: Removed) -> str {
+    let out: Vec<str> = []
+    if r.episodes > 1 { out.push("${r.episodes} episodes") }
+    out.push(size_text(r.bytes))
+    let days = std.num.max((r.left + 86_399) / 86_400, 1)
+    out.push(if days == 1 { "deleted tomorrow" } else { "deleted in $days days" })
+    std.text.join(out, ", ")
 }
 
 /// What the account page says after a change.
@@ -144,9 +205,11 @@ pub fn note_of(d: Deed) -> str {
         .Remove { .. } => "The person is removed.",
         .Limit { .. } => "The limits are saved.",
         .CancelInvite { .. } => "The invitation does not work now.",
+        .PutBack { title, .. } => "$title is in your library again.",
+        .Drop { .. } => "The files are deleted.",
         .NoSecond { .. } => "The second step is off.",
         .AddDevice { .. } => "The new device is signed in.",
-        .Invite { .. } | .Age { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -202,6 +265,10 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             if ask == .ConfirmSecond { draw_secret(mut v, s.account.second, wide - inside * 2.0) }
             if ask == .Recovery { draw_recovery(mut v, s.account.recovery) }
             if ask is .Age { .. } { label(mut v, "ages-label", "Age"); draw_ages(mut v, "As TMDB says", [0, 6, 9, 12, 14, 16, 18], s.account.limits.age, wide - inside * 2.0) }
+            if ask is .Discard { id } {
+                let parts = parts_of(s, id)
+                if parts.len() > 1 { label(mut v, "parts-label", "What to remove"); buttons(mut v, "parts", [Button { text: parts[n].name.clone(), msg: .Part { n }, on: n == s.form.part } for n in 0..parts.len()], wide - inside * 2.0) }
+            }
             if ask is .Limits { .. } {
                 label(mut v, "ages-label", "Highest age")
                 draw_ages(mut v, "No limit", [6, 9, 12, 14, 16], s.account.limits.age, wide - inside * 2.0)
@@ -449,6 +516,10 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 let devices: Vec<Row> = [Row { name: d.name.clone(), facts: if d.here { "This device" } else { idle_text(d.idle) }, all: if d.here { [Button { text: "Sign out", msg: .Change }] } else { [Button { text: "Sign out", msg: .Do { order: .SignOut { id: d.id } } }] } } for d in s.account.devices]
                 if devices.len() > 0 { panel(mut v, "Devices", devices, wide, phone) }
                 buttons(mut v, "more-devices", [Button { text: "Add a device", msg: .Ask { ask: .AddDevice } }], wide)
+            }
+            if s.account.role == "owner" && s.account.removed.len() > 0 {
+                let removed = s.account.removed
+                panel(mut v, "Removed", [Row { name: name_of_removed(removed[n]), facts: facts_of_removed(removed[n]), all: [Button { text: "Put back", msg: .Do { order: .PutBack { n } } }, Button { text: "Delete now", msg: .Ask { ask: .Drop { n } } }] } for n in 0..removed.len()], wide, phone)
             }
             let server: Vec<Row> = []
             if !signed { server.push(Row { name: "No sign-in", facts: "Only this computer can use the server. Make an account to invite people and to watch on other devices.", all: [Button { text: "Make your account", msg: .Own }] }) }

@@ -15,7 +15,8 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
             v.div(class: "actions") { v =>
                 draw_play(at, mut v)
                 if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Wrong title?") }
-                    v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }), class: "plain") }
+                    v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }), class: "plain")
+                    v.button("remove", "Remove", .Open(.Discard { name: i.title.clone(), parts: parts_of(i, show) }), class: "plain") }
             }
         }
     }
@@ -27,6 +28,21 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
         v.h2 { v => v.text("More like this") }
         v.ul(class: "row") { v => for w in more { let key = "m${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w) } } }
     }
+}
+
+/// A film has one part.
+priv fn parts_of(i: Item, show: Option<Series>) -> Vec<Part> {
+    let .Some(x) = show else { return [Part { name: "", value: "${i.id}/one" }] }
+    let out: Vec<Part> = [Part { name: if x.episodes.len() == 1 { "The only episode" } else { "All ${x.episodes.len()} episodes" }, value: "${i.id}/show" }]
+    let last: i64 = -1
+    for e in x.episodes {
+        let n = e.season ?? 0
+        if n != last { out.push(Part { name: if n == 0 { "Specials" } else { "Season $n" }, value: "${e.id}/season" }) }
+        last = n
+    }
+    // One season is the same as all episodes.
+    if out.len() == 2 { out.truncate(1) }
+    out
 }
 
 priv fn draw_links(mut v: web.View<Msg>, name: str, links: [(str, str)]) {

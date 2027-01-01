@@ -33,6 +33,7 @@ pub enum Msg {
     /// Asks the server what this person can see.
     Limits(i64)
     CancelInvite(i64)
+    PutBack(str)
     /// Signs in with a passkey.
     UsePasskey
     /// Shows the passkeys in the field for the name. An offer becomes too old, thus the page makes a new one.
@@ -100,7 +101,7 @@ pub fn app() -> web.App<State, Msg, Props> { web.App.from("bootleg", init, draw,
 
 pub fn init(move p: Props) -> State {
     State {
-        route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], invites: [], passkeys: [], can_passkey: false, can_offer: false, offer: .None, about: 0
+        route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], invites: [], removed: [], passkeys: [], can_passkey: false, can_offer: false, offer: .None, about: 0
         details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, shelf: 0, pick: 0, last: 0, turn: 0, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", short: "", ticket: "", problem: "", waits: []
     }
 }
@@ -160,8 +161,9 @@ priv fn stop_offer(mut s: State, mut c: web.Cmds<Msg>) {
     s.offer = .None
 }
 
-/// The devices of the person, and the open invitations of the owner.
+/// The devices of the person, and what the owner can take back.
 priv fn read_devices(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.me.role == "owner" { send(mut s, mut c, .Removed, web.Request.get("/api/removed")) }
     if s.props.state != "in" { return }
     send(mut s, mut c, .Devices, web.Request.get("/api/devices"))
     send(mut s, mut c, .Passkeys, web.Request.get("/api/me/passkeys"))
@@ -321,6 +323,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             send(mut s, mut c, .Invite, web.Request.post_json("/api/invites", NewInvite { role, person }))
         },
         .Limits(person) => send(mut s, mut c, .Limits { person }, web.Request.get("/api/people/$person/limits")),
+        .PutBack(key) => send(mut s, mut c, .Change, web.Request.post_json("/api/removed/$key", Knock {})),
         .CancelInvite(id) => send(mut s, mut c, .Change, web.Request.delete("/api/invites/$id")),
         .UsePasskey => {
             s.problem = ""
@@ -396,6 +399,8 @@ priv fn reply(mut s: State, mut c: web.Cmds<Msg>, f: web.Form) {
             send(mut s, mut c, .Change, web.Request.put_json("/api/people/$person/limits", NewLimits { age: number(field(f, "age")), all: sees.len() == limits.libraries.len(), sees }))
         },
         .Age { item, .. } => send(mut s, mut c, .Change, web.Request.put_json("/api/items/$item/age", NewAge { age: number(field(f, "age")) })),
+        .Discard { parts, .. } => send(mut s, mut c, .Discarded, web.Request.delete("/api/items/${if parts.len() == 1 { parts[0].value.clone() } else { field(f, "part") }}")),
+        .Drop { key, .. } => send(mut s, mut c, .Change, web.Request.delete("/api/removed/$key")),
         .Invite { .. } | .Recovery { .. } => shut(mut s, mut c),
     }
 }
@@ -437,7 +442,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
                 return
             }
             // The page is complete without these.
-            if !(job is .OfferPasskeys || job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Passkeys) { s.problem = why.message.clone() }
+            if !(job is .OfferPasskeys || job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Removed || job is .Passkeys) { s.problem = why.message.clone() }
             if why.code == "need_code" {
                 // The first answer only asks for the code. It is not a problem.
                 if !s.second { s.problem = "" }
@@ -459,11 +464,19 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         .Me => if r.json<Me>() is .Ok(m) {
             let first = s.me.role.is_empty()
             s.me = m.clone()
-            if first && s.route == .Account && m.role == "owner" { send(mut s, mut c, .Invites, web.Request.get("/api/invites")) }
+            if first && s.route == .Account && m.role == "owner" {
+                send(mut s, mut c, .Invites, web.Request.get("/api/invites"))
+                send(mut s, mut c, .Removed, web.Request.get("/api/removed"))
+            }
         },
         .People => if r.json<Vec<Person>>() is .Ok(p) { s.people = p.clone() },
         .Devices => if r.json<Vec<Device>>() is .Ok(d) { s.devices = d.clone() },
         .Invites => if r.json<Vec<OpenInvite>>() is .Ok(i) { s.invites = i.clone() },
+        .Removed => if r.json<Vec<Removed>>() is .Ok(x) { s.removed = x.clone() },
+        .Discarded => {
+            shut(mut s, mut c)
+            c.navigate(address_of(.Home))
+        },
         .Passkeys => if r.json<Vec<Passkey>>() is .Ok(p) { s.passkeys = p.clone() },
         .StartPasskey { new } => {
             let _ = if new { c.passkey_create(r.text()) } else { c.passkey_get(r.text()) }

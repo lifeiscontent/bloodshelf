@@ -67,6 +67,8 @@ pub enum Msg {
     /// The age on the page `Form`, and a library that changes between seen and not seen.
     Age { age: i64 }
     See { n: u64 }
+    /// The part of a show on the page `Form`.
+    Part { n: u64 }
     Account
     /// Opens the page `Form`.
     Ask { ask: Question }
@@ -98,7 +100,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
+pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -659,6 +661,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Two { text } => { s.form.two = text.clone() },
         .Submit => submit(mut s),
         .Age { age } => { s.account.limits.age = age },
+        .Part { n } => { s.form.part = n },
         .See { n } => { if n < s.account.limits.libraries.len() { s.account.limits.libraries[n].seen = !s.account.limits.libraries[n].seen } },
         .People | .Account => {
             leave_pages(mut s)

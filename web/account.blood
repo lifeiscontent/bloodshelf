@@ -131,7 +131,7 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-        if owner { draw_people(s, mut v); draw_invites(s, mut v) }
+        if owner { draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v) }
         if s.props.state == "in" { draw_safety(s, mut v) }
     }
 }
@@ -177,6 +177,32 @@ priv fn draw_invites(s: State, mut v: web.View<Msg>) {
                     v.span(class: "facts") { v => v.text(left_words(i.left)) }
                 }
                 v.button("cancel", "Cancel", .CancelInvite(i.id), class: "small", label: "Cancel this invitation", disabled: s.is_busy())
+            }
+        }
+    }
+}
+
+priv fn size_words(bytes: u64) -> str {
+    let mb = bytes / 1_000_000
+    if mb < 1000 { return "${std.num.max(mb, 1)} MB" }
+    if mb < 100_000 { "${mb / 1000}.${mb % 1000 / 100} GB" } else { "${mb / 1000} GB" }
+}
+
+/// What the owner can put back.
+priv fn draw_removed(s: State, mut v: web.View<Msg>) {
+    if s.removed.is_empty() { return }
+    v.h2 { v => v.text("Removed") }
+    v.ul(class: "list") { v =>
+        for r in s.removed {
+            let name = if r.episode > 0 { "${r.title}, season ${r.season}, episode ${r.episode}" } else if r.season > 0 { "${r.title}, season ${r.season}" } else { r.title.clone() }
+            let days = std.num.max((r.left + 86_399) / 86_400, 1)
+            v.li(key: r.key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(name) }
+                    v.span(class: "facts") { v => v.text("${if r.episodes > 1 { "${r.episodes} episodes, " } else { "" }}${size_words(r.bytes)}, deleted ${if days == 1 { "tomorrow" } else { "in $days days" }}") }
+                }
+                let back = "Put back $name"; v.button("back", "Put back", .PutBack(r.key.clone()), class: "small", label: back, disabled: s.is_busy())
+                let drop = "Delete $name now"; v.button("drop", "Delete now", .Open(.Drop { key: r.key.clone(), name: name.clone() }), class: "small", label: drop)
             }
         }
     }
@@ -330,6 +356,25 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.p { v => v.text("People with a lower limit do not see it.") }
                     draw_ages(mut v, "Age", "As TMDB says", [0, 6, 9, 12, 14, 16, 18], age)
                     "Save"
+                },
+                .Discard { name, parts } => {
+                    v.h2 { v => v.text("Remove $name?") }
+                    v.p { v => v.text("It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.") }
+                    if parts.len() > 1 {
+                        v.label { v =>
+                            v.text("What to remove")
+                            v.select { v =>
+                                v.attr("name", "part")
+                                for n in 0..parts.len() { v.option(parts[n].value, parts[n].name, n == 0) }
+                            }
+                        }
+                    }
+                    "Remove"
+                },
+                .Drop { name, .. } => {
+                    v.h2 { v => v.text("Delete $name?") }
+                    v.p { v => v.text("The server deletes the files now. Nobody can put them back.") }
+                    "Delete"
                 },
                 .Second => {
                     v.h2 { v => v.text("Add a second step") }

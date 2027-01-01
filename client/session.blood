@@ -50,6 +50,8 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
     match move a {
         .Home { home } => {
             take_home(mut s, move home)
+            // The page of a film that is gone has nothing to show.
+            s.pages.retain({ p => match p { .Details { id } | .Show { id } | .Match { id } => find_item(s.home, id).is_some(), _ => true } })
             let new = !s.loaded
             s.loaded = true
             s.sign = Sign { address: l.to.address.clone() }
@@ -88,6 +90,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.devices = move devices
             s.account.invites = move invites
         },
+        .Removed { list } => { s.account.removed = move list },
         .Limits { id, limits } => {
             // The person can leave the page while the server answers.
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account {
@@ -100,7 +103,8 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
             s.account.note = note_of(deed)
             s.account.code = move code
-            if deed is .Age { .. } { l.ask(.Home) }
+            if deed is .Age { .. } || deed is .Discard { .. } || deed is .PutBack { .. } { l.ask(.Home) }
+            if deed is .PutBack { .. } || deed is .Drop { .. } { l.ask(.Removed) }
             if deed is .Invite { guest, id } {
                 s.account.code_for = if find_person(s, id) is .Some(p) { "This code gives ${p.name} a new password." } else if guest { "This code adds a guest, who sees only themselves." } else { "This code adds a person to your home." }
                 s.pages.push(.Form { ask: .Invited })
@@ -324,6 +328,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         .Account => {
             l.ask(.People)
             if s.account.state == "in" { l.ask(.Devices) }
+            if s.account.role == "owner" { l.ask(.Removed) }
             .Nothing
         },
         .Submit => {
@@ -344,6 +349,10 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Limits { id } => {
             l.ask(.Limits { id })
+            .Nothing
+        },
+        .PutBack { n } => {
+            if n < s.account.removed.len() { let r = s.account.removed[n]; l.ask(.Do { deed: .PutBack { key: r.key.clone(), title: name_of_removed(r) } }) }
             .Nothing
         },
         .CancelInvite { id } => {

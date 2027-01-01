@@ -67,6 +67,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.
+- The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the films directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
