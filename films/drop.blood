@@ -1,0 +1,303 @@
+/// Drop. One drop fills one vial, one vial fills a row, and a wall of vials plays the music.
+/// The score is drop.saw, made with Bonesaw at 90 BPM. One scene unit is 100 mm.
+namespace bloodshot.drop
+
+priv const TITLE: str = "Drop"
+priv const WAV: str = "target/drop.wav"
+priv const BANDS: u64 = 11
+priv const ROWS: u64 = 6
+/// The bands are measured this many times in a second.
+priv const RATE: u64 = 60
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(90.0) }
+priv fn beat_of(t_ns: u64) -> f32 { bloodshot.secs(t_ns) * 1.5 }
+
+/// The glass: a closed solid with a round bottom and a soft lip.
+priv fn tube() -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    for i in 0..13 {
+        let a = i.to_f32() / 12.0 * 1.5708
+        path.push(p(0.5 * std.f32.sin(a), 0.5 - 0.5 * std.f32.cos(a)))
+    }
+    path.push(p(0.5, 1.6))
+    path.push(p(0.5, 2.9))
+    path.push(p(0.545, 2.97))
+    path.push(p(0.56, 3.02))
+    path.push(p(0.545, 3.06))
+    path.push(p(0.50, 3.07))
+    path.push(p(0.455, 3.04))
+    path.push(p(0.44, 2.96))
+    path.push(p(0.44, 1.6))
+    for i in 0..13 {
+        let a = (12 - i).to_f32() / 12.0 * 1.5708
+        path.push(p(0.44 * std.f32.sin(a), 0.5 - 0.44 * std.f32.cos(a)))
+    }
+    bloodshot.Mesh3D.lathe(path, 96)
+}
+
+/// The round bottom of the blood. It is open at the top, where the column or the surface closes it.
+priv fn bulb() -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    for i in 0..13 {
+        let a = i.to_f32() / 12.0 * 1.5708
+        path.push(p(0.428 * std.f32.sin(a), 0.5 - 0.428 * std.f32.cos(a)))
+    }
+    path.push(p(0.428, 0.53))
+    bloodshot.Mesh3D.lathe(path, 72)
+}
+
+/// The surface: it climbs a little at the glass.
+priv fn surface() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([p(0.428, -0.02), p(0.428, 0.045), p(0.40, 0.02), p(0.34, 0.005), p(0.2, 0.0), p(0.0, 0.0)], 72)
+}
+
+@derive(Copy)
+pub struct Lab {
+    priv tube: bloodshot.MeshId
+    priv bulb: bloodshot.MeshId
+    priv column: bloodshot.MeshId
+    priv surface: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+pub struct Rig { pub lab: Lab, pub bands: Vec<f32>, pub title_w: f32 }
+
+/// How strong each band of the music is, from 0 to 1, for the vials of the wall.
+priv fn measure(sound: audio.Buffer) -> Vec<f32> {
+    let hz: [f32; 11] = [45.0, 75.0, 120.0, 200.0, 330.0, 550.0, 900.0, 1500.0, 2600.0, 4800.0, 9000.0]
+    let hop = 48000 / RATE
+    let count = sound.frames() / hop
+    let out: Vec<f32> = Vec.filled(count * BANDS, 0.0)
+    for b in 0..BANDS {
+        let f = audio.CytomicSvf.new(hz[b], 2.2)
+        let level: f32 = 0.0
+        let top: f32 = 0.0001
+        for k in 0..count {
+            let peak: f32 = 0.0
+            for i in k * hop..(k + 1) * hop {
+                let x = (sound.samples[i * 2] + sound.samples[i * 2 + 1]) * 0.5
+                peak = std.f32.max(peak, std.f32.abs(f.step(.BandPass, x)))
+            }
+            // A vial fills fast and drains slowly.
+            level = if peak > level { level + (peak - level) * 0.55 } else { level * 0.93 }
+            out[k * BANDS + b] = level
+            top = std.f32.max(top, level)
+        }
+        for k in 0..count { out[k * BANDS + b] = std.f32.pow(out[k * BANDS + b] / top, 0.75) }
+    }
+    out
+}
+
+priv fn band(r: Rig, b: u64, t: f32) -> f32 {
+    let count = r.bands.len() / BANDS
+    if count < 2 || t <= 0.0 { return 0.0 }
+    let at = std.f32.min(t * RATE.to_f32(), (count - 2).to_f32())
+    let k = at.to_u64()
+    let part = at - k.to_f32()
+    r.bands[k * BANDS + b] * (1.0 - part) + r.bands[(k + 1) * BANDS + b] * part
+}
+
+priv fn blood() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.52, 0.007, 0.014), roughness: 0.16, base_ior: 1.36, clearcoat: 0.9, coat_roughness: 0.03, coat_ior: 1.36, coat_color: v(1.0, 1.0, 1.0) }
+}
+
+priv fn glass() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.0, ior: 1.5, transmission: 1.0, sigma_a: v(0.10, 0.03, 0.035), transparent_shadows: true }
+}
+
+/// One vial. `level` is the height of the blood, and 0 is empty.
+priv fn vial(l: Lab, mut s: bloodshot.Scene3D, at: bloodshot.V3, level: f32) {
+    s.instance(l.tube, bloodshot.Transform3D.at(at), glass())
+    if level < 0.02 { return }
+    let low = std.f32.min(level, 0.5)
+    if level < 0.5 {
+        // The first blood lies in the round bottom.
+        let k = std.f32.sqrt(std.f32.max(low * (1.0 - low), 0.01)) * 2.0
+        s.instance(l.bulb, bloodshot.Transform3D.at(at.add(v(0.0, 0.072 * (1.0 - low * 2.0), 0.0))).scaled(k, low * 2.0, k), blood())
+        s.instance(l.surface, bloodshot.Transform3D.at(at.add(v(0.0, low + 0.072 * (1.0 - low * 2.0), 0.0))).scaled(k, 1.0, k), blood())
+        return
+    }
+    s.instance(l.bulb, bloodshot.Transform3D.at(at), blood())
+    if level > 0.52 { s.instance(l.column, bloodshot.Transform3D.at(at.add(v(0.0, 0.5 + (level - 0.5) * 0.5, 0.0))).scaled(1.0, level - 0.5, 1.0), blood()) }
+    s.instance(l.surface, bloodshot.Transform3D.at(at.add(v(0.0, level, 0.0))), blood())
+}
+
+/// A level after hits, with a small bounce at each one. `hits` are beats.
+priv fn level_at(beat: f32, hits: [f32], first: f32, step: f32) -> f32 {
+    let level = first
+    for h in hits {
+        if beat < h { continue }
+        let u = (beat - h) / 1.5
+        level += step * (1.0 - std.f32.exp(-9.0 * u) * std.f32.cos(17.0 * u))
+    }
+    level
+}
+
+/// A drop that lands at a beat, and the small drops that it throws.
+priv fn drop(l: Lab, mut s: bloodshot.Scene3D, at: bloodshot.V3, level: f32, beat: f32, hit: f32, size: f32) {
+    let wait = (hit - beat) / 1.5
+    let fall: f32 = 0.46
+    if wait > 0.0 && wait < fall {
+        let u = 1.0 - wait / fall
+        let y = 7.4 + (level - 7.4) * u * u
+        // Speed pulls the drop into a long shape.
+        let long = 1.0 + 0.9 * u
+        s.instance(l.ball, bloodshot.Transform3D.at(v(at.x, at.y + y + size * long, at.z)).scaled(size / std.f32.sqrt(long), size * long, size / std.f32.sqrt(long)), blood())
+    }
+    let after = -wait
+    if after > 0.0 && after < 0.42 {
+        for i in 0..7 {
+            let a = i.to_f32() * 0.8976 + hit
+            let out = 0.62 + 0.16 * std.f32.sin(hit * 3.1 + i.to_f32() * 2.3)
+            let up = 2.1 + 0.8 * std.f32.sin(hit * 1.7 + i.to_f32() * 4.1)
+            let y = up * after - 5.4 * after * after
+            if y < -0.03 { continue }
+            let reach = std.f32.min(out * after, 0.36)
+            let r = size * (0.24 + 0.09 * std.f32.sin(i.to_f32() * 1.9))
+            s.instance(l.ball, bloodshot.Transform3D.at(at.add(v(reach * std.f32.cos(a), level + y, reach * std.f32.sin(a)))).scaled(r, r, r), blood())
+        }
+    }
+}
+
+priv fn apart(a: bloodshot.V3, b: bloodshot.V3) -> f32 {
+    let d = a.sub(b)
+    std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+}
+
+priv fn glide(u: f32) -> f32 { bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.35, y1: 0.0, x2: 0.25, y2: 1.0 }, ui.clamp01(u)) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+priv fn camera(beat: f32) -> bloodshot.Camera3D {
+    if beat < 16.0 {
+        // A slow push toward one vial.
+        let u = beat / 16.0
+        let eye = v(mix(2.5, 1.1, u), mix(2.9, 2.35, u), mix(8.6, 6.2, u))
+        let aim = v(0.0, mix(1.9, 1.55, u), 0.0)
+        return bloodshot.Camera3D.photograph(eye, aim, apart(aim, eye) - 0.35, 0.24, 0.50, 2.8)
+    }
+    if beat < 32.0 {
+        // Along the row, close to the table.
+        let u = (beat - 16.0) / 16.0
+        let x = mix(-3.6, 3.4, u)
+        let eye = v(x + 1.4, 1.25, 6.4)
+        return bloodshot.Camera3D.photograph(eye, v(x, 1.55, 0.0), 6.3, 0.24, 0.46, 2.8)
+    }
+    // Back and up, until the wall fills the picture.
+    let u = glide((beat - 32.0) / 11.0)
+    let eye = v(mix(-1.2, 0.0, u), mix(2.4, 10.2, u), mix(4.6, 15.6, u))
+    // At the end the camera looks up a little and makes room for the title.
+    let aim = v(mix(0.3, 0.0, u), mix(1.5, 0.55, u) + 1.2 * glide((beat - 40.0) / 6.0), mix(-2.5, -3.9, u))
+    bloodshot.Camera3D.photograph(eye, aim, mix(5.2, 17.5, u), 0.24, mix(0.34, 0.40, u), mix(2.8, 8.0, u))
+}
+
+priv fn expose(r: Rig, mut s: bloodshot.Scene3D, t: f32, shutter: f32) {
+    let l = r.lab
+    let beat = t * 1.5
+    let wall = beat >= 32.0
+    s.begin_shutter(camera(beat), camera(std.f32.min(beat + shutter * 1.5, if beat < 16.0 { 15.999 } else if beat < 32.0 { 31.999 } else { 99.0 })), bloodshot.Trace3D {
+        spp: 16u32, bounces: 10u32, sample_key: .Some(77u64), split_glass: true
+        environment: v(0.006, 0.013, 0.015), zenith: v(0.012, 0.030, 0.034), exposure: 1.0, filter_glossy: 0.6
+    })
+    s.instance(l.floor, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.014, 0.034, 0.039), roughness: 0.28, clearcoat: 0.35, coat_roughness: 0.12 })
+    let up = v(0.0, 1.0, 0.0)
+    if !wall {
+        let target = camera(beat).target
+        let x = if beat < 16.0 { 0.0 } else { target.x }
+        // Two tall strips draw the edges of the glass, and a wide one behind gives the blood its color.
+        s.area_light(l.card, v(x - 4.6, 3.2, -0.6), v(x, 1.5, 0.0), up, 1.1, 5.2, v(150.0, 176.0, 178.0))
+        s.area_light(l.card, v(x + 4.4, 3.4, -2.2), v(x, 1.5, 0.0), up, 0.8, 4.8, v(150.0, 120.0, 92.0))
+        s.area_light(l.card, v(x - 0.6, 7.2, 3.4), v(x, 1.0, 0.0), v(0.0, 0.0, -1.0), 3.2, 1.6, v(120.0, 113.0, 103.0))
+    } else {
+        let target = v(0.0, 0.8, -3.6)
+        s.area_light(l.card, v(-17.0, 12.5, -1.5), target, up, 4.0, 11.0, v(2100.0, 2460.0, 2500.0))
+        s.area_light(l.card, v(17.0, 12.5, -1.0), target, up, 3.4, 11.0, v(2300.0, 1800.0, 1340.0))
+        s.area_light(l.card, v(0.0, 13.0, 1.0), target, v(0.0, 0.0, -1.0), 9.0, 3.4, v(620.0, 590.0, 540.0))
+    }
+    if beat < 16.0 {
+        let hits: [f32; 7] = [4.0, 8.0, 10.0, 12.0, 13.0, 14.0, 15.0]
+        let level = level_at(beat, hits[0..], 0.0, 0.3)
+        vial(l, mut s, v(0.0, 0.0, 0.0), level)
+        for h in hits { drop(l, mut s, v(0.0, 0.0, 0.0), std.f32.max(level, 0.1), beat, h, 0.135) }
+        return
+    }
+    if !wall {
+        for n in 0..6 {
+            let hits: Vec<f32> = []
+            // Each bar starts one vial later than the bar before it.
+            for bar in 0..4 { for k in 0..4 { if bar * 2 / 3 + k == n { hits.push(16.0 + (bar * 4 + k).to_f32()) } } }
+            let at = v((n.to_f32() - 2.5) * 1.55, 0.0, 0.0)
+            let level = level_at(beat, hits, 0.28, 0.48)
+            vial(l, mut s, at, level)
+            for h in hits { drop(l, mut s, at, level, beat, h, 0.135) }
+        }
+        return
+    }
+    // The first row plays the music now. Each row behind it plays what the row before it played.
+    let hush = glide((beat - 44.0) / 2.0)
+    for row in 0..ROWS {
+        for b in 0..BANDS {
+            // The low sound is in the middle.
+            let side = (b + 1) / 2
+            let x = if b % 2 == 0 { side.to_f32() } else { -side.to_f32() }
+            let sound = band(r, b, t - row.to_f32() * 0.11)
+            let level = mix(0.16 + 2.5 * sound, 1.35, hush)
+            vial(l, mut s, v(x * 1.42, 0.0, -1.5 * row.to_f32()), std.f32.clamp(level, 0.12, 2.75))
+        }
+    }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let beat = beat_of(sample.t_ns)
+        view.stack("film", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut view =>
+            expose(r, mut stage.scene3d, t, stage.shutter_s)
+            let dark = 1.0 - bloodshot.ramp(sample.t_ns, 0, bloodshot.ms(1400))
+            let end = bloodshot.ramp(sample.t_ns, clock().beat_ns(49), bloodshot.ms(2200))
+            let show = bloodshot.ramp(sample.t_ns, clock().beat_ns(44), bloodshot.ms(700)) * (1.0 - end)
+            let black = std.f32.max(std.f32.max(dark, end), 0.2 * bloodshot.ramp(sample.t_ns, clock().beat_ns(44), bloodshot.ms(900)))
+            if black > 0.001 {
+                let _ = bloodshot.draw_panel(mut view, "black", ui.Rect.new(0.0, 0.0, 960.0, 540.0), bloodshot.PanelSpec { fill: ui.Color.srgb(3u8, 9u8, 11u8, black) })
+            }
+            if beat >= 44.0 {
+                bloodshot.draw_text(mut view, mut stage, "title", TITLE, bloodshot.TextSpec { x: 480.0 - r.title_w * 0.5, y: 40.0, size_pt: 96.0, face: ui.FACE_BOLD, ink: ui.Color.srgb(255u8, 253u8, 245u8, show) })
+            }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { log_contrast: 1.06, bloom_threshold: 1.3, bloom_intensity: 0.05, bloom_radius_px: 22.0, vignette: 0.22 })
+        }
+    }
+}
+
+priv fn build() -> bloodshot.Scene<Rig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let lab = Lab {
+        tube: g.add(tube()), bulb: g.add(bulb()), surface: g.add(surface())
+        column: g.add(bloodshot.Mesh3D.cylinder(0.428, 1.0, 72, false)), ball: g.add(bloodshot.Mesh3D.sphere(1.0, 32))
+        floor: g.add(bloodshot.Mesh3D.cyclorama(90.0, 30.0, -26.0, 8.0, 30.0)), card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let bytes: Vec<u8> = std.sys.Fs.read(WAV) catch { _ => [] }
+    let heard = bytes.len() > 0
+    let bands: Vec<f32> = if heard { measure(audio.decode_wav(bytes) catch { _ => audio.Buffer.silent(48000u32, 0) }) } else { [] }
+    let c = clock()
+    let seq = bloodshot.Seq.new()
+    let marks: [(str, u64); 5] = [("One", 0), ("Row", 16), ("Wall", 32), ("Title", 44), ("End", 54)]
+    for (name, at) in marks {
+        seq.seek(c.beat_ns(at))
+        let _ = seq.beat(name)
+    }
+    bloodshot.Scene<Rig> {
+        title: TITLE, duration_ns: c.beat_ns(54), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(30u32), deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Rig { lab, bands, title_w: bloodshot.exact_advance(TITLE, 96.0, ui.FACE_BOLD) }, geometry: move g
+        cuts: [c.beat_ns(16), c.beat_ns(32)], audio: if heard { [bloodshot.AudioClip.single(WAV)] } else { [] }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(build()?) } catch { e => { std.sys.Stdio.eprintln("Drop: ${e.detail}"); 1u8 } }
+    }
+}

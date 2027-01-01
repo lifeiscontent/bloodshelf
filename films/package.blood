@@ -1,0 +1,3 @@
+/// The films that show what Bloodshot and Bonesaw can do. Bloodshot compiles them: see render.sh.
+/// This file only keeps them out of the package of the server.
+Package { name: "films" }
