@@ -271,8 +271,8 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
     let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else { s.wall_at }
     let low = match top {
-        .Some(.Details { id }) => w.scroll_of(details_place(id)) > 60.0,
-        .Some(.Show { id }) => w.scroll_of(details_place(id)) > 60.0,
+        .Some(.Details { id }) => w.scroll_of(details_place(s, id)) > 60.0,
+        .Some(.Show { id }) => w.scroll_of(details_place(s, id)) > 60.0,
         _ => false,
     }
     if low != s.low {

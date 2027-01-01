@@ -1,6 +1,6 @@
 # Design
 
-Bootleg looks like a shelf of films at home. All apps use the same rules. The values are in `client/look.blood` for the Mac and the iPhone, and in `web/style.blood` for the web.
+Bootleg looks like a shelf of films at home. All apps use the same rules. The values are in `client/look.blood` for the Mac, the iPhone and the iPad, and in `web/style.blood` for the web.
 
 ## Ideas
 

@@ -49,7 +49,7 @@ final class Walk: XCTestCase {
         picture("tonight")
 
         // A finger moves the shelf. A tap on a name shows a different shelf.
-        touch("Just added")
+        touch("Everything")
         sleep(2)
         picture("shelf")
         drag((0.8, 0.9), (0.2, 0.9))
@@ -92,7 +92,7 @@ final class Walk: XCTestCase {
         picture("details")
         // The finger starts on the button.
         drag((0.5, 0.62), (0.5, 0.2))
-        XCTAssertTrue(part("More like this").exists)
+        XCTAssertTrue(part("Ridley Scott").exists)
         sleep(1)
         picture("more")
 
@@ -103,6 +103,43 @@ final class Walk: XCTestCase {
         touch("You", whole: true)
         sleep(1)
         picture("you")
+    }
+
+    /// The pages on an iPad, upright and on its side. The server is the one of `testWalk`.
+    func testTablet() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        picture("pad-start")
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        XCTAssertTrue(part("Keep watching").waitForExistence(timeout: 15))
+        for (name, side) in [("upright", UIDeviceOrientation.portrait), ("side", .landscapeLeft)] {
+            XCUIDevice.shared.orientation = side
+            sleep(3)
+            touch("Tonight")
+            sleep(2)
+            picture("pad-\(name)-1-tonight")
+            drag((0.8, 0.93), (0.3, 0.93))
+            picture("pad-\(name)-2-slid")
+            touch("Library")
+            sleep(2)
+            picture("pad-\(name)-3-library")
+            touch("The Wire", whole: true)
+            sleep(2)
+            picture("pad-\(name)-4-show")
+            drag((0.5, 0.85), (0.5, 0.3))
+            picture("pad-\(name)-5-episodes")
+            touch("Play episode 1")
+            sleep(6)
+            picture("pad-\(name)-6-player")
+            press("Close Button")
+            sleep(2)
+            drag((0.005, 0.5), (0.6, 0.5))
+            touch("You", whole: true)
+            sleep(1)
+            picture("pad-\(name)-7-you")
+        }
+        XCUIDevice.shared.orientation = .portrait
     }
 
     /// A person uses an invitation, signs out and signs in again. The server at localhost:8668 must have an

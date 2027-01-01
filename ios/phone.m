@@ -258,6 +258,8 @@ void media_phone_play(const uint8_t *address, size_t address_length, const uint8
 
 void media_phone_steer(float rate, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown steer:rate to:to_ms]; }); }
 
+bool media_phone_is_tablet(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
+
 void media_phone_note(const uint8_t *words, size_t length) {
     NSString *note = text(words, length);
     dispatch_async(dispatch_get_main_queue(), ^{ [shown show:note]; });

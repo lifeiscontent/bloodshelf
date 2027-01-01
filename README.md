@@ -32,7 +32,7 @@ sh scripts/build.sh
 ./bootleg ~/Movies
 ```
 
-Then open `http://localhost:8666`, or use the app for the Mac or the iPhone.
+Then open `http://localhost:8666`, or use the app for the Mac, the iPhone or the iPad.
 
 To use other devices, add `--lan`. The server then shows a setup code. Use the code to make your account, which owns the server. Without a certificate, the connection has no encryption. Then use it only on a network that you trust.
 
@@ -63,7 +63,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - The server measures how fast its processor is, and offers only the qualities that it can make while the film plays. A server with one slow core sends the films as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues a film where you stopped, and plays the next episode.
-- In the apps for the Mac and the iPhone, people in different places can watch a film together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
+- In the apps for the Mac, the iPhone and the iPad, people in different places can watch a film together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.
@@ -79,12 +79,12 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 
 ```
 sh scripts/bundle-mac.sh DIRECTORY      makes Bootleg.app for the Mac
-sh scripts/bundle-ios.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
+sh scripts/bundle-ios.sh DIRECTORY      makes Bootleg.app for the simulators of iPhone and iPad
 ```
 
 `scripts/release-mac.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
 
-The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity. [docs/DESIGN.md](docs/DESIGN.md) tells how the pages look and why.
+The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone or iPad needs your own signing identity. [docs/DESIGN.md](docs/DESIGN.md) tells how the pages look and why.
 
 ## What it cannot do yet
 

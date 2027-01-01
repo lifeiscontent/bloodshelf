@@ -107,8 +107,8 @@ priv fn draw_tonight(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             stage_words(mut v, w.name, if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, shorten(one_line(plot), if phone { 96 } else if size.h < 600.0 { 0 } else { 230 }), size)
         }
         v.row("actions", ui.Box { gap: 8.0, pad: insets(side, 20.0, side, 0.0) }) { mut v =>
-            button_as(mut v, "play", "play.fill", play_word(i), .Main, if phone { .Fill } else { .Hug }, if phone { 48.0 } else { 40.0 }, .Play { id: i.id, fresh: false })
-            button_as(mut v, "more", "", if w.show { "Episodes" } else { "Details" }, .Other, .Hug, if phone { 48.0 } else { 40.0 }, .Pick { id: w.id })
+            button_as(mut v, "play", "play.fill", play_word(i), .Main, if phone { .Fill } else { .Hug }, button_height(s, size), .Play { id: i.id, fresh: false })
+            button_as(mut v, "more", "", if w.show { "Episodes" } else { "Details" }, .Other, .Hug, button_height(s, size), .Pick { id: w.id })
         }
         shelf_names(mut v, s, at.0, size)
         shelf(mut v, s, at, size)

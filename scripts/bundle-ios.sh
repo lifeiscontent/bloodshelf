@@ -1,11 +1,12 @@
 #!/bin/sh
-# Makes the app for the iPhone simulator. Usage: `sh scripts/bundle-ios.sh DIRECTORY`.
-# For a real iPhone: `sh scripts/bundle-ios.sh DIRECTORY phone`. That app has no signature.
+# Makes the app for the simulators of iPhone and iPad. Usage: `sh scripts/bundle-ios.sh DIRECTORY`.
+# For a real iPhone or iPad: `sh scripts/bundle-ios.sh DIRECTORY phone`. That app has no signature.
 set -eu
 mkdir -p "$1"
 to=$(cd "$1" && pwd)
 kind=${2:-simulator}
 cd "$(dirname "$0")/../ios"
+version=${BOOTLEG_VERSION:-$(cat ../VERSION)}
 app="$to/Bootleg.app"
 ui=${BLOOD_UI:-$HOME/GitHub/anomalyco/blood/pkg/ui}
 work=$(mktemp -d)
@@ -28,9 +29,14 @@ xcrun --sdk $sdk clang -target $clang -fobjc-arc "$work"/*.o "$work/app.a" -o "$
 cp ../fonts/*.ttf ../fonts/OFL.txt "$app/"
 (cd .. && blood build bootleg_mac.icon.main -o "$work/icon")
 "$work/icon" "$work/icon.png"
-for size in 120 180; do sips -z $size $size "$work/icon.png" --out "$app/icon$size.png" >/dev/null; done
-mv "$app/icon120.png" "$app/icon@2x.png"
-mv "$app/icon180.png" "$app/icon@3x.png"
+# The App Store takes only an icon from a catalogue.
+mkdir -p "$work/Icon.xcassets/AppIcon.appiconset"
+sips -z 1024 1024 "$work/icon.png" --out "$work/Icon.xcassets/AppIcon.appiconset/icon.png" >/dev/null
+echo '{"info":{"author":"xcode","version":1}}' >"$work/Icon.xcassets/Contents.json"
+echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' \
+    >"$work/Icon.xcassets/AppIcon.appiconset/Contents.json"
+xcrun actool "$work/Icon.xcassets" --compile "$app" --app-icon AppIcon --platform $sdk --target-device iphone --target-device ipad \
+    --minimum-deployment-target 17.4 --output-partial-info-plist "$work/icon.plist" >"$work/actool.log" || { cat "$work/actool.log" >&2; exit 1; }
 cat >"$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -40,18 +46,18 @@ cat >"$app/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>app.bootleg.phone</string>
 <key>CFBundleExecutable</key><string>bootleg</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>${BOOTLEG_BUILD_NUMBER:-1}</string>
 <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
-<key>CFBundleIconFiles</key><array><string>icon</string></array>
 <key>MinimumOSVersion</key><string>17.4</string>
 <key>LSRequiresIPhoneOS</key><true/>
-<key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UILaunchScreen</key><dict/>
 <key>UIAppFonts</key><array><string>BootlegTitle-Bold.ttf</string><string>BootlegText-Bold.ttf</string><string>BootlegText-Medium.ttf</string><string>BootlegText-Regular.ttf</string></array>
 <key>UIUserInterfaceStyle</key><string>Dark</string>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+<key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Bootleg plays films from the media server in your home.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>UIApplicationSceneManifest</key><dict>
@@ -62,5 +68,6 @@ cat >"$app/Info.plist" <<PLIST
 </dict></array></dict></dict>
 </dict></plist>
 PLIST
+/usr/libexec/PlistBuddy -c "Merge $work/icon.plist" "$app/Info.plist" >/dev/null
 [ "$kind" = phone ] || codesign --force --sign - "$app" 2>/dev/null
 echo "ok: $app"

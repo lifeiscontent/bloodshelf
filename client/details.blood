@@ -2,7 +2,8 @@
 namespace bootleg_client
 
 /// Each film has its own place, thus a new page starts at the top.
-pub fn details_place(id: i64) -> ui.Id { ui.key("root").child("details-$id") }
+pub fn details_place(s: State, id: i64) -> ui.Id { ui.key("root").child(details_key(s, id)) }
+priv fn details_key(s: State, id: i64) -> str { "details-$id-${s.visits.get(id) ?? 0}" }
 
 priv fn age_word(i: Item) -> str { if i.age < 0 { "Add an age" } else { "Wrong age?" } }
 
@@ -16,7 +17,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
     let play = if show is .Some(x) { next_of(s.home, x) } else { i.clone() }
     let plot = one_line(plot_of(s, id))
     backdrop(mut v, s, id, size)
-    let key = "details-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+    let key = details_key(s, id); v.scroll(key, ui.Box.fill()) { mut v =>
         let high = if phone { size.w * 1.25 } else { std.f32.max(size.h - 250.0, 380.0) }
         v.stack("lead", ui.Box { w: .Fill, h: .Fixed { pt: high } }) { mut v =>
             scene(mut v, s, id, size, std.f32.min(high * 1.12, size.h * 0.78))
@@ -44,7 +45,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
 
 priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size: ui.Size) {
     let phone = is_phone(size)
-    let high: f32 = if phone { 48.0 } else { 40.0 }
+    let high = button_height(s, size)
     v.col("actions", ui.Box { gap: 8.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v =>
         if phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Fill, high, .Play { id: play.id, fresh: false }) }
         v.row("row", ui.Box { gap: 8.0 }) { mut v =>

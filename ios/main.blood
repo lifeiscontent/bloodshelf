@@ -10,6 +10,7 @@ extern service Phone {
     fn steer(rate: f32, to_ms: i64) = "media_phone_steer"
     /// Shows a short message over the film. An empty text removes it.
     fn note(text: [u8]) = "media_phone_note"
+    fn is_tablet() -> bool = "media_phone_is_tablet"
 }
 
 /// The events of `phone.m` itself. The numbers are far from those of Blood.
@@ -57,7 +58,7 @@ pub fn open(kept: [u8]) -> u64 {
     let text: Option<str> = try std.text.from_utf8(kept.to_vec())
     let found: Option<bootleg_client.Settings> = try std.json.decode<bootleg_client.Settings>(text ?? "")
     let settings = found ?? bootleg_client.Settings {}
-    let s = bootleg_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 } }
+    let s = bootleg_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 }, touch: true }
     s.sign.address = settings.address.clone()
     let line = bootleg_client.Line { to: bootleg_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
     // Without an address, there is no server to ask.
@@ -178,6 +179,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
     if !a.fonts {
         a.fonts = true
+        if Phone.is_tablet() { a.line.to.device = "iPad app" }
         for f in bootleg_client.FACES { let _ = ui.WindowHost.font(handle, f.0.to_u64(), std.bytes.of_str(f.1), f.2.to_u64()) }
     }
     if ev.kind == SPACE {
