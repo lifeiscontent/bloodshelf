@@ -1,0 +1,221 @@
+/// The sign-in pages, the account page and its dialog.
+namespace bootleg_web
+
+const NEW_PASSWORD_HINT: str = "Use 8 or more letters."
+
+priv fn draw_problem(s: State, mut v: web.View<Msg>) {
+    v.p(key: "wrong", class: "wrong", role: "alert") { v => v.text(s.problem) }
+}
+
+/// The page for a person who is not signed in.
+pub fn draw_door(s: State, mut v: web.View<Msg>) {
+    v.main(key: "door", class: "door") { v =>
+        v.div(class: "glass", decorative: true) { v => v.el("i") { _v => () } }
+        v.section { v =>
+            draw_brand(mut v)
+            if s.first || (s.props.state == "setup" && s.route is .Join) { draw_setup(s, mut v) }
+            else if s.invited.len() > 0 || s.route is .Join { draw_join(s, mut v) }
+            else if s.props.state == "setup" {
+                v.h1 { v => v.text("This server has no owner") }
+                v.p { v => v.text("The window of the server shows a link. Open it to make the first account.") }
+                v.link("/join", class: "plain") { v => v.text("Enter the code") }
+            }
+            else { draw_sign_in(s, mut v) }
+        }
+    }
+}
+
+priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Sign in") }
+    v.form("sign-in", "/", { move f => .SignIn(move f) }) { v =>
+        v.input("name", "Name", autocomplete: "username", required: true, autofocus: true)
+        v.input("password", "Password", kind: .Password, autocomplete: "current-password", required: true)
+        draw_problem(s, mut v)
+        v.submit("Sign in", class: "solid", disabled: s.is_busy())
+    }
+    v.p { v =>
+        v.text("New here? Ask the owner for an invitation, then ")
+        v.link("/join") { v => v.text("enter the code") }
+        v.text(".")
+    }
+}
+
+priv fn draw_setup(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Make your account") }
+    v.p { v => v.text("You are the owner of this server. You can invite other people later.") }
+    v.form("setup", "/", { move f => .NewOwner(move f) }) { v =>
+        if s.code.is_empty() { v.input("code", "Code from the server", autocomplete: "one-time-code", required: true, autofocus: true) }
+        v.input("name", "Name", autocomplete: "username", required: true)
+        v.input("password", "Password", kind: .Password, autocomplete: "new-password", minlength: .Some(8), required: true)
+        v.p(class: "hint") { v => v.text(NEW_PASSWORD_HINT) }
+        draw_problem(s, mut v)
+        v.submit("Make the account", class: "solid", disabled: s.is_busy())
+    }
+}
+
+priv fn draw_join(s: State, mut v: web.View<Msg>) {
+    if s.code.is_empty() || s.is_loading(.Invited) {
+        v.h1 { v => v.text("Use an invitation") }
+        v.form("code-form", "/", { move f => .Code(move f) }) { v =>
+            v.input("code", "Code", placeholder: "K7QF-29XM-T4BW", autocomplete: "one-time-code", required: true, autofocus: true)
+            draw_problem(s, mut v)
+            v.submit("Continue", class: "solid", disabled: s.is_busy())
+        }
+        v.p { v => v.link("/") { v => v.text("Sign in with a password") } }
+        return
+    }
+    v.h1 { v => v.text(if s.invited.is_empty() { "Make your account" } else { "Hello, ${s.invited}" }) }
+    v.form("join", "/", { move f => .Join(move f) }) { v =>
+        if s.invited.is_empty() { v.input("name", "Name", autocomplete: "username", required: true, autofocus: true) }
+        v.input("password", "New password", kind: .Password, autocomplete: "new-password", minlength: .Some(8), required: true)
+        v.p(class: "hint") { v => v.text(NEW_PASSWORD_HINT) }
+        draw_problem(s, mut v)
+        v.submit("Continue", class: "solid", disabled: s.is_busy())
+    }
+}
+
+priv fn initial_of(name: str) -> str { for c in name.chars() { let out = ""; out.push_char(c); return out }; "" }
+
+priv fn word_of(role: str) -> str { match role { "owner" => "Owner", "guest" => "Guest", _ => "In this home" } }
+
+priv fn idle_words(seconds: i64) -> str {
+    if seconds < 3600 { return "Used now" }
+    let (n, unit) = if seconds < 86_400 { (seconds / 3600, "hour") } else { (seconds / 86_400, "day") }
+    if n == 1 { "Used 1 $unit ago" } else { "Used $n ${unit}s ago" }
+}
+
+pub fn draw_account(s: State, mut v: web.View<Msg>) {
+    let owner = s.me.role == "owner"
+    v.section(key: "account", class: "sheet") { v =>
+        v.h1 { v => v.text("Who watches?") }
+        v.ul(class: "faces") { v =>
+            for p in s.people {
+                if p.need == "never" { continue }
+                let key = "p${p.id}"; v.li(key: key) { v =>
+                    v.el("button", class: "face") { v =>
+                        v.attr("type", "button")
+                        if p.id == s.me.person { v.aria(.Current("true")) } else { v.on_click(.Change(p.clone())) }
+                        v.span(class: "initial", decorative: true) { v => v.text(initial_of(p.name)) }
+                        v.span { v => v.text(p.name) }
+                        v.span(class: "facts") { v => v.text(if p.id == s.me.person { "Watches now" } else if p.has_pin { "PIN" } else { "" }) }
+                    }
+                }
+            }
+        }
+        if owner { draw_people(s, mut v) }
+        if s.props.state == "in" { draw_safety(s, mut v) }
+    }
+}
+
+priv fn draw_people(s: State, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("People") }
+    v.ul(class: "list") { v =>
+        for p in s.people {
+            let key = "r${p.id}"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(p.name) }
+                    v.span(class: "facts") { v => v.text(if s.props.state == "open" { "" } else if p.has_password { word_of(p.role) } else { "${word_of(p.role)}, without a password" }) }
+                }
+                if p.role == "owner" { return }
+                if s.props.state == "in" {
+                    if !p.has_password { v.button("pin", if p.has_pin { "Change PIN" } else { "Add a PIN" }, .Open(.PinOf { person: p.id, name: p.name.clone() }), class: "small") }
+                    v.button("link", if p.has_password { "New password" } else { "Invite" }, .Invite { role: p.role.clone(), person: p.id }, class: "small", disabled: s.is_busy())
+                }
+                if s.people.len() < 2 { return }
+                let label = "Remove ${p.name}"; v.button("remove", "Remove", .Open(.RemovePerson { person: p.id, name: p.name.clone() }), class: "small", label: label)
+            }
+        }
+    }
+    v.div(class: "actions") { v =>
+        v.button("add", "Add a person", .Open(.AddPerson), class: "plain")
+        if s.props.state == "in" {
+            v.button("invite-home", "Invite someone in this home", .Invite { role: "home", person: 0 }, class: "plain", disabled: s.is_busy())
+            v.button("invite-guest", "Invite a guest", .Invite { role: "guest", person: 0 }, class: "plain", disabled: s.is_busy())
+        }
+    }
+}
+
+priv fn draw_safety(s: State, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Password and PIN") }
+    v.div(class: "actions") { v =>
+        if s.me.has_password { v.button("password", "Change the password", .Open(.MyPassword), class: "plain") }
+        v.button("my-pin", if s.me.has_pin { "Change the PIN" } else { "Add a PIN" }, .Open(.MyPin), class: "plain")
+    }
+    v.h2 { v => v.text("Devices") }
+    v.ul(class: "list") { v =>
+        for d in s.devices {
+            let key = "d${d.id}"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(d.name) }
+                    v.span(class: "facts") { v => v.text(if d.here { "This device" } else { idle_words(d.idle) }) }
+                }
+                if !d.here { let label = "Sign out ${d.name}"; v.button("out", "Sign out", .Forget(d.id), class: "small", label: label, disabled: s.is_busy()) }
+            }
+        }
+    }
+    v.div(class: "actions") { v => v.button("leave", "Sign out on this device", .Leave, class: "plain", disabled: s.is_busy()) }
+}
+
+/// The dialog stays in the page, thus the browser can give the focus back when it closes.
+pub fn draw_ask(s: State, mut v: web.View<Msg>) {
+    v.el("dialog", key: "ask", class: "ask", label: "Account") { v =>
+        v.on_close(.Shut)
+        let .Some(ask) = s.ask else { return }
+        v.form("ask-form", "/", { move f => .Reply(move f) }) { v =>
+            let go = match ask {
+                .Secret { name, pin, .. } => {
+                    v.h2 { v => v.text("Watch as $name") }
+                    if pin { v.input("secret", "PIN", kind: .Password, inputmode: "numeric", autocomplete: "off", required: true, autofocus: true) }
+                    else { v.input("secret", "Password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true) }
+                    "Continue"
+                },
+                .AddPerson => {
+                    v.h2 { v => v.text("Add a person") }
+                    v.p { v => v.text("They get their own watch positions. They need no password on a device that is signed in.") }
+                    v.input("name", "Name", autocomplete: "off", required: true, autofocus: true)
+                    "Add"
+                },
+                .RemovePerson { name, .. } => {
+                    v.h2 { v => v.text("Remove $name?") }
+                    v.p { v => v.text("This also removes their watch positions and signs out their devices. You cannot undo this.") }
+                    "Remove"
+                },
+                .PinOf { name, .. } => {
+                    v.h2 { v => v.text("A PIN for $name") }
+                    draw_pin(mut v)
+                    "Save the PIN"
+                },
+                .MyPin => {
+                    v.h2 { v => v.text("Your PIN") }
+                    v.p { v => v.text("Another person on this device needs it to watch as you.") }
+                    v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
+                    draw_pin(mut v)
+                    "Save the PIN"
+                },
+                .MyPassword => {
+                    v.h2 { v => v.text("Change the password") }
+                    v.p { v => v.text("Your other devices are signed out.") }
+                    v.input("old", "Password now", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
+                    v.input("new", "New password", kind: .Password, autocomplete: "new-password", minlength: .Some(8), required: true)
+                    "Change the password"
+                },
+                .Invite { code } => {
+                    v.h2 { v => v.text("The invitation") }
+                    v.p { v => v.text("Open Bootleg on the other device, and enter this code. It works one time.") }
+                    v.p(class: "code") { v => v.text(code) }
+                    "Done"
+                },
+            }
+            draw_problem(s, mut v)
+            v.div(class: "actions") { v =>
+                v.submit(go, class: "solid", disabled: s.is_busy())
+                if !(ask is .Invite { .. }) { v.button("cancel", "Cancel", .Shut, class: "plain") }
+            }
+        }
+    }
+}
+
+priv fn draw_pin(mut v: web.View<Msg>) {
+    v.input("pin", "New PIN", kind: .Password, inputmode: "numeric", autocomplete: "off", pattern: "[0-9]{4,8}", required: true)
+    v.p(class: "hint") { v => v.text("Use 4 to 8 digits.") }
+}

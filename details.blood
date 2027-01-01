@@ -60,6 +60,7 @@ priv fn image_type(data: [u8]) -> Option<str> {
     if data[0] == 0xff && data[1] == 0xd8 { return .Some("image/jpeg") }
     if data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' { return .Some("image/png") }
     if data[0] == 'R' && data[1] == 'I' && data[8] == 'W' && data[9] == 'E' { return .Some("image/webp") }
+    if data[0] == 'G' && data[1] == 'I' && data[2] == 'F' { return .Some("image/gif") }
     .None
 }
 

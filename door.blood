@@ -6,7 +6,6 @@ priv const LOGIN_ROUTE: u32 = 30
 priv const SETUP_ROUTE: u32 = 31
 priv const JOIN_ROUTE: u32 = 32
 priv const INVITATION_ROUTE: u32 = 33
-priv const JOIN_PAGE_ROUTE: u32 = 42
 
 /// What a device sends to sign in, to make the first owner, or to use an invitation.
 @derive(std.Json)
@@ -95,7 +94,6 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
             let (password, pin) = if s is .Some(x) { (x.password.len() > 0, x.pin.len() > 0) } else { (false, false) }
             .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin }))
         },
-        JOIN_PAGE_ROUTE => .Some(page(LOGIN_PAGE)),
         LOGIN_ROUTE | SETUP_ROUTE | JOIN_ROUTE | INVITATION_ROUTE => {
             let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
             if req.route_id() == INVITATION_ROUTE {
@@ -178,10 +176,6 @@ priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { s
 
 priv fn bad_pin() -> http.Response { http.Response.error_json(409, "bad_pin", "Use 4 to 8 digits for the PIN.") }
 
-priv fn page(text: str) -> http.Response {
-    http.Response.text(200, text.clone()).with_header("Content-Type", "text/html; charset=utf-8").with_header("Referrer-Policy", "no-referrer")
-}
-
 priv fn add_account_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/api/people", 17)?
     b.add(.Post, "/api/people", 18)?
@@ -192,7 +186,6 @@ priv fn add_account_routes(mut b: http.RouterBuilder) fails { http.RouteConflict
     b.add(.Post, "/api/setup", SETUP_ROUTE)?
     b.add(.Post, "/api/join", JOIN_ROUTE)?
     b.add(.Post, "/api/invitation", INVITATION_ROUTE)?
-    b.add(.Get, "/join", JOIN_PAGE_ROUTE)?
     b.add(.Post, "/api/logout", 34)?
     b.add(.Put, "/api/me/person", 35)?
     b.add(.Put, "/api/me/password", 36)?

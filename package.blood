@@ -3,6 +3,10 @@ Package {
     version: "0.1.0"
     entry: "bootleg.main"
     deps: [
+        Dep { name: "bootleg_web" }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web" }, caps: [] }
+        // The JavaScript that starts the web app.
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web/runtime" }, caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // AWS-LC, native code. Blood's own TLS is not audited.

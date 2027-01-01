@@ -55,7 +55,6 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
 
 priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db, Segments, Matches, std.sys.Clock, std.sys.Random, Guard } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
-        0 => page(PAGE),
         1 => http.Response.json(200, list_items(v.person)?),
         2 => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -93,7 +92,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
             let .Some(text) = read_subtitles(path, (req.param(1) ?? "").replace(".vtt", ""))? else { return not_found() }
             http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
         },
-        9 | 10 | 22 | 23 | 24 => {
+        9 | 10 | 22 | 23 | 24 | 43 | 44 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id)? else { return not_found() }
             if req.route_id() == 9 { return http.Response.json(200, item_details(id, path)?) }
@@ -102,6 +101,9 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
                 10 => item_poster(id, path)?,
                 22 => item_backdrop(id, path)?,
                 23 => item_still(id, path)?,
+                // A page cannot look for a different picture when one is absent, thus the server does it.
+                43 => Option.Some(first_picture(item_poster(id, path)?) ?? first_picture(item_still(id, path)?) ?? CLEAR_PICTURE.to_vec()),
+                44 => Option.Some(first_picture(item_backdrop(id, path)?) ?? first_picture(item_still(id, path)?) ?? CLEAR_PICTURE.to_vec()),
                 _ => {
                     let second: Option<u32> = try std.num.parse_u32(req.param(1) ?? "")
                     let .Some(at) = second else { return not_found() }
@@ -169,6 +171,15 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
     }
 }
 
+/// A GIF file with one clear point. A browser shows a broken picture when there is no file.
+priv const CLEAR_PICTURE: [u8; 43] = [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59]
+
+/// The catalogue keeps an empty picture for a video that has none.
+priv fn first_picture(move p: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let .Some(bytes) = move p else { return .None }
+    if bytes.len() > 0 { .Some(move bytes) } else { .None }
+}
+
 priv fn playlist(move text: str) -> http.Response { http.Response.text(200, move text).with_header("Content-Type", PLAYLIST_TYPE) }
 
 /// Reads the last part of a stream address: `init` or a segment number, with or without an ending.
@@ -182,10 +193,10 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches } {
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_account_routes(mut b)?
-        b.add(.Get, "/", 0)?
+        add_web_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?
@@ -203,6 +214,8 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock
         b.add(.Get, "/media/{id}/film.m3u8", 20)?
         b.add(.Get, "/media/{id}/backdrop", 22)?
         b.add(.Get, "/media/{id}/still", 23)?
+        b.add(.Get, "/media/{id}/card", 43)?
+        b.add(.Get, "/media/{id}/scene", 44)?
         b.add(.Get, "/media/{id}/still/{second}", 24)?
         b.add(.Get, "/media/{id}/subtitles/{track}/list.m3u8", 21)?
         b.add(.Get, "/media/{id}/picture/{part}", 14)?
@@ -216,9 +229,13 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock
         if http.unmatched_response(req) is .Some(res) { return res }
         try {
             if is_foreign(req, is_open()?) { return http.Response.error_json(403, "foreign", "A different site sent this request.") }
+            if req.route_id() == ASSET_ROUTE { return asset(req) }
             if answer_stranger(req)? is .Some(res) { return res }
-            let .Some(v) = visitor(req.header("cookie") ?? "")? else {
-                if req.route_id() == 0 { return page(LOGIN_PAGE) }
+            let known = visitor(req.header("cookie") ?? "")?
+            if is_page(req.route_id()) {
+                return page(req, if known is .Some(v) { if v.device == 0 { "open" } else { "in" } } else if has_owner()? { "closed" } else { "setup" })
+            }
+            let .Some(v) = known else {
                 return http.Response.error_json(401, "login_required", "Open the first page and sign in.")
             }
             answer(req, v)?

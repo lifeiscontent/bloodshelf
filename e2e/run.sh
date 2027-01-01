@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests the built server from end to end. Run `blood build -o ./bootleg` first.
+# Tests the built server from end to end. Run `sh build.sh` first.
 # This script needs bmpeg (https://github.com/HarjjotSinghh/bloodmpeg) and blood-browser. Set
 # BMPEG and BLOODWRIGHT_CHROME if they are not on the PATH.
 set -eu

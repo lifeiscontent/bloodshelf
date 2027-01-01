@@ -1,0 +1,300 @@
+/// What the web app knows, and the addresses of its pages.
+namespace bootleg_web
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Item {
+    pub id: i64,
+    pub title: str,
+    pub year: Option<i64>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub duration_ms: i64,
+    pub height: i64,
+    /// The last saved position. The film starts some seconds before it, at `resume_ms`.
+    pub position_ms: i64,
+    pub resume_ms: i64,
+    /// The video is not an MP4 file that a browser can read.
+    pub segmented: bool,
+    pub finished: bool,
+    pub episode_name: str,
+    pub episode_plot: str,
+    pub genres: str,
+    pub collection: str,
+    pub rating: f64,
+}
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Series { pub title: str, pub episodes: Vec<Item> }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [] }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Actor { pub name: str }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Details { pub plot: str = "", pub actors: Vec<Actor> = [], pub makers: str = "", pub from_tmdb: bool = false }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Subtitle { pub id: str, pub language: str, pub title: str }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
+
+/// See `Me` in `door.blood`.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
+
+@derive(Eq, Show, web.Wire)
+pub enum Route {
+    Home
+    Films
+    Shows
+    Genre(str)
+    Collection(str)
+    Actor(str)
+    Search(str)
+    Film(i64)
+    Show(i64)
+    Watch(i64)
+    Fix(i64)
+    Account
+    Join
+    Lost
+}
+
+priv fn decoded(part: str) -> str {
+    let out = ""
+    std.url.decode_segment(part, mut out) catch { std.Malformed { .. } => return part.clone() }
+    out
+}
+
+pub fn encoded(part: str) -> str { let out = ""; std.url.encode_component(mut out, part); out }
+
+pub fn route_of(address: str) -> Route {
+    if address.starts_with("/search?q=") { let text = address[10..address.len()].clone(); return .Search(decoded(text.replace("+", " "))) }
+    let path = address.split("?")[0].clone()
+    let parts: Vec<str> = [p.clone() for p in path.split("/") if p.len() > 0]
+    if parts.len() == 0 { return .Home }
+    if parts.len() == 1 {
+        return match parts[0] { "films" => .Films, "shows" => .Shows, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
+    }
+    if parts.len() > 2 { return .Lost }
+    let id: Option<i64> = try std.num.parse_i64(parts[1])
+    match parts[0] {
+        "genre" => .Genre(decoded(parts[1])),
+        "collection" => .Collection(decoded(parts[1])),
+        "actor" => .Actor(decoded(parts[1])),
+        "film" => if id is .Some(n) { .Film(n) } else { .Lost },
+        "show" => if id is .Some(n) { .Show(n) } else { .Lost },
+        "watch" => if id is .Some(n) { .Watch(n) } else { .Lost },
+        "fix" => if id is .Some(n) { .Fix(n) } else { .Lost },
+        _ => .Lost,
+    }
+}
+
+pub fn address_of(r: Route) -> str {
+    match r {
+        .Home => "/",
+        .Films => "/films",
+        .Shows => "/shows",
+        .Genre(name) => "/genre/${encoded(name)}",
+        .Collection(name) => "/collection/${encoded(name)}",
+        .Actor(name) => "/actor/${encoded(name)}",
+        .Search(text) => "/search?q=${encoded(text)}",
+        .Film(id) => "/film/$id",
+        .Show(id) => "/show/$id",
+        .Watch(id) => "/watch/$id",
+        .Fix(id) => "/fix/$id",
+        .Account => "/account",
+        .Join => "/join",
+        .Lost => "/",
+    }
+}
+
+impl web.Route for Route {
+    fn parse(path: str) -> Option<Self> { .Some(route_of(path)) }
+    fn href(r: Self) -> str { address_of(r) }
+}
+
+/// What the server tells the page when it starts.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub path: str = "/"
+    pub state: str = "closed"
+    /// The name of this browser for the list of devices, for example `Firefox on Linux`.
+    pub device: str = "Browser"
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Order { Name, Added, Year, Rating }
+
+/// A question for the person, in a dialog.
+@derive(Eq, Show, web.Wire)
+pub enum Ask {
+    /// The secret of a person who wants to watch: their PIN or their password.
+    Secret { person: i64, name: str, pin: bool }
+    AddPerson
+    RemovePerson { person: i64, name: str }
+    PinOf { person: i64, name: str }
+    MyPin
+    MyPassword
+    Invite { code: str }
+}
+
+/// Why the page sent a request.
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Job {
+    Home
+    Me
+    People
+    Devices
+    Details { id: i64 }
+    Subtitles { id: i64 }
+    Actor
+    Matches
+    /// The page starts again after the answer.
+    Enter
+    Invited
+    /// Closes the dialog, and reads the account again.
+    Change
+    Invite
+    Chosen { id: i64 }
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Wait { pub id: web.RequestId, pub job: Job }
+
+@derive(Eq, Show, web.Wire)
+pub struct State {
+    pub props: Props
+    pub route: Route
+    pub home: Option<Home>
+    pub me: Me
+    pub people: Vec<Person>
+    pub devices: Vec<Device>
+    /// The details and the subtitles are those of the video `about`.
+    pub about: i64
+    pub details: Details
+    pub subtitles: Vec<Subtitle>
+    pub actor_items: Vec<i64>
+    pub matches: Vec<Match>
+    pub order: Order
+    pub ask: Option<Ask>
+    /// The code of a setup link or an invitation, and the name in the invitation.
+    pub code: str
+    pub first: bool
+    pub invited: str
+    pub problem: str
+    pub waits: Vec<Wait>
+}
+
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Invited || w.job is .Chosen { .. } }) }
+
+pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
+
+/// A film, or a complete show.
+pub struct Work { pub name: str, pub first: Item, pub show: bool, pub ids: Vec<i64>, pub facts: str, pub seen: i64 }
+
+pub fn film_work(i: Item) -> Work {
+    Work { name: name_of(i), first: i.clone(), show: false, ids: [i.id], facts: if i.resume_ms > 0 { "${length_of(i.duration_ms - i.resume_ms)} left" } else { facts_of(i) }, seen: seen_of(i) }
+}
+
+pub fn show_work(s: Series) -> Work {
+    let n = s.episodes.len()
+    let finished: u64 = 0
+    let seasons: Vec<i64> = []
+    for e in s.episodes {
+        if e.finished { finished += 1 }
+        let at = e.season ?? 0
+        if !seasons.contains(at) { seasons.push(at) }
+    }
+    let count = if n == 1 { "1 episode" } else { "$n episodes" }
+    Work {
+        name: s.title.clone(), first: s.episodes[0].clone(), show: true, ids: [e.id for e in s.episodes]
+        facts: if seasons.len() > 1 { "${seasons.len()} seasons, $count" } else { count }
+        seen: (finished * 100 / n).to_i64()
+    }
+}
+
+pub fn works_of(h: Home) -> Vec<Work> {
+    let out: Vec<Work> = [film_work(i) for i in h.films]
+    for s in h.shows { if s.episodes.len() > 0 { out.push(show_work(s)) } }
+    out
+}
+
+priv fn newest(w: Work) -> i64 {
+    let n: i64 = 0
+    for id in w.ids { n = std.num.max(n, id) }
+    n
+}
+
+pub fn sort_works(mut works: Vec<Work>, order: Order) {
+    works.sort_by({ a, b =>
+        let by_name = std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name))
+        let first = match order {
+            .Name => by_name,
+            .Added => newest(b).cmp(newest(a)),
+            .Year => (b.first.year ?? 0).cmp(a.first.year ?? 0),
+            .Rating => ((b.first.rating * 10.0).to_i64()).cmp((a.first.rating * 10.0).to_i64()),
+        }
+        if first is .Equal { by_name } else { first }
+    })
+}
+
+pub fn genres_of(i: Item) -> Vec<str> { [g.clone() for g in i.genres.split(", ") if g.len() > 0] }
+
+pub fn find_item(h: Home, id: i64) -> Option<Item> {
+    for i in h.films { if i.id == id { return .Some(i.clone()) } }
+    for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
+    .None
+}
+
+/// Finds the show that has the episode `id`.
+pub fn find_show(h: Home, id: i64) -> Option<Series> {
+    for s in h.shows { if s.episodes.any({ e => e.id == id }) { return .Some(s.clone()) } }
+    .None
+}
+
+pub fn next_of(h: Home, id: i64) -> Option<Item> {
+    let .Some(s) = find_show(h, id) else { return .None }
+    let .Some(at) = s.episodes.find_index({ e => e.id == id }) else { return .None }
+    if at + 1 < s.episodes.len() { .Some(s.episodes[at + 1].clone()) } else { .None }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn code_of(i: Item) -> str { if i.season is .Some(s) { "S${two(s)}E${two(i.episode ?? 0)}" } else { "" } }
+
+pub fn name_of(i: Item) -> str { if i.season is .Some(_) { "${i.title} ${code_of(i)}" } else { i.title.clone() } }
+
+pub fn length_of(ms: i64) -> str {
+    let minutes = std.num.max((ms + 30_000) / 60_000, 1)
+    if minutes < 60 { return "$minutes min" }
+    if minutes % 60 == 0 { "${minutes / 60} h" } else { "${minutes / 60} h ${minutes % 60} min" }
+}
+
+pub fn clock_of(ms: i64) -> str {
+    let s = ms / 1000
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+
+pub fn facts_of(i: Item) -> str {
+    let parts: Vec<str> = []
+    if i.year is .Some(y) { parts.push("$y") }
+    if i.episode_name.len() > 0 { parts.push(i.episode_name.clone()) }
+    parts.push(length_of(i.duration_ms))
+    if i.height >= 2000 { parts.push("4K") } else if i.height >= 700 { parts.push("HD") }
+    std.text.join(parts, ", ")
+}
+
+/// How much of the video the person watched, from 0 to 100.
+pub fn seen_of(i: Item) -> i64 {
+    if i.duration_ms <= 0 { 0 } else { std.num.clamp((i.position_ms * 100 + i.duration_ms / 2) / i.duration_ms, 0, 100) }
+}

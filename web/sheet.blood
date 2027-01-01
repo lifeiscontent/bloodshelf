@@ -1,0 +1,143 @@
+/// The page of a film or a show, the page that corrects a wrong TMDB work, and the player.
+namespace bootleg_web
+
+pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
+    if s.route is .Fix(_) { draw_fix(s, i, mut v); return }
+    let show: Option<Series> = if s.route is .Show(_) { find_show(h, i.id) } else { .None }
+    // A show starts at the episode that the person watches now.
+    let at = if show is .Some(x) { if h.up_next.find({ u => x.episodes.any({ e => e.id == u.id }) }) is .Some(u) { u.clone() } else { x.episodes[0].clone() } } else { i.clone() }
+    let about = if show.is_some() || i.episode_plot.is_empty() { s.details.plot.clone() } else { i.episode_plot.clone() }
+    v.section(key: "scene", class: "scene tall") { v =>
+        let key = "b${i.id}"; v.el("img", key: key) { v => v.attr("alt", ""); v.attr("src", "/media/${i.id}/scene") }
+        v.div(class: "words") { v =>
+            v.h1 { v => v.text(if show.is_some() { i.title.clone() } else { name_of(i) }) }
+            v.p(class: "facts") { v => v.text(if show is .Some(x) { show_work(x).facts } else { facts_of(i) }) }
+            if about.len() > 0 { v.p(class: "plot") { v => v.text(about) } }
+            v.div(class: "actions") { v =>
+                draw_play(at, mut v)
+                if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Fix the details") } }
+            }
+            draw_more(s, h, i, mut v)
+        }
+    }
+    if show is .Some(x) { draw_episodes(x, mut v) }
+}
+
+priv fn draw_links(mut v: web.View<Msg>, name: str, links: [(str, str)]) {
+    if links.len() == 0 { return }
+    v.el("dt") { v => v.text(name) }
+    v.el("dd") { v =>
+        for n in 0..links.len() {
+            if n > 0 { v.text(", ") }
+            if links[n].1.is_empty() { v.text(links[n].0) } else { v.link(links[n].1) { v => v.text(links[n].0) } }
+        }
+    }
+}
+
+/// The genres, the collection and the actors. Each one leads to the works that share it.
+priv fn draw_more(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
+    v.el("dl", class: "more") { v =>
+        let genres: Vec<(str, str)> = [(g.clone(), address_of(.Genre(g.clone()))) for g in genres_of(i)]
+        draw_links(mut v, if genres.len() == 1 { "Genre" } else { "Genres" }, genres)
+        let together: u64 = 0
+        for f in h.films { if i.collection.len() > 0 && f.collection == i.collection { together += 1 } }
+        if together > 1 { draw_links(mut v, "Part of", [(i.collection.clone(), address_of(.Collection(i.collection.clone())))]) }
+        if s.details.makers.len() > 0 { draw_links(mut v, if i.season is .Some(_) { "Made by" } else { "Director" }, [(s.details.makers.clone(), "")]) }
+        let actors: Vec<(str, str)> = [(a.name.clone(), address_of(.Actor(a.name.clone()))) for a in s.details.actors]
+        if actors.len() > 8 { actors.truncate(8) }
+        draw_links(mut v, "With", actors)
+    }
+}
+
+priv fn draw_episodes(x: Series, mut v: web.View<Msg>) {
+    let seasons: Vec<i64> = []
+    for e in x.episodes { let n = e.season ?? 0; if !seasons.contains(n) { seasons.push(n) } }
+    for n in seasons {
+        let key = "season$n"; v.section(key: key, class: "season") { v =>
+            v.h2 { v => v.text(if n == 0 { "Specials" } else { "Season $n" }) }
+            v.ul { v =>
+                for e in x.episodes {
+                    if (e.season ?? 0) != n { continue }
+                    let key = "e${e.id}"; v.li(key: key) { v =>
+                        let label = "Play ${name_of(e)}"; v.link(address_of(.Watch(e.id)), class: "episode", label: label) { v =>
+                            v.span(class: "art") { v =>
+                                v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/media/${e.id}/still") }
+                                if seen_of(e) > 0 { draw_vial(mut v, seen_of(e)) }
+                            }
+                            v.span(class: "words") { v =>
+                                v.span(class: "name") { v => v.text(if e.episode_name.is_empty() { "Episode ${e.episode ?? 0}" } else { "${e.episode ?? 0}. ${e.episode_name}" }) }
+                                v.span(class: "facts") { v => v.text(length_of(e.duration_ms)) }
+                                if e.episode_plot.len() > 0 { v.span(class: "plot") { v => v.text(e.episode_plot) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_fix(s: State, i: Item, mut v: web.View<Msg>) {
+    v.section(key: "fix", class: "sheet") { v =>
+        v.h1 { v => v.text("Fix the details of ${i.title}") }
+        v.p { v => v.text("Choose the correct work. TMDB gives the names, pictures and actors.") }
+        v.form("fix-form", "/", { move f => .FindMatch(move f) }) { v =>
+            v.class("line")
+            v.input("name", "Name", value: i.title, required: true)
+            v.submit("Search", class: "plain")
+        }
+        if s.is_loading(.Matches) { v.p(class: "note", role: "status") { v => v.text("Searching.") } }
+        else if s.matches.len() == 0 && s.problem.is_empty() { v.p(class: "note", role: "status") { v => v.text("TMDB has no work with that name.") } }
+        v.ul(class: "matches") { v =>
+            for m in s.matches {
+                let key = "m${m.id}"; v.li(key: key) { v =>
+                    v.el("button", class: "match") { v =>
+                        v.attr("type", "button")
+                        v.on_click(.Choose { item: i.id, work: m.id })
+                        v.span(class: "name") { v => v.text(if m.year.is_empty() { m.name.clone() } else { "${m.name} (${m.year})" }) }
+                        v.span(class: "plot") { v => v.text(m.plot) }
+                    }
+                }
+            }
+        }
+        v.div(class: "actions") { v =>
+            v.link(address_of(if i.season is .Some(_) { .Show(i.id) } else { .Film(i.id) }), class: "plain") { v => v.text("Cancel") }
+            v.button("none", "None of these", .Choose { item: i.id, work: 0 }, class: "plain", disabled: s.is_busy())
+        }
+    }
+}
+
+/// The browser shows its own controls. See issues 1, 2 and 3 of the project for what this waits for.
+pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
+    let .Some(h) = s.home else {
+        v.main(class: "watch") { v => v.p(class: "note", role: "status") { v => v.text(if s.problem.is_empty() { "The film loads." } else { s.problem.clone() }) } }
+        return
+    }
+    let .Some(i) = find_item(h, id) else { v.main(class: "watch") { v => draw_lost(mut v) }; return }
+    v.main(key: "watch", class: "watch") { v =>
+        v.header { v =>
+            v.link(address_of(if i.season is .Some(_) { .Show(i.id) } else { .Film(i.id) }), class: "plain") { v => v.text("Back") }
+            v.h1 { v => v.text(name_of(i)) }
+            if next_of(h, id) is .Some(n) { v.link(address_of(.Watch(n.id)), class: "plain") { v => v.text("Next: ${code_of(n)}") } }
+        }
+        let key = "v$id"; v.el("video", key: key, label: name_of(i)) { v =>
+            v.attr("controls", "")
+            v.attr("autoplay", "")
+            v.attr("playsinline", "")
+            v.attr("poster", "/media/$id/scene")
+            // The browser starts at this second. The first address is for a browser that plays HLS.
+            let start = if i.resume_ms > 0 { "#t=${i.resume_ms / 1000}" } else { "" }
+            if !i.segmented { v.el("source") { v => v.attr("src", "/media/$id$start"); v.attr("type", "video/mp4") } }
+            v.el("source") { v => v.attr("src", "/media/$id/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl") }
+            for t in s.subtitles {
+                v.el("track", key: t.id) { v =>
+                    v.attr("kind", "subtitles")
+                    v.attr("src", "/media/$id/subtitles/${t.id}")
+                    if t.language.len() > 0 { v.attr("srclang", t.language) }
+                    v.attr("label", if t.title.len() > 0 { t.title.clone() } else if t.language.len() > 0 { t.language.clone() } else { "Subtitles" })
+                }
+            }
+        }
+        if i.segmented { v.p(class: "note") { v => v.text("If the film does not start, this browser cannot play it. Use Chrome, Safari or the Bootleg app.") } }
+    }
+}

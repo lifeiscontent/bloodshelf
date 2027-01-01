@@ -1,0 +1,8 @@
+/// The web app. The server makes the first HTML with it, and the browser runs it as WebAssembly.
+Package {
+    name: "bootleg_web"
+    caps: []
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web" }, caps: [] }
+    ]
+}

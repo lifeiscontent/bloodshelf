@@ -2,69 +2,66 @@ namespace bootleg_e2e
 
 // `run.sh` starts the server on this address with six sample videos.
 const HOME: str = "http://127.0.0.1:8667/"
-const CARD: str = "#racks section:last-child [aria-label^='The Test Card']"
+const CARD: str = ".rack:last-child [aria-label^='The Test Card']"
 
 test "the library shows each video and the search finds one" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
         // The film with a saved position is in two racks.
-        page.locator(".rack li").wait_for_count(7)?
+        page.locator(".row li").wait_for_count(7)?
         page.locator("[aria-label='Fractal']").wait_for_text("1 episode")?
-        page.locator(CARD).wait_for_text("1 min left")?
         page.by_label("Find a video").fill("test card")?
-        page.locator(".rack li").wait_for_count(1)?
+        page.locator(".grid li").wait_for_count(1)?
         page.by_label("Find a video").fill("nothing")?
-        page.locator("#note").wait_for_text("No video has that name.")?
+        page.locator(".wall .note").wait_for_text("No video has that name.")?
         assert page.page_errors()?.is_empty()
     }
 }
 
-test "a vial opens the details, and then the player with the stream of that video" {
+test "a card opens the details, and then the player with the stream of that video" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
+        page.set_viewport(1100, 760)?
         page.goto(HOME)?
         page.locator(CARD).click()?
-        page.locator("#plot").wait_for_text("Bars & tones.")?
-        page.wait_for_function("document.querySelector('#art img')?.naturalWidth === 320")?
-        page.set_viewport(1100, 760)?
+        page.locator(".tall .plot").wait_for_text("Bars & tones.")?
         page.screenshot()?.save("shots/details.png")?
-        page.locator("#start").click()?
-        page.wait_for_function("document.getElementById('player').open")?
-        assert page.eval<str>("document.getElementById('video').getAttribute('src')")?.starts_with("/media/")
-        page.locator("#close").click()?
-        // The page that opened the player is there again, and Close goes back to the library.
-        page.wait_for_function("!document.getElementById('player').open && document.getElementById('details').open")?
-        page.locator("#back").click()?
-        page.wait_for_function("!document.querySelector('dialog[open]')")?
+        page.locator(".tall .solid").click()?
+        page.locator("video source").wait_for_count(2)?
+        assert page.eval<str>("document.querySelector('video source').getAttribute('src')")?.starts_with("/media/")
+        assert page.eval<str>("location.pathname")?.starts_with("/watch/")
+        page.locator(".watch header .plain").click()?
+        page.locator(".tall h1").wait_for_text("The Test Card")?
         assert page.page_errors()?.is_empty()
     }
 }
 
-test "a show opens its seasons, and an episode opens its details" {
+test "the address of a show opens its seasons" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
         page.locator("[aria-label='Fractal']").click()?
-        page.locator("#seasons h3").wait_for_text("Season 1")?
+        page.locator(".season h2").wait_for_text("Season 1")?
+        let address = page.eval<str>("location.href")?
+        page.goto(address)?
+        page.locator(".season h2").wait_for_text("Season 1")?
         page.locator(".episode").click()?
-        page.locator("#title").wait_for_text("Fractal S01E02")?
+        page.locator(".watch h1").wait_for_text("Fractal S01E02")?
         assert page.page_errors()?.is_empty()
     }
 }
 
-test "all films have a page of their own, and Close goes back" {
+test "the history goes back through the pages" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
-        page.locator("#racks section:last-child h2 button").click()?
-        page.locator("#browse-title").wait_for_text("Films")?
-        page.locator("#wall [aria-label='Zebra']").click()?
-        page.locator("#title").wait_for_text("Zebra")?
-        page.locator("#back").click()?
-        page.wait_for_function("document.getElementById('browse').open && !document.getElementById('details').open")?
-        page.locator("#browse-close").click()?
-        page.wait_for_function("!document.querySelector('dialog[open]')")?
+        page.locator(".rack:last-child h2 a").click()?
+        page.locator(".wall h1").wait_for_text("Films")?
+        page.locator(".grid [aria-label='Zebra']").click()?
+        page.locator(".tall h1").wait_for_text("Zebra")?
+        let _ = page.eval<bool>("history.back() || true")?
+        page.locator(".wall h1").wait_for_text("Films")?
         assert page.page_errors()?.is_empty()
     }
 }
@@ -73,32 +70,17 @@ test "a new person starts with an empty history" {
     provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
         let page = bloodwright.new_context()?.new_page()?
         page.goto(HOME)?
-        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
-        page.locator("#who").click()?
-        page.locator("#account-open").click()?
-        page.locator("#add-person").click()?
-        page.locator("#ask-fields input").fill("Ada")?
-        page.locator("#ask-go").click()?
-        page.locator("#crew-list li:nth-child(2)").wait_for_text("Ada")?
-        page.locator("#account-close").click()?
-        page.locator("#people-list li:nth-child(2) .person").click()?
-        page.locator("#who").wait_for_text("Ada")?
-        page.locator("#racks section:first-child h2").wait_for_text("Shows")?
-        page.locator("#who").click()?
-        page.locator("#people-list li:first-child .person").click()?
-        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
-        assert page.page_errors()?.is_empty()
-    }
-}
-
-// Blood Browser has no Media Source Extensions, thus the page must say that it cannot play.
-test "the player says when the browser cannot play an MKV file" {
-    provide { std.sys.Host, bloodwright.Wire.Launch(bloodwright.LaunchOptions {}), bloodwright.Browser.Live } {
-        let page = bloodwright.new_context()?.new_page()?
-        page.goto(HOME)?
-        page.locator("[aria-label='Zebra']").click()?
-        page.locator("#start").click()?
-        page.locator("#now").wait_for_text("Your browser cannot play Zebra (h264, aac).")?
+        page.locator(".rack h2").first().wait_for_text("Keep watching")?
+        page.locator(".who").click()?
+        page.locator(".sheet .actions .plain").click()?
+        page.locator("dialog input").fill("Ada")?
+        page.locator("dialog .solid").click()?
+        page.locator(".faces li:nth-child(2) .face").click()?
+        page.locator(".who").wait_for_text("Ada")?
+        page.locator(".rack h2").first().wait_for_text("Shows")?
+        page.locator(".who").click()?
+        page.locator(".faces li:first-child .face").click()?
+        page.locator(".rack h2").first().wait_for_text("Keep watching")?
         assert page.page_errors()?.is_empty()
     }
 }
@@ -109,11 +91,11 @@ test "the blood level shows the position after a restart" {
         let page = bloodwright.new_context()?.new_page()?
         page.set_viewport(1100, 760)?
         page.goto(HOME)?
-        page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
-        page.locator("#racks section:first-child .card").wait_for_attr("aria-label", "The Test Card, 50% watched")?
+        page.locator(".rack .card").first().wait_for_attr("aria-label", "The Test Card, 50% watched")?
         page.screenshot()?.save("shots/library.png")?
         page.set_viewport(390, 760)?
         assert page.eval<bool>("document.documentElement.scrollWidth <= innerWidth")?
         page.screenshot()?.save("shots/phone.png")?
+        assert page.page_errors()?.is_empty()
     }
 }

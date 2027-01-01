@@ -9,7 +9,7 @@ It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use
 You need Blood 0.0.29 and macOS.
 
 ```
-blood build -o ./bootleg
+sh build.sh
 ./bootleg ~/Movies
 ```
 
@@ -43,13 +43,14 @@ sh mac/bundle.sh DIRECTORY      makes Bootleg.app for the Mac
 sh ios/bundle.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
 ```
 
-The two apps share their pages, which are in `client/`. The app for a real iPhone needs your own signing identity.
+The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity.
 
 ## What it cannot do yet
 
 - It has no music, photos or live TV.
 - It has no app for a TV, Android, Windows or Linux.
 - It does not encrypt the connection.
+- In the browser, a film does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bootleg/issues) tell what this waits for. The apps do all of this.
 - It cannot play DTS and TrueHD sound, or AVI and TS files.
 
 ## Tests

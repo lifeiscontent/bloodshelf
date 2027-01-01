@@ -15,6 +15,8 @@ pub struct Args {
     lan: bool,
     @cli.Command(help: "Make a link that gives this person a new password", default: "")
     recover: str,
+    @cli.Command(help: "The file with the web app, when it is not next to the program", default: "")
+    web: str,
     @cli.Command(positional: true, help: "The directory that contains the videos")
     directory: str,
 }
@@ -49,7 +51,7 @@ pub fn main() -> u8 {
             }
             0
         } catch {
-            std.sys.IoError { kind, path } => fatal("cannot use the video directory, the catalogue file or port ${args.port}", "${std.text.show(kind)} $path"),
+            std.sys.IoError { kind, path } => fatal("cannot use the video directory, the catalogue file, the web app or port ${args.port}", "${std.text.show(kind)} $path"),
             http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => fatal("the route table is not correct", "this is a bug in bootleg"),
             std.os.Errno { .. } => fatal("cannot make a code", "the system gives no random numbers"),
             e => fatal("cannot use the catalogue file ${args.database}", std.text.show(e)),
@@ -78,7 +80,8 @@ priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Std
 /// Serves the library until the user stops the program.
 priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Guard } fails { std.sys.IoError, http.RouteConflict } {
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
-    provide { SegmentsLive, TmdbMatches(token), MediaServer } {
+    let (packed, version) = read_web_app(args.web)?
+    provide { SegmentsLive, TmdbMatches(token), WebAppFile(packed, version), MediaServer } {
         let listener = http.listen_on(if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, args.port)?
         defer { std.sys.Net.close(move listener) ?? () }
         let signals = std.sys.Signals.open([.Int, .Term])?
