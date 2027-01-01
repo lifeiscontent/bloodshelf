@@ -107,7 +107,7 @@ select:hover { background-color: var(--lift2); }
 .card .name { font-weight: 600; }
 .card .facts { font-size: .8125rem; font-weight: 400; }
 
-.lead { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100dvh - 15.5rem); overflow: clip; overflow-clip-margin: 20rem; }
+.lead { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100dvh - 15.5rem); overflow-x: clip; }
 .lead .art { height: min(78dvh, 56rem); }
 .lead .glow { inset: 0 0 -30%; width: 100%; height: 130%; z-index: -2; opacity: .55; }
 /* The glow of the picture goes below the first part of the page, thus the next parts go on top of it. */
