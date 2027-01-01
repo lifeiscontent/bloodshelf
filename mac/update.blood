@@ -1,0 +1,196 @@
+/// Keeps the app up to date. A thread looks for a newer release, loads it and examines it. The new app
+/// takes the place of the old one when the person closes the app, or asks for it.
+///
+/// The signature decides, and not the place that the files come from: a new app must have the signature of
+/// Seriously Serious LLC and a higher version. Thus an app that somebody built does not update itself.
+namespace bootleg_mac
+
+priv const FEED: str = "https://api.github.com/repos/lifeiscontent/bootleg/releases/latest"
+priv const SIGNER: str = "=anchor apple generic and identifier \"app.bootleg.mac\" and certificate leaf[subject.OU] = \"RBNBVK3YH4\""
+/// The app can stop between two pieces. A slow line gets a piece in this time.
+priv const PIECE: u64 = 1_000_000
+priv const PIECE_MS: u64 = 120_000
+/// No app is larger.
+priv const MOST: u64 = 300_000_000
+priv const TOOL_TIME_NS: u64 = 120_000_000_000
+/// The seconds before the first question, and between two questions.
+priv const FIRST_LOOK: f64 = 10.0
+priv const LOOK_AGAIN: f64 = 21_600.0
+
+@derive(std.Json)
+priv struct Asset { name: str, size: u64 = 0, digest: str = "", browser_download_url: str = "" }
+@derive(std.Json)
+priv struct Release { tag_name: str, assets: Vec<Asset> = [] }
+
+/// A question of the window to the thread. `folder` is the place for the new app, and `feed` the address of
+/// the newest release.
+pub struct Look { pub folder: str, pub feed: str }
+
+/// What the thread found. `staged` is the path of an app that can take the place of this one.
+pub struct News { pub update: bootleg_client.Update, pub staged: str = "" }
+
+/// The updates as the window sees them.
+pub struct Updates { folder: str, feed: str, look_at: f64 = 0.0, staged: str = "" }
+
+/// `folder` is empty when this program is not in an app.
+/// The variable `BOOTLEG_FEED` has a different feed, for a test.
+pub fn Updates.new(data: str) -> Updates needs { std.sys.Process, std.sys.Env } {
+    Updates { feed: std.sys.Env.var("BOOTLEG_FEED") ?? FEED, folder: if data.is_empty() || own_app().is_none() { "" } else { "$data/update" } }
+}
+
+/// Asks the thread when it is time, and takes its news. The result is true when the pages change.
+pub fn Updates.turn(mut u: Updates, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>, mut s: bootleg_client.State, now: f64) -> bool {
+    if u.folder.is_empty() { return false }
+    if u.look_at == 0.0 { u.look_at = now + FIRST_LOOK }
+    if now > u.look_at && u.staged.is_empty() {
+        u.look_at = now + LOOK_AGAIN
+        let _ = looks.try_send(Look { folder: u.folder.clone(), feed: u.feed.clone() })
+    }
+    let got: Option<News> = match news.try_recv() { .Ok(n) => .Some(n), .Err(_) => .None }
+    let .Some(n) = move got else { return false }
+    s.update = n.update.clone()
+    u.staged = n.staged.clone()
+    true
+}
+
+/// Puts the new app in the place of this one. Call this when the server inside the app does not run any
+/// more. With `again`, the new app starts after this one stopped.
+pub fn Updates.finish(u: Updates, again: bool) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(app) = own_app() else { return }
+    // Without the new app, the old one continues to work.
+    if u.staged.len() > 0 { let _: Option<()> = try put_in_place(u.staged, app) }
+    if !again { return }
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; open \"$2\"", "sh", "${std.sys.Process.pid()}", app.clone()][0..] { std.sys.arg(mut c, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child: Option<std.sys.IoChild> = try std.sys.spawn_io(c, options)
+    let .Some(o) = move child else { return }
+    match std.sys.IoChild.detach(move o) {
+        .Ok(_) => {},
+        .Err { error: std.sys.IoDetachError { child: left, error: _ } } => std.sys.IoChild.abort(move left),
+    }
+}
+
+/// The app that has this program in it.
+priv fn own_app() -> Option<str> needs { std.sys.Process } {
+    let found: Option<str> = try std.sys.Process.self_path()
+    let path = found ?? ""
+    let end: Option<u64> = try path.find("/Contents/MacOS/")
+    if end is .Some(n) { .Some(path[0..n].clone()) } else { .None }
+}
+
+/// The two apps change places in one step, thus there is always an app. The staged one can be on a different
+/// disk, and this copies it first.
+priv fn put_in_place(staged: str, app: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, NotFound } {
+    let near = "${std.path.parent(app)?}/.Bootleg-update.app"
+    if std.sys.Fs.exists(near)? { std.sys.Fs.remove_tree(near)? }
+    if run_tool("/usr/bin/ditto", [staged.clone(), near.clone()]).is_some() && is_ours(near) { std.sys.Fs.exchange(near, app)? }
+    std.sys.Fs.remove_tree(near)?
+    std.sys.Fs.remove_tree(staged)?
+}
+
+/// Answers the questions of the window until the window closes.
+pub fn keep_up_to_date(looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Fs, std.sys.Process } {
+    loop {
+        let next: Option<Look> = try looks.recv()
+        let .Some(look) = move next else { return }
+        let .Some(app) = own_app() else { continue }
+        let version = version_of(app)
+        let note = if app.contains("/AppTranslocation/") || app.starts_with("/Volumes/") { "Move Bootleg to your Applications folder to get updates." }
+            else if !is_ours(app) { "Somebody built this app from the source, thus it does not update itself." } else { "" }
+        let found = News { update: bootleg_client.Update { version: version.clone(), note: note.clone() } }
+        if note.is_empty() {
+            // Without a network, the app looks again later.
+            let newer: Option<str> = try load_newer(looks, version, look)
+            if (newer ?? "").len() > 0 { found = News { update: bootleg_client.Update { version, next: version_of(newer ?? "") }, staged: newer ?? "" } }
+        }
+        let _ = news.try_send(found)
+    }
+}
+
+/// Loads a release that is newer than `version`. The result is the path of its app, or nothing.
+priv fn load_newer(looks: std.sync.Channel<Look>, version: str, look: Look) -> str needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    let folder = look.folder.clone()
+    let release = http.Client.execute(http.ClientRequest.get(look.feed).with_header("User-Agent", "Bootleg")?)?.filter_status_ok()?.json<Release>()?
+    let new = if release.tag_name.starts_with("v") { release.tag_name[1..].clone() } else { release.tag_name.clone() }
+    if !is_newer(new, version) { return "" }
+    let name = "Bootleg-$new-macos-arm64.zip"
+    for a in release.assets {
+        if a.name != name || a.size == 0 || a.size > MOST { continue }
+        if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
+        std.sys.Fs.make_dir_all(folder)?
+        let zip = "$folder/$name"
+        if !load_file(looks, a, zip)? {
+            std.sys.Fs.remove_tree(folder)?
+            return ""
+        }
+        let unpacked = run_tool("/usr/bin/ditto", ["-x", "-k", zip.clone(), "$folder/new"]).is_some()
+        std.sys.Fs.remove(zip)?
+        let app = "$folder/new/Bootleg.app"
+        // The name of a release is only a claim. The version in the signed app is the real one.
+        if unpacked && is_ours(app) && is_newer(version_of(app), version) { return app }
+        std.sys.Fs.remove_tree(folder)?
+        return ""
+    }
+    ""
+}
+
+/// Loads the file `a` in pieces. The result is false when it is not the promised file, or when the app closes.
+priv fn load_file(looks: std.sync.Channel<Look>, a: Asset, path: str) -> bool needs { http.Client, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let sum = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < a.size {
+        if looks.is_closed() { return false }
+        let end = std.num.min(at + PIECE, a.size)
+        let ask = http.ClientRequest.get(a.browser_download_url).with_header("User-Agent", "Bootleg")?.with_header("Range", "bytes=$at-${end - 1}")?.with_timeout(http.ClientTimeout { total_ms: PIECE_MS })
+        let res = http.execute_with_redirects(ask, http.RedirectConfig {})?
+        if res.status != 206 || res.bytes().len() != end - at { return false }
+        sum.update(res.bytes())
+        std.sys.Fs.write_all(fd, res.bytes())?
+        at = end
+    }
+    a.digest == "sha256:${std.enc.hex_32(sum.finish())}"
+}
+
+/// True when the app has a good signature of the company that makes Bootleg.
+priv fn is_ours(app: str) -> bool needs { std.sys.Process } { run_tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", SIGNER.clone(), app.clone()]).is_some() }
+
+priv fn version_of(app: str) -> str needs { std.sys.Process } {
+    (run_tool("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", "$app/Contents/Info.plist"]) ?? "").trim().clone()
+}
+
+/// What the tool wrote, or nothing when it failed.
+priv fn run_tool(path: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(path)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, TOOL_TIME_NS)
+    let out: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+    let .Some(o) = out else { return .None }
+    if o.status is .Code { code } && code == 0 { .Some(o.stdout.clone()) } else { .None }
+}
+
+/// True when the version `a` is higher than `b`. Both are as `1.2.3`, and a different text is never higher.
+priv fn is_newer(a: str, b: str) -> bool {
+    let (new, old) = (numbers_of(a), numbers_of(b))
+    if new.len() != 3 || old.len() != 3 { return false }
+    for n in 0..3u64 { if new[n] != old[n] { return new[n] > old[n] } }
+    false
+}
+
+priv fn numbers_of(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in version.split(".") {
+        let n: Option<u64> = try std.num.parse_u64(part)
+        let .Some(n) = n else { return [] }
+        out.push(n)
+    }
+    out
+}
+
+test "only a higher version is newer" {
+    assert is_newer("0.2.0", "0.1.9") && is_newer("0.10.0", "0.9.0") && is_newer("1.0.0", "0.9.9")
+    assert !is_newer("0.1.0", "0.1.0") && !is_newer("0.1.0", "0.2.0")
+    assert !is_newer("", "0.1.0") && !is_newer("0.2", "0.1.0") && !is_newer("0.2.0-test", "0.1.0")
+}

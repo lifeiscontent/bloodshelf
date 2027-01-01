@@ -110,7 +110,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Pin { .. } => Asks { title: "PIN for $name", lead: "It has 4 to 8 digits.", button: "Save PIN", labels: ["New PIN"], hidden: true },
         .Add => Asks { title: "Add a person", lead: "They get their own watch positions. They need no password on the devices of your home.", button: "Add", labels: ["Name"], hidden: false },
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
-        .Limits { .. } => Asks { title: "What $name can see", lead: "With an age, they do not see a film whose age nobody knows. You can add the age on the page of the film.", button: "Save", labels: [], hidden: false },
+        .Limits { .. } => Asks { title: "What $name can see", lead: "With an age, they do not see a title whose age nobody knows. You can add the age on the page of the title.", button: "Save", labels: [], hidden: false },
         .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
         .Discard { .. } => Asks { title: "Remove $name?", lead: "It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.", button: "Remove", labels: [], hidden: false },
         .Drop { .. } => Asks { title: "Delete $name?", lead: "The server deletes the files now. Nobody can put them back.", button: "Delete", labels: [], hidden: false },
@@ -314,7 +314,7 @@ priv fn draw_libraries(mut v: ui.View<Msg>, all: [Library]) {
             let l = all[n]
             v.row_at("library", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: 8.0 }) }) { mut v =>
                 v.on_click(.See { n })
-                let name = if l.name == "/" { "Other films" } else { l.name.clone() }
+                let name = if l.name == "/" { "Everything else" } else { l.name.clone() }
                 v.describe_label("$name, ${if l.seen { "seen" } else { "not seen" }}")
                 icon(mut v, if l.seen { "checkmark.circle.fill" } else { "circle" }, 18.0, if l.seen { PINK } else { QUIET })
                 v.col("words", ui.Box { w: .Fill }) { mut v => write(mut v, "name", name, face(MEDIUM, 15.0), INK) }
@@ -483,6 +483,15 @@ priv fn faces(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
     }
 }
 
+/// The version of the app. A new version is at the top of the page, where the person sees it.
+priv fn about_app(mut v: ui.View<Msg>, u: Update, wide: f32, phone: bool) {
+    if u.next.is_empty() {
+        panel(mut v, "App", [Row { name: "Bootleg ${u.version}", facts: if u.note.is_empty() { "The app updates itself." } else { u.note.clone() }, all: [] }], wide, phone)
+    } else {
+        panel(mut v, "App", [Row { name: "Bootleg ${u.next} is ready", facts: "It starts the next time you open the app.", all: [Button { text: "Restart now", msg: .Restart }] }], wide, phone)
+    }
+}
+
 priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let phone = is_phone(size)
     let wide = std.f32.min(size.w - side_of(size) * 2.0, 680.0)
@@ -493,6 +502,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             write(mut v, "title", "Who is watching?", face(BOLD, 28.0), INK)
             faces(mut v, s, wide, phone)
             if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), INK) }
+            if s.update.next.len() > 0 { about_app(mut v, s.update, wide, phone) }
             if can_add(s) { panel(mut v, "Your library", send_rows(s), wide, phone) }
             if s.account.role == "owner" && has_account(s) {
                 panel(mut v, "People", [Row { name: p.name.clone(), facts: if signed { facts_of_person(p) } else { "" }, face: true, all: person_buttons(s, p) } for p in s.people], wide, phone)
@@ -524,11 +534,12 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             let server: Vec<Row> = []
             if !signed { server.push(Row { name: "No sign-in", facts: "Only this computer can use the server. Make an account to invite people and to watch on other devices.", all: [Button { text: "Make your account", msg: .Own }] }) }
             if s.own.folder.len() > 0 {
-                server.push(Row { name: "Films and shows", facts: s.own.folder.clone(), all: [Button { text: "Choose a folder", msg: .Folder }] })
+                server.push(Row { name: "Your media", facts: s.own.folder.clone(), all: [Button { text: "Choose a folder", msg: .Folder }] })
                 server.push(Row { name: "Other devices", facts: if s.own.shared { "They can watch at the address ${s.own.name}" } else { "Only this Mac can watch." }, all: [Button { text: if s.own.shared { "Only this Mac" } else { "Let them watch" }, msg: .Share }] })
             }
             server.push(Row { name: if s.own.folder.len() > 0 { "This Mac" } else { s.sign.address.clone() }, facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] })
             panel(mut v, "Server", server, wide, phone)
+            if s.update.version.len() > 0 && s.update.next.is_empty() { about_app(mut v, s.update, wide, phone) }
         }
     }
 }

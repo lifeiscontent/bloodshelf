@@ -70,14 +70,14 @@ priv fn go_text(s: Sign) -> str {
 }
 
 priv fn sign_title(s: State, here: bool) -> str {
-    if !s.sign.closed { return if here { "Put your films on the shelf" } else { "Find your server" } }
+    if !s.sign.closed { return if here { "Put your media on the shelf" } else { "Find your server" } }
     match s.sign.way { .Setup => "Make your account", .Join => "You are invited", .Device => "Sign in with another device", .SignIn => if s.sign.coded { "One more step" } else { "Sign in" } }
 }
 
 priv fn sign_lead(s: State, here: bool) -> str {
     if here {
         if s.sign.busy { return "Bootleg looks at your videos. A large library can take some minutes." }
-        return if s.own.folder.is_empty() { "Choose the folder with your films and shows. This Mac plays them, and your other devices can too." } else { s.own.folder.clone() }
+        return if s.own.folder.is_empty() { "Choose the folder with your media. This Mac plays it, and your other devices can too." } else { s.own.folder.clone() }
     }
     if !s.sign.closed { return "Type the address that the server shows when it starts." }
     match s.sign.way {

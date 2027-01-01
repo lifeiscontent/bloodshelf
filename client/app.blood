@@ -53,6 +53,8 @@ pub enum Msg {
     Folder
     /// Lets other devices use the server inside the app, or stops this.
     Share
+    /// Closes the app and starts its new version.
+    Restart
     Elsewhere { yes: bool }
     /// Asks for the films that go to the server.
     AddFilms
@@ -100,7 +102,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -182,9 +184,19 @@ pub struct Own {
     pub elsewhere: bool = false,
 }
 
+/// What the app knows of its own version.
+pub struct Update {
+    pub version: str = "",
+    /// A newer version that is ready to start.
+    pub next: str = "",
+    /// The reason why the app does not update itself.
+    pub note: str = "",
+}
+
 pub struct State {
     pub sign: Sign = Sign {},
     pub own: Own = Own {},
+    pub update: Update = Update {},
     pub people: Vec<Person> = [],
     pub form: Form = Form {},
     pub account: Account = Account {},
@@ -646,6 +658,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.orders.push(.Focus)
             }
         },
+        .Restart => s.orders.push(.Restart),
         .AddFilms => {
             // The account page shows how far the copy is.
             if s.pages.is_empty() { s.pages.push(.Account) }

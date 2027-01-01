@@ -61,6 +61,8 @@ pub fn main() -> u8 {
 pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bootleg_client.Files } {
     let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
+    let looks: std.sync.Channel<Look> = std.sync.Channel.new(0)
+    let news: std.sync.Channel<News> = std.sync.Channel.new(0)
     let code: u8 = 0
     scope {
         // These threads load the pictures and the texts.
@@ -68,15 +70,20 @@ pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsaf
         let second = fork { bootleg_client.work(asks, answers) }
         let third = fork { bootleg_client.work(asks, answers) }
         let fourth = fork { bootleg_client.work(asks, answers) }
-        code = window(start, asks, answers)
+        let updater = fork { keep_up_to_date(looks, news) }
+        code = window(start, asks, answers, looks, news)
         std.sync.Channel.close(asks)
+        std.sync.Channel.close(looks)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move second)
         std.tasks.Task.join_ok(move third)
         std.tasks.Task.join_ok(move fourth)
+        std.tasks.Task.join_ok(move updater)
     }
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move looks)
+    std.sync.Channel.release(move news)
     code
 }
 
@@ -90,7 +97,7 @@ priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs 
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
+priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size, find_fonts())
@@ -121,6 +128,8 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     let traced = 0.0
     let step: u64 = 0
     let step_at = host_now()
+    let updates = Updates.new(start.data)
+    let again = false
     if s.own.able && s.own.folder.len() > 0 {
         start_own(start, mut s, mut own)
     } else if s.own.able && first {
@@ -166,6 +175,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 w.invalidate()
             } else if own[0].wants_question(s.now) { l.ask(.Home) }
         }
+        if updates.turn(looks, news, mut s, s.now) { w.invalidate() }
         bootleg_client.look(mut s, mut w)
         bootleg_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
@@ -212,6 +222,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                         write_settings(start.settings, bootleg_client.settings_of(s, l))
                     }
                 },
+                .Restart => { again = true },
                 .AddFilms => bootleg_client.add_sends(mut s, mut l, choose_films(start.films)),
                 .Share => {
                     s.own.shared = !s.own.shared
@@ -285,6 +296,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
             w.invalidate()
         }
         l.send(asks)
+        if again { break }
         let kind = w.step_host_with(s, mut sh, bootleg_client.draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
@@ -315,6 +327,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }
     sh.close()
+    updates.finish(again)
     0
 }
 
@@ -329,7 +342,7 @@ priv fn close_all(mut film: Vec<Film>) needs { Av, objc.ObjcArc } {
 priv fn choose_folder(given: str, now: str) -> Option<str> needs { ui.desktop.Host } {
     if given.len() > 0 { return .Some(given.clone()) }
     let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
-        title: .Some("Choose the folder with your films and shows"), prompt: .Some("Choose"), can_choose_files: false, can_choose_directories: true,
+        title: .Some("Choose the folder with your media"), prompt: .Some("Choose"), can_choose_files: false, can_choose_directories: true,
         directory: if now.is_empty() { .None } else { .Some(now.clone()) },
     })
     if (asked ?? .None) is .Some(paths) && paths.len() > 0 { .Some(paths[0].clone()) } else { .None }
@@ -338,7 +351,7 @@ priv fn choose_folder(given: str, now: str) -> Option<str> needs { ui.desktop.Ho
 /// Asks the person for films and for directories with films. `given` is the answer of a script.
 priv fn choose_films(given: str) -> Vec<bootleg_client.Sending> needs { ui.desktop.Host, std.sys.Fs } {
     let paths: Vec<str> = if given.len() > 0 { [given.clone()] } else {
-        let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose films, or folders with films"), prompt: .Some("Add"), can_choose_directories: true, allows_multiple: true })
+        let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose files, or folders with media"), prompt: .Some("Add"), can_choose_directories: true, allows_multiple: true })
         (asked ?? .None) ?? []
     }
     let out: Vec<bootleg_client.Sending> = []

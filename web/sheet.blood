@@ -134,7 +134,7 @@ priv fn draw_fix(s: State, i: Item, mut v: web.View<Msg>) {
 /// The browser shows its own controls. See issues 1, 2 and 3 of the project for what this waits for.
 pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
     let .Some(h) = s.home else {
-        v.main(class: "watch") { v => v.p(class: "note", role: "status") { v => v.text(if s.problem.is_empty() { "The film loads." } else { s.problem.clone() }) } }
+        v.main(class: "watch") { v => v.p(class: "note", role: "status") { v => v.text(if s.problem.is_empty() { "Loading." } else { s.problem.clone() }) } }
         return
     }
     let .Some(i) = find_item(h, id) else { v.main(class: "watch") { v => draw_lost(mut v) }; return }
@@ -166,6 +166,6 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
                 }
             }
         }
-        if i.segmented { v.p(class: "note") { v => v.text("If the film does not start, this browser cannot play it. Use Chrome, Safari or the Bootleg app.") } }
+        if i.segmented { v.p(class: "note") { v => v.text("If it does not start, this browser cannot play it. Use Chrome, Safari or the Bootleg app.") } }
     }
 }

@@ -18,6 +18,7 @@
 /// With `SHOTS_TOGETHER`, it watches the film together with a different app that runs this script too. `start` is
 /// for the first app, and `join` is for the second one. With `stay`, the app waits for another device, and
 /// with `watch` it joins and then only watches. Each app writes where its film is.
+/// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
@@ -188,6 +189,10 @@ pub fn main() -> u8 {
                 for n in 0u64..12 { script.push(bootleg_mac.Step { seconds: 5.0, shot: "$dir/watch-$n.png" }) }
             }
             if part == "start" || part == "join" { for step in steps { script.push(step.clone()) } }
+        } else if std.sys.Env.var("SHOTS_UPDATE") is .Some(end) {
+            script.push(bootleg_mac.Step { seconds: 30.0, msg: .Some(.People) })
+            script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/update.png", msg: if end == "restart" { .Some(.Restart) } else { .None } })
+            script.push(bootleg_mac.Step { seconds: 1.0 })
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
                 bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },

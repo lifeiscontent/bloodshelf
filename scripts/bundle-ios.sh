@@ -58,7 +58,7 @@ cat >"$app/Info.plist" <<PLIST
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-<key>NSLocalNetworkUsageDescription</key><string>Bootleg plays films from the media server in your home.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Bootleg plays media from the server in your home.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>UIApplicationSceneManifest</key><dict>
 <key>UIApplicationSupportsMultipleScenes</key><false/>
@@ -68,6 +68,12 @@ cat >"$app/Info.plist" <<PLIST
 </dict></array></dict></dict>
 </dict></plist>
 PLIST
+# The App Store wants to know the tools that made the app.
+for fact in "DTPlatformName $sdk" "DTPlatformVersion $(xcrun --sdk $sdk --show-sdk-platform-version)" "DTSDKName $sdk$(xcrun --sdk $sdk --show-sdk-version)" \
+    "DTSDKBuild $(xcrun --sdk $sdk --show-sdk-build-version)" "DTPlatformBuild $(xcrun --sdk $sdk --show-sdk-build-version)" "DTCompiler com.apple.compilers.llvm.clang.1_0" \
+    "DTXcode $(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); printf "%02d%d%d", v[1], v[2], v[3] }')" "DTXcodeBuild $(xcodebuild -version | awk 'NR == 2 { print $3 }')" "BuildMachineOSBuild $(sw_vers -buildVersion)"; do
+    plutil -insert "${fact%% *}" -string "${fact#* }" "$app/Info.plist"
+done
 /usr/libexec/PlistBuddy -c "Merge $work/icon.plist" "$app/Info.plist" >/dev/null
 [ "$kind" = phone ] || codesign --force --sign - "$app" 2>/dev/null
 echo "ok: $app"

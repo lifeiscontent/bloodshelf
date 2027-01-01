@@ -60,10 +60,10 @@ priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
             title(mut v, "Your shelf is empty", 46.0, wide)
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-            prose(mut v, "lead", if can_add(s) { "Copy your films and shows from this Mac to the server." } else if s.own.folder.len() > 0 { "Put films in the folder ${s.own.folder}. They appear here after some seconds." } else if s.account.role == "owner" { "Add films with the Mac app, or put them in the folder of the server." } else { "The owner of the server can add films." }, 14.5, QUIET)
+            prose(mut v, "lead", if can_add(s) { "Copy your media from this Mac to the server." } else if s.own.folder.len() > 0 { "Put media in the folder ${s.own.folder}. They appear here after some seconds." } else if s.account.role == "owner" { "Add media with the Mac app, or put it in the folder of the server." } else { "The owner of the server can add media." }, 14.5, QUIET)
             if can_add(s) {
                 v.spacer("space-go", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
-                button(mut v, "add", "Choose films", .Main, .AddFilms)
+                button(mut v, "add", "Choose files", .Main, .AddFilms)
             }
         }
     }
@@ -157,7 +157,7 @@ priv fn send_rows(s: State) -> Vec<Row> {
         let left = time_left(s)
         "$done of ${s.sends.len()} files are in the library. Keep the app open.${if left.is_empty() { "" } else { " $left." }}"
     }
-    let out: Vec<Row> = [Row { name: "Add films", facts, all: [Button { text: "Choose films", msg: .AddFilms }] }]
+    let out: Vec<Row> = [Row { name: "Add media", facts, all: [Button { text: "Choose files", msg: .AddFilms }] }]
     for stage in [Stage.Goes, Stage.Failed, Stage.Waits] {
         for f in s.sends {
             if f.stage == stage && out.len() <= MOST_ROWS { out.push(Row { name: f.name.clone(), facts: send_facts(f), part: if stage == .Goes { f.at.to_f32() / std.num.max(f.size, 1).to_f32() } else { -1.0 } }) }

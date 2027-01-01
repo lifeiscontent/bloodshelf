@@ -377,7 +377,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
             .Nothing
         },
-        .Folder | .Share | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,
+        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,
     }
 }
 

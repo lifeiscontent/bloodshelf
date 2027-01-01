@@ -274,7 +274,7 @@ pub fn together_note(s: State) -> str {
     if waits.len() > 0 { return "Waiting for $waits" }
     // All the others are ready, and this device is the slow one.
     let ready = others(s, t.moment.people)
-    if ready.len() > 0 { return "Loading the film for you and $ready" }
+    if ready.len() > 0 { return "Loading it for you and $ready" }
     ""
 }
 

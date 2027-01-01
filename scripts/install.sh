@@ -49,7 +49,7 @@ main() {
     done
     # The two values go to files that a shell and systemd read.
     case "$name" in *[!A-Za-z0-9.-]*) die "$name is not the name of a computer." ;; esac
-    case "$films" in /*) ;; *) die "Give the complete path of the directory with the films." ;; esac
+    case "$films" in /*) ;; *) die "Give the complete path of the directory with the media." ;; esac
     case "$films" in *[!A-Za-z0-9._/-]*) die "Use a directory whose path has only letters, digits and . _ - /" ;; esac
 
     work=$(mktemp -d)
@@ -62,7 +62,7 @@ main() {
     install -d -o bootleg -g bootleg -m 750 "$data"
     [ -d "$films" ] || install -d -o bootleg -g bootleg -m 755 "$films"
     runuser -u bootleg -- test -r "$films" || die "The user bootleg cannot read $films."
-    runuser -u bootleg -- test -w "$films" || say "note: The user bootleg cannot write to $films, thus the apps cannot add films."
+    runuser -u bootleg -- test -w "$films" || say "note: The user bootleg cannot write to $films, thus the apps cannot add media."
     install -d -m 755 "$(dirname "$settings")"
     printf 'name=%s\nfilms=%s\n' "$name" "$films" >"$settings"
 
@@ -89,7 +89,7 @@ main() {
         kept=$(basename "$dir")
         if [ "$kept" != now ] && [ "$kept" != "$version" ] && [ "$kept" != "$old" ]; then rm -rf "$dir"; fi
     done
-    say "Bootleg $version runs. Its films are in $films."
+    say "Bootleg $version runs. Its media is in $films."
     # The server wrote this line at its last start.
     journalctl -u bootleg.service -o cat --no-pager -n 20 | grep -E '^(Open|To make your account)' | tail -1
 }
@@ -211,7 +211,7 @@ remove() {
     rm -f "$units/bootleg.service" "$units/bootleg-update.service" "$units/bootleg-update.timer" /etc/letsencrypt/renewal-hooks/deploy/bootleg
     rm -rf "$top"
     systemctl daemon-reload
-    say "Bootleg is removed. The catalogue is in $data, and the films are in $films."
+    say "Bootleg is removed. The catalogue is in $data, and the media is in $films."
 }
 
 # The shell reads the complete script before it starts, also when it comes through a pipe.

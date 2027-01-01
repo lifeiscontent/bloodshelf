@@ -1,12 +1,14 @@
 # Bootleg
 
-Bootleg is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the films and shows in a directory on your computer. Your accounts stay on your own server: no company takes part in a sign-in.
+Bootleg is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films and shows now, music and photos later. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
 ## Use the app for the Mac
 
-The app has the server inside it. Open the app and choose the directory with your films and shows. To use other devices, open your page with the tile at the top right, and choose "Let them watch". The app then shows the address for them. The server stops when you close the app.
+The app has the server inside it. Open the app and choose the directory with your media. To use other devices, open your page with the tile at the top right, and choose "Let them watch". The app then shows the address for them. The server stops when you close the app.
+
+The app updates itself. It looks for a new version while it runs, and installs only an app with the signature of Seriously Serious LLC. The new version starts the next time you open the app. An app that you build yourself does not do this.
 
 There is no download yet. To build the app, see [The apps](#the-apps).
 

@@ -19,7 +19,7 @@ pub struct Args {
     database: str,
     @cli.Command(help: "Let other devices on the network connect")
     lan: bool,
-    @cli.Command(help: "The address that other people use, for example https://films.example.com", default: "")
+    @cli.Command(help: "The address that other people use, for example https://media.example.com", default: "")
     address: str,
     @cli.Command(help: "The file with the certificate for HTTPS, and with those that sign it", default: "")
     certificate: str,
