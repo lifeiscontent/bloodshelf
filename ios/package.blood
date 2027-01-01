@@ -1,0 +1,14 @@
+/// The Blood Media app for the iPhone. Blood draws the pages and talks to the server. `phone.m` holds
+/// them in a window of UIKit, and plays the films with the player of Apple.
+Package {
+    name: "media_ios"
+    entry: "media_ios.main"
+    deps: [
+        Dep { name: "media_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    ffi: Ffi { symbols: ["media_phone_work", "media_phone_play", "media_work", "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"] }
+}

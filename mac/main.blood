@@ -25,6 +25,7 @@ pub struct Start {
     pub script: Vec<Step> = [],
     /// Runs without a window.
     pub hidden: bool = false,
+    pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
 }
 
 /// Usage: `blood-media [ADDRESS]`. The address is that of the media server. Without it, the app uses
@@ -66,9 +67,9 @@ pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc
     code
 }
 
-priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
+priv fn open_window(hidden: bool, size: ui.Size) -> ui.Window needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
-    let sh = ui.Window.open(1180.0, 760.0, "Blood Media", ui.tokens.Theme.Dark, mode)
+    let sh = ui.Window.open(size.w, size.h, "Blood Media", ui.tokens.Theme.Dark, mode)
     if sh.is_open() {
         let _ = sh.font(media_client.HEAVY, "Avenir Next Heavy", 3u8)
         let _ = sh.font(media_client.BOLD, "Avenir Next", 2u8)
@@ -80,8 +81,9 @@ priv fn open_window(hidden: bool) -> ui.Window needs { ui.WindowHost } {
 priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers: std.sync.Channel<media_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
     let hidden = start.hidden
     let script = start.script
-    let sh = open_window(hidden)
+    let sh = open_window(hidden, start.size)
     if !sh.is_open() { return 2 }
+    let album = media_client.Album { host: sh.core.host_handle() }
     let s = media_client.State {}
     let kept = read_settings(start.settings)
     let given = media_client.full_address(start.address)
@@ -91,7 +93,7 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
     s.me = kept.person
     s.sign.address = kept.address.clone()
     let l = media_client.Line { to: media_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person }, asked: std.Set.new() }
-    let w = ui.Scene.open<media_client.Msg>(256, 1180.0, 760.0)
+    let w = ui.Scene.open<media_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
@@ -120,13 +122,13 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
             let .Some(a) = move got else { break }
             if a.turn != l.to.turn { continue }
             let was_closed = s.sign.closed
-            if media_client.take(mut s, mut sh, mut l, a.answer) { write_settings(start.settings, media_client.Settings { address: l.to.address.clone(), cookie: l.to.cookie.clone(), person: s.me }) }
+            if media_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, media_client.settings_of(s, l)) }
             // The keyboard goes to the field that the person must fill in.
             if s.sign.closed && !was_closed { to_password = true }
             w.invalidate()
         }
         media_client.look(mut s, mut w)
-        media_client.ask_missing(mut s, mut sh, mut l)
+        media_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
@@ -160,30 +162,10 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
                     sh.clear_external(media_client.FILM)
                     s.film.clear()
                 },
-                .Connect => {
-                    let address = media_client.full_address(s.sign.address)
-                    if address != l.to.address { l.to.cookie = "" }
-                    l.to.address = address
-                    let password = s.sign.password.clone()
-                    media_client.restart(mut s, mut sh, mut l)
-                    if password.len() > 0 { l.ask(.Enter { password }) } else { l.ask(.Home) }
-                },
-                .Person { id } => {
-                    s.me = id
-                    media_client.restart(mut s, mut sh, mut l)
-                    l.ask(.Home)
-                },
-                .Search => { to_search = true },
-                .Matches => l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() }),
-                .Choose { work } => l.ask(.Choose { id: s.fixing.id, work }),
-                .Leave => {
-                    media_client.restart(mut s, mut sh, mut l)
-                    l.to.cookie = ""
-                    s.people.clear()
-                    s.pages.clear()
-                    s.walls.clear()
-                    s.sign = media_client.Sign { open: true, address: l.to.address.clone() }
-                    write_settings(start.settings, media_client.Settings { address: l.to.address.clone() })
+                .Connect | .Person { .. } | .Leave | .Search | .Matches | .Choose { .. } => match media_client.obey(mut s, album, mut l, o) {
+                    .KeepSettings => write_settings(start.settings, media_client.settings_of(s, l)),
+                    .FocusField => { to_search = true },
+                    .Nothing | .Player => {},
                 },
             }
         }

@@ -134,6 +134,11 @@ pub struct State {
     pub home_at: f32 = 0.0,
     pub wall_at: f32 = 0.0,
     pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
+    /// How far each row of a phone moved to the left.
+    pub slides: Vec<f32> = [],
+    /// The space at the top and at the bottom that belongs to the phone.
+    pub over: f32 = 0.0,
+    pub under: f32 = 0.0,
     /// The open film, or nothing.
     pub film: Vec<Playing> = [],
     /// The languages that the person chose. The next film starts with them.
@@ -250,6 +255,7 @@ pub fn hero_of(h: Home) -> Option<Item> {
 /// The pictures that the pages need now, the most important ones first. Pictures that are far from the
 /// screen are not in the list.
 pub fn wanted(s: State) -> Vec<(str, Shape)> {
+    if is_phone(s.size) { return phone_wanted(s) }
     let out: Vec<(str, Shape)> = []
     for p in s.pages {
         match p {
@@ -603,12 +609,14 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, key: str, name: str, level: 
     let box = v.style(ui.Style { bg: .Some(BENCH), radius: 8.0, clip_children: true, scale: if hover { 1.04 } else { 1.0 }, animate: true })
     v.stack_at("card", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: box }) { mut v =>
         v.on_click(move msg)
+        v.describe_label(name)
         let picture = picture_of(s, key)
         if !picture.is_none() {
             let st = v.style(ui.Style { radius: 8.0, fade_enter: true })
             v.image_styled("picture", ui.Size { w, h }, picture, st)
         } else {
-            v.col("words", ui.Box { pad: ui.Insets.all(16.0), w: .Fixed { pt: w - 20.0 } }) { mut v => write(mut v, "name", name, face(HEAVY, 20.0), LABEL) }
+            let small = w < 140.0
+            v.col("words", ui.Box { pad: ui.Insets.all(if small { 11.0 } else { 16.0 }), w: .Fixed { pt: w } }) { mut v => write(mut v, "name", name, face(HEAVY, if small { 15.0 } else { 20.0 }), LABEL) }
         }
         if level > 0.0 {
             v.row("level", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(9.0) }) { mut v => vial(mut v, "vial", 9.0, h * 0.4, level) }
@@ -631,8 +639,8 @@ priv fn rack(mut v: ui.View<Msg>, s: State, n: u64, full: f32) {
             v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
             if r.all is .Some(wall) { chip(mut v, "all", "See all", false, .OpenWall { wall: wall.clone() }) }
             if r.cards.len() > fits {
-                arrow(mut v, "back", "chevron.left", first > 0, .Slide { rack: n, right: false })
-                arrow(mut v, "more", "chevron.right", first + fits < r.cards.len(), .Slide { rack: n, right: true })
+                arrow(mut v, "back", "Cards before these", "chevron.left", first > 0, .Slide { rack: n, right: false })
+                arrow(mut v, "more", "More cards", "chevron.right", first + fits < r.cards.len(), .Slide { rack: n, right: true })
             }
         }
         v.row("cards", ui.Box { gap: GAP }) { mut v =>
@@ -682,10 +690,13 @@ priv fn chips(mut v: ui.View<Msg>, key: str, names: Vec<str>, wide: f32, on: str
     }
 }
 
-priv fn arrow(mut v: ui.View<Msg>, key: str, symbol: str, works: bool, move msg: Msg) {
+priv fn arrow(mut v: ui.View<Msg>, key: str, name: str, symbol: str, works: bool, move msg: Msg) {
     let st = v.style(ui.Style { corners: .Circle, bg: .Some(BENCH), hover_bg: .Some(SHELF), opacity: if works { 1.0 } else { 0.3 } })
     v.row(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
-        if works { v.on_click(move msg) }
+        if works {
+            v.on_click(move msg)
+            v.describe_label(name)
+        }
         v.icon("icon", symbol, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL } })
     }
 }
@@ -751,6 +762,7 @@ priv fn draw_home(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             let round = v.style(ui.Style { overlay: true, corners: .Circle, bg: .Some(OVER), hover_bg: .Some(SHELF) })
             v.row("find", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
                 v.on_click(.Find)
+                v.describe_label("Search")
                 v.icon("icon", "magnifyingglass", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
             }
             if find_me(s) is .Some(me) { v.button_box("who", me.name, .Hug, .Hug, st, .People) }
@@ -915,13 +927,13 @@ pub fn field_place(password: bool) -> ui.Id {
 priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
         if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
-        v.col("form", ui.Box { w: .Fixed { pt: 400.0 }, gap: 9.0 }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 400.0) }, gap: 9.0 }) { mut v =>
             write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
             write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
             let field = ui.Style { bg: .Some(BENCH), radius: 8.0, border_w: 1.0, border: .Some(SOFT), pressed_border: .Some(LABEL), pad: ui.Insets.xy(16.0, 12.0), color: .Some(LABEL), caret_ink: .Some(LABEL), font: face(MEDIUM, 16.0) }
             let st = v.style(field)
-            v.field("address", "Media server", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => .Address { text } })
+            v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: st }, { move text => .Address { text } })
             v.on_key(.Enter, ui.Mods {}, .Connect)
             if s.sign.closed {
                 v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
@@ -1143,10 +1155,11 @@ priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, move msg: Msg) 
 /// The place where the player puts the film.
 pub const FILM: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
-priv fn key_button(mut v: ui.View<Msg>, key: str, symbol: str, move msg: Msg) {
+priv fn key_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, move msg: Msg) {
     let st = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 255, 255, 0.0)), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.18)) })
     v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
+        v.describe_label(name)
         v.icon("icon", symbol, ui.Size { w: 22.0, h: 22.0 }, ui.IconSpec { weight: 2, tint: .Color { color: LABEL } })
     }
 }
@@ -1159,7 +1172,7 @@ priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
         let none = ui.Color.srgb(0, 0, 0, 0.0)
         let top = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: shade, to: none, vertical: true }) })
         v.row("top", ui.Box { h: .Fixed { pt: 170.0 }, pad: ui.Insets { left: SIDE - 10.0, top: 22.0, right: SIDE, bottom: 0.0, specified: true }, gap: 12.0, style: top }) { mut v =>
-            key_button(mut v, "back", "chevron.left", .Back)
+            key_button(mut v, "back", "Close the player", "chevron.left", .Back)
             v.col("name", ui.Box { pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 write(mut v, "title", if f.trouble.len() > 0 { f.trouble } else { name_of(f.item) }, face(BOLD, 19.0), LABEL)
             }
@@ -1182,14 +1195,14 @@ priv fn controls(mut v: ui.View<Msg>, f: Playing, size: ui.Size) {
                 } })
             }
             v.row("keys", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                key_button(mut v, "toggle", if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
-                key_button(mut v, "rewind", "gobackward.10", .Jump { by: -10.0 })
-                key_button(mut v, "skip", "goforward.30", .Jump { by: 30.0 })
-                key_button(mut v, "mute", if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
+                key_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, .Toggle)
+                key_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", .Jump { by: -10.0 })
+                key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
+                key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), LABEL)
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
-                key_button(mut v, "full", "arrow.up.left.and.arrow.down.right", .Full)
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)
             }
         }
     }
@@ -1207,9 +1220,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
                     if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
                 }
-            } else { draw_home(mut v, s, size) }
+            } else if is_phone(size) { phone_home(mut v, s) } else { draw_home(mut v, s, size) }
         } else {
             let page = s.pages[s.pages.len() - 1]
+            if is_phone(size) { phone_draw(s, mut v, page); return }
             match page {
                 .Details { id } => draw_details(mut v, s, id, size),
                 .Show { id } => draw_show(mut v, s, id, size),
@@ -1223,6 +1237,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.row("back-place", ui.Box { pad: ui.Insets { left: SIDE - 6.0, top: 20.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                     v.row("back", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: round }) { mut v =>
                         v.on_click(.Back)
+                        v.describe_label("Back")
                         v.icon("icon", "chevron.left", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { weight: 3, tint: .Color { color: LABEL }, overlay: true })
                     }
                 }

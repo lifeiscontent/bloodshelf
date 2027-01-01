@@ -71,6 +71,6 @@ pub fn main() -> u8 {
             media_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
             media_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        media_mac.run(media_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", script, hidden: args.len() == 4 })
+        media_mac.run(media_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

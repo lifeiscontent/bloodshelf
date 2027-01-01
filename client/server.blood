@@ -90,7 +90,11 @@ pub struct Answered { pub turn: u64, pub answer: Answer }
 
 /// The shape that a picture gets.
 @derive(Copy, Eq, Show)
-pub enum Shape { Poster, Wide, Scene }
+pub enum Shape {
+    Poster, Wide, Scene
+    /// The picture at the top of a page of a phone. It fades into the page at its lower end.
+    Tall
+}
 
 pub enum Ask {
     Home
@@ -185,7 +189,7 @@ priv fn decode_picture(data: [u8]) -> Option<(u64, u64, Vec<u8>)> {
 /// Cuts the middle of a picture to `shape`, and gives it as RGBA of the size that the window needs.
 @overflow(wrap)
 priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u8>) {
-    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64) }
+    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64) }
     // The largest part of the picture with the new shape.
     let cut_w = std.num.min(w, h * to_w / to_h)
     let cut_h = std.num.min(h, w * to_h / to_w)
@@ -203,7 +207,7 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
             let across = x.to_f32() / to_w.to_f32()
             // How much of the picture stays, for text on the left and at the bottom.
             let calm = 1.0 - 0.78 * smooth(down, 0.22, 0.5) * (1.0 - smooth(across, 0.5, 0.9))
-            let keep = if shape is .Scene { calm * ( smooth(across, 0.0, 0.62) * 0.92 * smooth(1.0 - down, 0.0, 0.5) + 0.08 * smooth(1.0 - down, 0.02, 0.4) * smooth(across, 0.0, 0.15)) } else { 1.0f32 }
+            let keep = if shape is .Tall { (1.0 - smooth(down, 0.5, 0.97)) * (0.72 + 0.28 * smooth(down, 0.0, 0.14)) } else if shape is .Scene { calm * ( smooth(across, 0.0, 0.62) * 0.92 * smooth(1.0 - down, 0.0, 0.5) + 0.08 * smooth(1.0 - down, 0.02, 0.4) * smooth(across, 0.0, 0.15)) } else { 1.0f32 }
             for c in 0..3u64 {
                 let sum: u64 = 0
                 for sy in y0..y1 { for sx in x0..x1 { sum += rgb[(sy * w + sx) * 3 + c].to_u64() } }
@@ -299,23 +303,28 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
     }
 }
 
+/// Asks the server one question. There is no answer when its absence does not matter.
+pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
+    let Asked { to, ask } = move a
+    let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
+    // The first page does not need a description, thus its absence is not a trouble.
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Tracks { .. } || ask is .Cues { .. }
+    let made: Option<Option<Answer>> = try do_ask(to, move ask)
+    let answer: Option<Answer> = match move made {
+        .Some(got) => move got,
+        // One picture that is absent is not a trouble.
+        .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
+            else if small { .None }
+            else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
+    }
+    if move answer is .Some(found) { .Some(Answered { turn: to.turn, answer: move found }) } else { .None }
+}
+
 /// Answers the questions of the window until `asks` closes.
 pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client } {
     loop {
         let next: Option<Asked> = try asks.recv()
         let .Some(a) = move next else { return }
-        let Asked { to, ask } = move a
-        let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
-        // The first page does not need a description, thus its absence is not a trouble.
-        let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Tracks { .. } || ask is .Cues { .. }
-        let made: Option<Option<Answer>> = try do_ask(to, move ask)
-        let answer: Option<Answer> = match move made {
-            .Some(got) => move got,
-            // One picture that is absent is not a trouble.
-            .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
-                else if small { .None }
-                else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
-        }
-        if move answer is .Some(found) { let _ = answers.try_send(Answered { turn: to.turn, answer: move found }) }
+        if answer_to(move a) is .Some(found) { let _ = answers.try_send(move found) }
     }
 }
