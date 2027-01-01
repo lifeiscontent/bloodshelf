@@ -13,6 +13,7 @@
 /// With `SHOTS_SHORT`, it shows a short code and waits that many seconds
 /// for a person. With `SHOTS_ADD`, it signs in the
 /// device that shows that code.
+/// With `SHOTS_FILMS`, it sends that film or that directory to the server.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
@@ -27,7 +28,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bootleg_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live,
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, bootleg_mac.MacFiles,
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -110,6 +111,14 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-confirm.png", enter: true },
                 bootleg_mac.Step { seconds: 1.5, shot: "$dir/add-done.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_FILMS") is .Some(_) {
+            for step in [
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/films-empty.png", msg: .Some(.AddFilms) },
+                bootleg_mac.Step { seconds: 3.5, shot: "$dir/films-go.png" },
+                bootleg_mac.Step { seconds: 5.0, shot: "$dir/films-away.png" },
+                bootleg_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
+                bootleg_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
                 bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
@@ -172,6 +181,6 @@ pub fn main() -> u8 {
             bootleg_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
             bootleg_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

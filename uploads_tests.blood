@@ -1,0 +1,36 @@
+namespace bootleg
+
+test "a name from an app cannot leave the directory of the library" {
+    for bad in ["", ".film.mp4", "../film.mp4", "a/b.mp4", "a\\b.mp4", "film.avi", "film", "a\nb.mkv"] { assert name_problem(bad).len() > 0 }
+    for good in ["Alien (1979).mkv", "Amélie.2001.MP4", "Alien (1979).en.srt"] { assert name_problem(good).is_empty() }
+}
+
+test "a file comes in pieces, continues after a break, and goes to the library at the end" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        let text = "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+        let bytes = std.bytes.of_str(text)
+        let size = bytes.len()
+        let name = "Alien (1979).srt"
+        assert put_piece(name, size, 0, bytes[0..10])? == .Next { progress: Progress { at: 10 } }
+        // The answer got lost, and the app sends the same piece again.
+        assert put_piece(name, size, 0, bytes[0..10])? == .Next { progress: Progress { at: 10 } }
+        assert begin_file(name, size)? == .Next { progress: Progress { at: 10 } }
+        assert put_piece(name, size, 20, bytes[20..])? == .Next { progress: Progress { at: 10 } }
+        assert !Shelf.take_put()
+        assert put_piece(name, size, 10, bytes[10..])? == .Next { progress: Progress { at: size, done: true } }
+        assert Shelf.take_put()
+        assert std.sys.Fs.read_text("/v/$name")? == text
+        assert begin_file(name, size)? is .Refused { .. }
+    }
+}
+
+test "the library does not keep a file that it cannot play" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        assert put_piece("Alien.mp4", 4, 0, b"junk")? is .Refused { .. }
+        assert std.sys.Fs.list("/v")?.is_empty()
+    }
+}

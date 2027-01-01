@@ -184,6 +184,8 @@ pub enum Ask {
     Matches { id: i64, name: str }
     /// Gives the item `id` the details of the work `work`. The work 0 has no details.
     Choose { id: i64, work: i64 }
+    /// Sends the next pieces of a file. Without `from`, it asks the server where to start.
+    Send { path: str, name: str, size: u64, from: Option<u64>, pause: bool }
     Next { id: i64 }
     Save { id: i64, position_ms: i64 }
 }
@@ -202,6 +204,7 @@ pub enum Answer {
     Second { new: NewSecond }
     Recovery { codes: Vec<str> }
     Short { new: ShortCode }
+    Sent { sent: Sent }
     /// Nobody said yes yet to the device with this secret.
     Unclaimed { token: str }
     Found { new: NewDevice }
@@ -418,13 +421,17 @@ priv fn problem_of(res: http.ClientResponse) -> str {
     if told is .Some(p) { p.message.clone() } else { "The server cannot do this now. Try again." }
 }
 
-priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, Files, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
         .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
         .Devices => .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()? }),
         .Do { deed } => .Some(do_deed(to, deed)?),
         .Enter { way, code, name, password } => .Some(enter(to, way, code, name, password)?),
+        .Send { path, name, size, from, pause } => {
+            if pause { std.sys.Clock.sleep(std.time.seconds(AWAY_PAUSE)) }
+            .Some(.Sent { sent: send_file(to, path, name, size, from)? })
+        },
         .Short => .Some(short_code(to)?),
         .Claim { token } => .Some(claim(to, token)?),
         .Change { id, secret } => {
@@ -496,11 +503,12 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
 }
 
 /// Asks the server one question. There is no answer when its absence does not matter.
-pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, std.sys.Clock } {
+pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, std.sys.Clock } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
     let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
+    let sends = if ask is .Send { path, .. } { path.clone() } else { "" }
     let waits = if ask is .Claim { token } { token.clone() } else { "" }
     if waits.len() > 0 { std.sys.Clock.sleep(std.time.seconds(CLAIM_PAUSE)) }
     let unsafe_server = false
@@ -517,6 +525,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, std.sys
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
             // The server can come back while the person looks for their other device.
+            else if sends.len() > 0 { .Some(.Sent { sent: Sent { path: sends, away: true } }) }
             else if waits.len() > 0 { .Some(.Unclaimed { token: waits }) }
             else if unsafe_server { .Some(.Trouble { text: "The connection to ${to.address} is not safe, because its certificate is not correct. Ask the owner of the server." }) }
             else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
@@ -525,7 +534,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, std.sys
 }
 
 /// Answers the questions of the window until `asks` closes.
-pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client, std.sys.Clock } {
+pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client, Files, std.sys.Clock } {
     loop {
         let next: Option<Asked> = try asks.recv()
         let .Some(a) = move next else { return }

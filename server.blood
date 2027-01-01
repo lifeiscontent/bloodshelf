@@ -53,7 +53,7 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
     res
 }
 
-priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db, Segments, Matches, std.sys.Clock, std.sys.Random, Guard } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
+priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
         1 => http.Response.json(200, list_items(v.person)?),
         2 => {
@@ -167,6 +167,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
             let .Some(next) = next_episode(list_items(v.person)?, id) else { return http.Response.no_content() }
             http.Response.json(200, next)
         },
+        UPLOAD_ROUTE | PIECE_ROUTE => answer_upload(req, v)?,
         _ => answer_account(req, v)?,
     }
 }
@@ -193,10 +194,11 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp } {
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp, Shelf } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_account_routes(mut b)?
         add_web_routes(mut b)?
+        add_upload_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?

@@ -1,8 +1,8 @@
 namespace bootleg
 
-/// The time between two looks at the video directory.
-priv const SCAN_PAUSE: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
-/// The time between two looks at the app that has this server inside it.
+/// The number of seconds between two looks at the video directory.
+priv const SCAN_PAUSE: u64 = 30
+/// The time between two looks at the app that has this server inside it, or at the shelf.
 priv const APP_PAUSE: std.time.Duration = std.time.Duration { ns: 1_000_000_000 }
 /// The signal that asks a program to stop.
 priv const TERMINATE: i32 = 15
@@ -80,7 +80,7 @@ pub fn main() -> u8 {
 /// Finds new, different and removed files while the server runs. It looks at the directory again
 /// and again, because network drives do not report their changes. It asks TMDB when the library
 /// changes, and each hour for what TMDB did not answer before.
-priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db } {
+priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db, Shelf } {
     let changed = true
     let round: u64 = 0
     loop {
@@ -88,10 +88,16 @@ priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Std
             fill_from_tmdb(token) catch { e => say("error: cannot keep the answers of TMDB: ${std.text.show(e)}") }
         }
         round += 1
-        std.tasks.sleep(SCAN_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        // TMDB gets the question about a film from an app immediately.
+        let put = false
+        for _ in 0..SCAN_PAUSE {
+            std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+            put = Shelf.take_put()
+            if put { break }
+        }
         // The drive can be absent for a time. Then the library stays as it is.
         let report: Option<ScanReport> = try scan(directory)
-        changed = (report ?? ScanReport {}).changed > 0
+        changed = put || (report ?? ScanReport {}).changed > 0
     }
 }
 
@@ -123,12 +129,13 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }
-    provide { SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), MediaServer } {
+    provide { SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), MediaServer } {
         // The scan can take minutes. Thus a bad certificate and a port that is not free are found before it.
         let pair = Certificate { chain: args.certificate.clone(), key: args.key.clone() }
         if pair.chain.len() > 0 { check_certificate(pair)? }
         std.sys.Net.close(http.listen_on(place.host, place.port)?)?
         let r = scan(args.directory)?
+        drop_old_parts() ?? ()
         say("Found ${r.found} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close() ?? ()

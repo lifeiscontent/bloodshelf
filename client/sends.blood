@@ -1,0 +1,167 @@
+/// Copies films from this computer to the server, one after the other.
+namespace bootleg_client
+
+/// The files of this computer. An app that cannot send files gives nothing.
+pub shareable service Files {
+    /// Gives the part of a file that starts at `at`. It is empty when the app cannot read the file.
+    fn part(path: str, at: u64, size: u64) -> Vec<u8>
+}
+
+pub layer NoFiles: Files { fn part(_path: str, _at: u64, _size: u64) -> Vec<u8> { [] } }
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Waits, Goes, Done, Failed }
+
+/// A file that goes to the server.
+pub struct Sending {
+    pub path: str,
+    pub name: str,
+    pub size: u64,
+    pub at: u64 = 0,
+    pub stage: Stage = .Waits,
+    pub note: str = "",
+}
+
+/// What the server tells after a piece. `note` is the reason why the server does not take the file.
+/// `away` is true when the server did not answer.
+@derive(Eq, Show)
+pub struct Sent { pub path: str, pub at: u64 = 0, pub done: bool = false, pub note: str = "", pub away: bool = false }
+
+@derive(std.Json)
+priv struct NewFile { name: str, size: u64 }
+
+@derive(std.Json, Copy)
+priv struct Progress { at: u64, done: bool }
+
+/// The server takes 1 MB in one request.
+priv const PIECE: u64 = 1_000_000
+/// The app shows the progress again after this time.
+priv const SHOW_EVERY_NS: u64 = 700_000_000
+/// The pause before the app asks a server again that did not answer.
+priv const AWAY_PAUSE: i64 = 3
+/// The page shows only this number of files.
+priv const MOST_ROWS: u64 = 6
+
+/// Tells if the library can use a file with this name.
+pub fn can_send(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    !n.starts_with(".") && [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".srt", ".nfo"].any({ end => n.ends_with(end) })
+}
+
+/// The server inside the app uses a folder of this Mac, thus nothing must be copied.
+priv fn can_add(s: State) -> bool { s.can_add && s.own.folder.is_empty() && s.account.role == "owner" }
+
+/// The first page of a library without films.
+priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if !s.loaded { return }
+    blank_shelf(mut v, size)
+    let wide = std.f32.min(size.w - 40.0, 380.0)
+    v.col("empty", ui.Box { align: .Center, justify: .Center, pad: insets(20.0, s.over, 20.0, size.h * 0.22), ..ui.Box.fill() }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
+            title(mut v, "Your shelf is empty", 46.0, wide)
+            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+            prose(mut v, "lead", if can_add(s) { "Copy your films and shows from this Mac to the server." } else if s.own.folder.len() > 0 { "Put films in the folder ${s.own.folder}. They appear here after some seconds." } else if s.account.role == "owner" { "Add films with the Mac app, or put them in the folder of the server." } else { "The owner of the server can add films." }, 14.5, QUIET)
+            if can_add(s) {
+                v.spacer("space-go", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
+                button(mut v, "add", "Choose films", .Main, .AddFilms)
+            }
+        }
+    }
+}
+
+/// Sends pieces for a short time. A new file asks first where to start.
+priv fn send_file(to: Server, path: str, name: str, size: u64, from: Option<u64>) -> Sent needs { http.Client, Files, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    let now = Sent { path: path.clone() }
+    if from is .Some(at) { now.at = at } else {
+        let res = send(to, http.ClientRequest.post("${to.address}/api/uploads").with_json_body(std.json.encode(NewFile { name: name.clone(), size })))?
+        if res.status != 200 { now.note = problem_of(res); return now }
+        now.at = res.json<Progress>()?.at
+    }
+    let t = std.time.Timer.start()
+    while !now.done && t.elapsed_ns() < SHOW_EVERY_NS {
+        let piece = Files.part(path, now.at, std.num.min(PIECE, size - now.at))
+        if piece.is_empty() { now.note = "The app cannot read this file."; return now }
+        let address = "${to.address}/api/uploads/$size/${now.at}/"
+        std.url.encode_component(mut address, name)
+        let res = send(to, http.ClientRequest.put(address).with_bytes_body(move piece))?
+        if res.status != 200 { now.note = problem_of(res); return now }
+        let p = res.json<Progress>()?
+        now.at = p.at
+        now.done = p.done
+    }
+    now
+}
+
+/// Puts files in the queue. A file that is in it already does not go again, unless it failed.
+pub fn add_sends(mut s: State, mut l: Line, files: Vec<Sending>) {
+    for f in files {
+        if s.sends.any({ x => x.path == f.path && x.stage != .Failed }) { continue }
+        s.sends = [x.clone() for x in s.sends if x.path != f.path]
+        s.sends.push(f.clone())
+    }
+    next_send(mut s, mut l)
+}
+
+priv fn next_send(mut s: State, mut l: Line) {
+    if s.sends.any({ x => x.stage == .Goes }) { return }
+    for n in 0..s.sends.len() {
+        if s.sends[n].stage != .Waits { continue }
+        s.sends[n].stage = .Goes
+        s.sent = 0
+        s.sent_from = s.now
+        l.ask(.Send { path: s.sends[n].path.clone(), name: s.sends[n].name.clone(), size: s.sends[n].size, from: .None, pause: false })
+        return
+    }
+}
+
+priv fn take_sent(mut s: State, mut l: Line, now: Sent) {
+    let .Some(n) = s.sends.find_index({ x => x.path == now.path && x.stage == .Goes }) else { return }
+    if now.away {
+        s.sends[n].note = "The server does not answer. The app tries again."
+        l.ask(.Send { path: now.path.clone(), name: s.sends[n].name.clone(), size: s.sends[n].size, from: .None, pause: true })
+        return
+    }
+    // The first answer can tell that the server has a part from an earlier time.
+    if s.sends[n].at > 0 && now.at > s.sends[n].at { s.sent += now.at - s.sends[n].at } else { s.sent_from = s.now }
+    s.sends[n].at = now.at
+    s.sends[n].note = now.note.clone()
+    if now.note.len() > 0 || now.done {
+        s.sends[n].stage = if now.done { .Done } else { .Failed }
+        if now.done { l.ask(.Home) }
+        next_send(mut s, mut l)
+        return
+    }
+    l.ask(.Send { path: now.path.clone(), name: s.sends[n].name.clone(), size: s.sends[n].size, from: .Some(now.at), pause: false })
+}
+
+/// The time until all files are on the server, or an empty text when nobody knows it yet.
+priv fn time_left(s: State) -> str {
+    let time = s.now - s.sent_from
+    if s.sent == 0 || time < 2.0 { return "" }
+    let left: u64 = 0
+    for f in s.sends { if f.stage == .Waits || f.stage == .Goes { left += f.size - f.at } }
+    let minutes = (left.to_f64() / (s.sent.to_f64() / time) / 60.0).to_i64()
+    if minutes < 1 { "Less than a minute left" } else if minutes < 60 { "$minutes min left" } else { "${minutes / 60} hr ${minutes % 60} min left" }
+}
+
+priv fn send_facts(f: Sending) -> str {
+    if f.note.len() > 0 { return f.note.clone() }
+    match f.stage { .Waits => "Waits", .Goes => "${f.at * 100 / std.num.max(f.size, 1)}% is on the server", .Done => "In the library", .Failed => "" }
+}
+
+/// The rows of the account page for the films that go to the server.
+priv fn send_rows(s: State) -> Vec<Row> {
+    let done = s.sends.count({ f => f.stage == .Done })
+    let open = s.sends.count({ f => f.stage == .Waits || f.stage == .Goes })
+    let facts = if s.sends.is_empty() { "Copy them from this Mac to the server." } else if open == 0 { "$done of ${s.sends.len()} files are in the library now." } else {
+        let left = time_left(s)
+        "$done of ${s.sends.len()} files are in the library. Keep the app open.${if left.is_empty() { "" } else { " $left." }}"
+    }
+    let out: Vec<Row> = [Row { name: "Add films", facts, all: [Button { text: "Choose films", msg: .AddFilms }] }]
+    for stage in [Stage.Goes, Stage.Failed, Stage.Waits] {
+        for f in s.sends {
+            if f.stage == stage && out.len() <= MOST_ROWS { out.push(Row { name: f.name.clone(), facts: send_facts(f), part: if stage == .Goes { f.at.to_f32() / std.num.max(f.size, 1).to_f32() } else { -1.0 } }) }
+        }
+    }
+    out
+}

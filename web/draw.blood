@@ -151,7 +151,7 @@ priv fn draw_places(s: State, h: Home, mut v: web.View<Msg>) {
     if works.len() == 0 {
         v.section(class: "sheet") { v =>
             v.h1 { v => v.text("Your shelf is empty") }
-            v.p { v => v.text("Put MP4 or MKV files in the directory of the server. They show here after half a minute.") }
+            v.p { v => v.text(if s.me.role == "owner" { "Add films with the Mac app, or put them in the folder of the server." } else { "The owner of the server can add films." }) }
         }
         return
     }

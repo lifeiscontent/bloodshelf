@@ -33,6 +33,7 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     s.loaded = false
+    s.sends.clear()
     s.shelf = 0
     s.pick = 0
     s.shelf_at = 0.0
@@ -116,6 +117,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.sign.note = ""
             }
         },
+        .Sent { sent } => take_sent(mut s, mut l, sent),
         .Unclaimed { token } => {
             // The person can choose a different way to sign in while the app waits.
             if s.sign.way == .Device && s.sign.short.token == token { l.ask(.Claim { token: move token }) }
@@ -327,7 +329,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.Choose { id: s.fixing.id, work })
             .Nothing
         },
-        .Folder | .Share | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,
+        .Folder | .Share | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,
     }
 }
 

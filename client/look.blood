@@ -201,7 +201,7 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, c: Work, w: f32, under: str)
         v.on_click(if c.series { .OpenShow { id: c.id } } else { .Open { id: c.id } })
         v.describe_label(c.name)
         let radius: f32 = 8.0
-        let box = v.style(ui.Style { bg: .Some(LIFT2), radius, clip_children: true, shadow_blur: 24.0 * up, shadow_dy: 10.0 * up, shadow_alpha: 0.5 * up })
+        let box = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(c.name), 0.6)), radius, clip_children: true, shadow_blur: 24.0 * up, shadow_dy: 10.0 * up, shadow_alpha: 0.5 * up })
         v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 1.5 }, style: box }) { mut v =>
             let picture = picture_of(s, poster_key(c.id))
             if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: w * 1.5 }, picture, v.style(ui.Style { radius, fade_enter: true })) }

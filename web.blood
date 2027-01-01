@@ -9,8 +9,8 @@ priv const ICON: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 
 /// The typeface of the web app. It is next to the compiled app.
 priv const FONT_FILE: str = "InstrumentSans.woff2"
 
-priv const PAGE_ROUTE: u32 = 50
-priv const ASSET_ROUTE: u32 = 51
+priv const PAGE_ROUTE: u32 = 1000
+priv const ASSET_ROUTE: u32 = 1001
 
 /// The compiled web app, in the gzip format.
 pub service WebApp {

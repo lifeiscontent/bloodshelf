@@ -54,6 +54,8 @@ pub enum Msg {
     /// Lets other devices use the server inside the app, or stops this.
     Share
     Elsewhere { yes: bool }
+    /// Asks for the films that go to the server.
+    AddFilms
     /// Goes to the page that asks for a server.
     Change
     People
@@ -91,7 +93,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 }, Short }
+pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 }, Short, AddFilms }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -179,6 +181,12 @@ pub struct State {
     pub people: Vec<Person> = [],
     pub form: Form = Form {},
     pub account: Account = Account {},
+    /// The app can send files to the server.
+    pub can_add: bool = false,
+    pub sends: Vec<Sending> = [],
+    /// The bytes that went to the server since the time `sent_from`.
+    pub sent: u64 = 0,
+    pub sent_from: f64 = 0.0,
     /// The person who watches.
     pub me: i64 = 0,
     pub home: Home = Home {},
@@ -606,6 +614,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.orders.push(.Focus)
             }
         },
+        .AddFilms => {
+            // The account page shows how far the copy is.
+            if s.pages.is_empty() { s.pages.push(.Account) }
+            s.orders.push(.AddFilms)
+        },
         .Elsewhere { yes } => {
             s.own.elsewhere = yes
             s.sign.note = ""
@@ -777,13 +790,5 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if page.is_some() { v.key(.Escape, ui.Mods {}, if s.menu == .None { .Back } else { .Menu { open: s.menu } }) }
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Find)
-    }
-}
-
-priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
-    if !s.loaded { return }
-    v.col("empty", ui.Box { pad: ui.Insets { left: side_of(size), top: s.over + 110.0, right: side_of(size), bottom: 0.0, specified: true }, gap: 12.0 }) { mut v =>
-        title(mut v, "Your shelf is empty", 56.0, std.f32.min(size.w - side_of(size) * 2.0, 520.0))
-        prose(mut v, "none", "Put MP4 or MKV files in the folder of the server. They show here after half a minute.", 15.0, QUIET)
     }
 }

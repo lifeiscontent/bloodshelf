@@ -50,6 +50,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - It continues a film where you stopped, and plays the next episode.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
+- The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
 - A new device can sign in without a password. It shows a short code, and you type the code on a device where you are signed in.
