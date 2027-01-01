@@ -52,7 +52,7 @@ test "an open range on a large file gives one window" {
 }
 
 test "a damaged file does not stop the segments of the next file" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, SegmentsLive } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, SegmentsLive } {
         std.sys.Fs.write("/bad.mkv", [1, 2, 3, 4, 5, 6, 7, 8])?
         let first: Option<StreamInfo> = try Segments.info("/bad.mkv")
         let second: Option<StreamInfo> = try Segments.info("/bad.mkv")

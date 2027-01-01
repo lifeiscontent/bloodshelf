@@ -7,6 +7,8 @@ priv const APP_PAUSE: std.time.Duration = std.time.Duration { ns: 1_000_000_000 
 /// The signal that asks a program to stop.
 priv const TERMINATE: i32 = 15
 priv const SCANS_IN_AN_HOUR: u64 = 120
+/// A computer that just started is busy. Thus the server measures its speed some times, and not one time.
+priv const FIRST_SCANS: u64 = 5
 
 /// Serves the videos in a directory.
 @derive(cli.Command)
@@ -77,13 +79,29 @@ pub fn main() -> u8 {
     }
 }
 
+/// Learns how fast this computer changes pictures. The result is true when the library has a film for it.
+priv fn learn_pace() -> bool needs { sql.Db, Segments } fails { sql.Error } {
+    let learned = false
+    for codec in ["h264", "hevc"] {
+        let .Some(path) = largest_film(codec)? else { continue }
+        // A film that the server cannot convert tells nothing.
+        let done: Option<()> = try Segments.measure(path)
+        learned = learned || done.is_some()
+    }
+    learned
+}
+
 /// Finds new, different and removed files while the server runs. It looks at the directory again
 /// and again, because network drives do not report their changes. It asks TMDB when the library
 /// changes, and each hour for what TMDB did not answer before.
-priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db, Shelf } {
+priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db, Segments, Shelf } {
     let changed = true
+    let learned = false
     let round: u64 = 0
     loop {
+        if round < FIRST_SCANS || round % SCANS_IN_AN_HOUR == 0 || changed && !learned {
+            learned = learn_pace() catch { e => { say("error: cannot find a film to measure the speed: ${std.text.show(e)}"); false } }
+        }
         if (changed || round % SCANS_IN_AN_HOUR == 0) && token.len() > 0 {
             fill_from_tmdb(token) catch { e => say("error: cannot keep the answers of TMDB: ${std.text.show(e)}") }
         }

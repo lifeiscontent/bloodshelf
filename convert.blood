@@ -97,6 +97,11 @@ priv fn picture_muxer(t: remux.Track, s: Size) -> remux.Muxer fails { BadMedia }
     remux.Muxer.new([track], 0.0) catch { e => fail bad(e) }
 }
 
+/// The load that the pictures of `t` make.
+pub fn load_of(t: remux.Track, rate: f64) -> Load {
+    Load { hevc: t.codec is .Hevc, pixels: t.width.to_u64() * t.height.to_u64(), rate, needed: !plays_everywhere(t) }
+}
+
 pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
     let out: Vec<Quality> = []
     for s in sizes_for(t) {
@@ -224,6 +229,8 @@ pub struct Converter {
     times: Vec<i64> = []
     /// Decoded pictures in the new size.
     ready: Vec<Shot> = []
+    /// The pictures that the decoder made for this piece.
+    decoded: u64 = 0
 }
 
 priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, zero: i64, start: i64, index: u64) -> Converter needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
@@ -312,6 +319,7 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
             c.decoder = .Hevc { decoder: move d, prefix }
         },
     }
+    c.decoded += raw.len()
     // The decoder needs the pictures before `start`, but the player does not.
     let useful: Vec<Shot> = []
     for shot in move raw { if shot.at >= start { useful.push(move shot) } }
@@ -322,10 +330,12 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
     !last
 }
 
-/// Makes the pictures from `start` to `end`.
-priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> Vec<Coded> needs { remux.Source, std.tasks.Tasks } fails { remux.Error, avc.Error, hevcdec.Error, avcquant.Error } {
+/// Makes the pictures from `start` to `end`, and tells how long one pixel took.
+priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> (Vec<Coded>, Option<Pace>) needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { remux.Error, avc.Error, hevcdec.Error, avcquant.Error } {
     let t = c.media.tracks[c.video]
     let size = fitted(t, c.size)
+    let decoding = std.time.Timer.start()
+    c.decoded = 0
     let shrinker = Shrinker.new(t.width.to_u64() / 2 * 2, t.height.to_u64() / 2 * 2, size.0, size.1)
     c.read(end)?
     let due: u64 = 0
@@ -349,16 +359,26 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64) -> Vec<Coded> nee
     }
     c.ready = move rest
     shots.sort_by { a, b => a.at.cmp(b.at) }
-    if shots.is_empty() { return [] }
+    if shots.is_empty() { return ([], .None) }
     let frame_ns = std.num.clamp((shots[shots.len() - 1].at - shots[0].at) / std.num.max(shots.len() - 1, 1).to_i64(), 1_000_000, 1_000_000_000)
-    encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), t.color ?? remux.Color {})?
+    let decode_ns = decoding.elapsed_ns().to_f64()
+    let encoding = std.time.Timer.start()
+    let coded = encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), t.color ?? remux.Color {})?
+    // The pieces before this one can have all pictures already.
+    if c.decoded == 0 { return (coded, .None) }
+    let pace = Pace {
+        decode: decode_ns / (c.decoded * t.width.to_u64() * t.height.to_u64()).to_f64(),
+        encode: encoding.elapsed_ns().to_f64() / (shots.len() * size.0 * size.1).to_f64(),
+    }
+    (coded, .Some(pace))
 }
 
 /// What the converter must know about a video.
 pub struct Cut { path: str, stamp: str, track: u64, zero: i64, pieces: Vec<SegmentTime> }
 
-/// Converts the piece `index`. The result is `None` when the video does not have it.
-pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u64) -> Option<Vec<u8>> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+/// Converts the piece `index`, and learns from it how fast this computer is. The result is `None` when the
+/// video does not have the piece.
+pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u64, paces: std.sync.Shared<std.sync.Mutex<Paces>>) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     if index >= cut.pieces.len() { return .None }
     let piece = cut.pieces[index]
     let start = if index == 0 { 0i64 } else { NANOSECOND.ticks(piece.start) - NEAR }
@@ -376,9 +396,13 @@ pub fn converted_piece(mut open: Vec<Converter>, cut: Cut, lines: u64, index: u6
             open_converter(cut.path, cut.stamp, lines, sizes[n], cut.track, cut.zero, start, index)?
         },
     }
-    let coded = try { c.make(start, stop)? } catch {
+    let (coded, pace) = try { c.make(start, stop)? } catch {
         avc.Error { reason } | hevcdec.Error { reason } | avcquant.Error { reason } => fail bad_picture(reason),
         e => fail e,
+    }
+    if pace is .Some(new) {
+        let hevc = c.media.tracks[c.video].codec is .Hevc
+        std.sync.Shared.with_mutex(paces, { mut p => p.learn(hevc, new) })
     }
     let muxer = picture_muxer(c.media.tracks[c.video], c.size)?
     c.next = index + 1

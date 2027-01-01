@@ -1,0 +1,77 @@
+/// How fast this computer changes pictures. A slow processor cannot change a large film while it plays,
+/// and then the player must not get that choice. The speed comes from real pieces of the films: a test
+/// with invented pictures tells little about a film.
+namespace bootleg
+
+/// The time for one pixel, in nanoseconds. `decode` is for the film, `encode` is for the new pictures.
+@derive(Copy, Show)
+pub struct Pace { pub decode: f64, pub encode: f64 }
+
+/// What the server knows. It knows nothing before the first piece.
+@derive(Copy)
+pub struct Paces { avc: Option<Pace> = .None, hevc: Option<Pace> = .None }
+
+/// The part of the time that the server may use. The rest is for the network, and for a part of the film
+/// that is more difficult.
+priv const BUSY: f64 = 0.8
+/// The HEVC decoder uses less of the processor cores. This is for a server that knows only H.264.
+priv const HEVC_COST: f64 = 1.8
+/// The packets that tell the picture rate.
+priv const RATE_PACKETS: u64 = 48
+priv const USUAL_RATE: f64 = 24.0
+
+/// A different program can make one piece slow, thus an old speed counts too.
+priv fn mixed(old: Option<Pace>, new: Pace) -> Pace {
+    match old {
+        .Some(o) => Pace { decode: (o.decode + new.decode) / 2.0, encode: (o.encode + new.encode) / 2.0 },
+        .None => new,
+    }
+}
+
+pub fn Paces.learn(mut p: Paces, hevc: bool, new: Pace) {
+    if hevc { p.hevc = .Some(mixed(p.hevc, new)) } else { p.avc = .Some(mixed(p.avc, new)) }
+}
+
+/// The speed for a film. The result is `None` when the server knows nothing.
+pub fn Paces.of(p: Paces, hevc: bool) -> Option<Pace> {
+    if !hevc { return if p.avc.is_some() { p.avc } else { p.hevc } }
+    if p.hevc.is_some() { return p.hevc }
+    match p.avc {
+        .Some(a) => .Some(Pace { decode: a.decode * HEVC_COST, encode: a.encode }),
+        .None => .None,
+    }
+}
+
+/// The pictures of one second. The file does not always tell it, but the times of its pictures do.
+pub fn picture_rate(media: remux.Media, track: u64) -> f64 needs { remux.Source } fails { remux.Error } {
+    let packets = media.packets_of([track])?
+    let first: i64 = 0
+    let last: i64 = 0
+    let count: u64 = 0
+    while count < RATE_PACKETS {
+        let .Some(p) = packets.next(media)? else { break }
+        let at = media.tracks[track].time_base.convert(p.pts, NANOSECOND)
+        first = if count == 0 { at } else { std.num.min(first, at) }
+        last = if count == 0 { at } else { std.num.max(last, at) }
+        count += 1
+    }
+    if count < 2 || last <= first { return USUAL_RATE }
+    (count - 1).to_f64() * 1_000_000_000.0 / (last - first).to_f64()
+}
+
+/// What changes the pictures of one film costs. `needed` is true when not each player can play the film.
+@derive(Copy, Eq, Show)
+pub struct Load { pub hevc: bool, pub pixels: u64, pub rate: f64, pub needed: bool }
+
+/// Keeps the qualities that the server makes faster than they play. When the film needs a change, the
+/// smallest quality stays: slow pictures are better than none.
+pub fn useful_qualities(all: [Quality], load: Load, paces: Paces) -> Vec<Quality> {
+    let .Some(pace) = paces.of(load.hevc) else { return all.to_vec() }
+    let out: Vec<Quality> = []
+    for n in 0..all.len() {
+        let cost = pace.decode * load.pixels.to_f64() + pace.encode * (all[n].width * all[n].height).to_f64()
+        let in_time = cost * load.rate <= BUSY * 1_000_000_000.0
+        if in_time || load.needed && n + 1 == all.len() { out.push(all[n].clone()) }
+    }
+    out
+}

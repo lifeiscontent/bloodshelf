@@ -294,6 +294,11 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
     items
 }
 
+/// The largest film with this codec. It tells the most about the speed of this computer.
+pub fn largest_film(codec: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT path FROM items WHERE video_codec = $codec AND missing = 0 ORDER BY width * height DESC, id LIMIT 1".scalar_opt<str>()?
+}
+
 pub fn item_path(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql"SELECT path FROM items WHERE id = $id AND missing = 0".scalar_opt<str>()?
 }

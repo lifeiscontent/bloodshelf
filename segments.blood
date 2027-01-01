@@ -53,7 +53,7 @@ pub enum StreamPart { Header, Segment { index: u64 } }
 @derive(Copy, Eq, Show)
 pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64 } }
 
-priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, width: u64, height: u64, zero: i64 }
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, zero: i64 }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -117,13 +117,15 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source } fails { 
     let sounds = describe_sounds(media, if tracks.len() > 1 { .Some(tracks[1]) } else { .None })
     let zero = time_zero(media, tracks) catch { e => fail bad(e) }
     let qualities = qualities(media.tracks[tracks[0]])?
+    let rate = picture_rate(media, tracks[0]) catch { e => fail bad(e) }
+    let load = load_of(media.tracks[tracks[0]], rate)
     let (width, height) = (media.tracks[tracks[0]].width.to_u64(), media.tracks[tracks[0]].height.to_u64())
     let options = remux.RemuxOptions { tracks: tracks.clone(), target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
     for n in 0..sounds.len() {
         if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
     }
-    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, width, height, zero }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, zero }
 }
 
 /// Makes the parts of a segmented video.
@@ -134,6 +136,8 @@ pub service Segments {
     fn segment(path: str, index: u64) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError }
     /// Gives the pictures or one sound alone. The result is `None` when the video does not have it.
     fn stream_part(path: str, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>> fails { BadMedia, UnsupportedMedia, std.sys.IoError }
+    /// Converts a piece from the middle of the video, to learn how fast this computer is.
+    fn measure(path: str) fails { BadMedia, UnsupportedMedia, std.sys.IoError }
 }
 
 /// Finds the plan of `path` in `plans`, or makes it. A plan is cheap to make again, thus a full
@@ -146,7 +150,8 @@ priv fn plan_index(mut plans: Vec<Plan>, path: str, stamp: str) -> u64 needs { r
     plans.len() - 1
 }
 
-priv fn stream_info(p: Plan, bytes: u64) -> StreamInfo fails { remux.Error } {
+priv fn stream_info(p: Plan, bytes: u64, paces: Paces) -> StreamInfo fails { remux.Error } {
+    let qualities = useful_qualities(p.qualities, p.load, paces)
     StreamInfo {
         mime: p.remuxer.mime_of([p.remuxer.tracks()[0]])?,
         bitrate: std.num.max((bytes.to_f64() * 8.0 / p.remuxer.duration().max(1.0)).to_u64(), 1),
@@ -155,8 +160,8 @@ priv fn stream_info(p: Plan, bytes: u64) -> StreamInfo fails { remux.Error } {
         duration: p.remuxer.duration(),
         segments: [SegmentTime { start: s.start, duration: s.duration } for s in p.remuxer.segments()],
         sounds: p.sounds.clone(),
-        qualities: p.qualities.clone(),
-        pieces: if p.qualities.is_empty() { [] } else { pieces_of(p.remuxer.segments()) },
+        pieces: if qualities.is_empty() { [] } else { pieces_of(p.remuxer.segments()) },
+        qualities,
     }
 }
 
@@ -193,24 +198,31 @@ priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>
 
 /// Makes a part with converted pictures. One conversion uses all processor cores, thus the server
 /// makes one at a time.
-priv fn convert_part(converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>>, cut: Cut, lines: u64, part: StreamPart) -> Option<Vec<u8>> needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
+priv fn convert_part(converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>>, cut: Cut, lines: u64, part: StreamPart, paces: std.sync.Shared<std.sync.Mutex<Paces>>) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     match part {
         .Header => converted_init(remux.open()?.tracks[cut.track], lines)?,
-        .Segment { index } => std.sync.Shared.with_mutex(converters, { mut open => converted_piece(mut open, cut, lines, index)? }),
+        .Segment { index } => std.sync.Shared.with_mutex(converters, { mut open => converted_piece(mut open, cut, lines, index, paces)? }),
     }
 }
 
-pub layer SegmentsLive: Segments needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn cut_of(p: Plan) -> Cut {
+    Cut { path: p.path.clone(), stamp: p.stamp.clone(), track: p.remuxer.tracks()[0], zero: p.zero, pieces: pieces_of(p.remuxer.segments()) }
+}
+
+pub layer SegmentsLive: Segments needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let shared: std.sync.Shared<std.sync.Mutex<Vec<Plan>>> = std.sync.Shared.new_mutex<Vec<Plan>>([])
     let converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>> = std.sync.Shared.new_mutex<Vec<Converter>>([])
+    // Apart from the converters, which are busy for seconds.
+    let paces: std.sync.Shared<std.sync.Mutex<Paces>> = std.sync.Shared.new_mutex<Paces>(Paces {})
 
     fn info(path: str) -> StreamInfo fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
         let stamp = file_stamp(path)?
         let bytes = std.sys.Fs.stat(path)?.len
+        let known = std.sync.Shared.with_mutex(paces, { mut p => p })
         provide { remux.file.OnDisk(path) } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
                 let at = plan_index(mut plans, path, stamp)?
-                stream_info(plans[at], bytes) catch { e => fail bad(e) }
+                stream_info(plans[at], bytes, known) catch { e => fail bad(e) }
             })
         }
     }
@@ -239,11 +251,8 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs, std.tasks.Tasks } {
         let stamp = file_stamp(path)?
         provide { remux.file.OnDisk(path) } {
             if kind is .Converted { lines } {
-                let cut = std.sync.Shared.with_mutex(shared, { mut plans =>
-                    let p = plans[plan_index(mut plans, path, stamp)?]
-                    Cut { path: path.clone(), stamp: stamp.clone(), track: p.remuxer.tracks()[0], zero: p.zero, pieces: pieces_of(p.remuxer.segments()) }
-                })
-                return try { convert_part(converters, cut, lines, part)? } catch {
+                let cut = std.sync.Shared.with_mutex(shared, { mut plans => cut_of(plans[plan_index(mut plans, path, stamp)?]) })
+                return try { convert_part(converters, cut, lines, part, paces)? } catch {
                     BadMedia { reason } => fail BadMedia { reason: reason.clone() },
                     e => fail bad(e),
                 }
@@ -251,6 +260,25 @@ pub layer SegmentsLive: Segments needs { std.sys.Fs, std.tasks.Tasks } {
             std.sync.Shared.with_mutex(shared, { mut plans =>
                 let at = plan_index(mut plans, path, stamp)?
                 try { make_part(plans[at], kind, part)? } catch {
+                    BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+                    e => fail bad(e),
+                }
+            })
+        }
+    }
+
+    fn measure(path: str) fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+        let stamp = file_stamp(path)?
+        provide { remux.file.OnDisk(path) } {
+            let (cut, lines) = std.sync.Shared.with_mutex(shared, { mut plans =>
+                let p = plans[plan_index(mut plans, path, stamp)?]
+                (cut_of(p), if p.qualities.is_empty() { 0 } else { p.qualities[p.qualities.len() - 1].lines })
+            })
+            if lines == 0 { return }
+            // A film that a person watches at this time comes first.
+            std.sync.Shared.with_mutex(converters, { mut _busy =>
+                let own: Vec<Converter> = []
+                let _ = converted_piece(mut own, cut, lines, cut.pieces.len() / 2, paces) catch {
                     BadMedia { reason } => fail BadMedia { reason: reason.clone() },
                     e => fail bad(e),
                 }
