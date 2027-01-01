@@ -110,6 +110,7 @@ priv fn codec_name(code: u32) -> str {
         0x65632d33 => "eac3",
         0x4f707573 => "opus",
         0x664c6143 => "flac",
+        0x616c6163 => "alac",
         _ => "unknown",
     }
 }
@@ -171,6 +172,11 @@ pub fn parse_moov(data: [u8]) -> MediaInfo fails { BadMedia } {
 
 /// Reads media information from the open MP4 file `fd` of `size` bytes.
 pub fn probe_mp4(fd: std.os.Fd, size: u64) -> MediaInfo needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    parse_moov(read_moov(fd, size)?)?
+}
+
+/// Loads the payload of the `moov` box of an MP4 file.
+priv fn read_moov(fd: std.os.Fd, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
     let at: u64 = 0
     let seen: u64 = 0
     while at + 8 <= size && seen < MAX_TOP_BOXES {
@@ -180,8 +186,7 @@ pub fn probe_mp4(fd: std.os.Fd, size: u64) -> MediaInfo needs { std.sys.Fs } fai
         if b.kind == MOOV {
             let len = b.end - b.body
             if len > MAX_MOOV { fail BadMedia { reason: "moov box is too large" } }
-            let data = std.sys.Fs.read_exact_at(fd, b.body, len)?
-            return parse_moov(data)?
+            return std.sys.Fs.read_exact_at(fd, b.body, len)?
         }
         at = b.end
         seen += 1

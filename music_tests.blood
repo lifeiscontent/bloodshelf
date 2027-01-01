@@ -1,0 +1,103 @@
+namespace bloodshelf
+
+/// One text frame of ID3v2.3.
+priv fn frame(name: str, kind: u8, text: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str(name)
+    out.push_bytes([0u8, 0, 0, (text.len() + 1).to_u8(), 0, 0, kind])
+    out.push_bytes(text)
+    out
+}
+
+/// A FLAC file of `seconds` with these comments, and without sound.
+priv fn flac_file(seconds: u64, lines: [str]) -> Vec<u8> {
+    let samples = seconds * 48000
+    let out = std.bytes.of_str("fLaC")
+    out.push_bytes([0u8, 0, 0, 34, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 11, 184, 1, 112])
+    for shift in [24u64, 16, 8, 0] { out.push((samples >> shift & 255).to_u8()) }
+    out.push_bytes(Vec.filled(16, 0u8))
+    let tags: Vec<u8> = [0, 0, 0, 0, lines.len().to_u8(), 0, 0, 0]
+    for l in lines {
+        tags.push_bytes([l.len().to_u8(), 0, 0, 0])
+        tags.push_bytes(std.bytes.of_str(l))
+    }
+    out.push_bytes([0x84u8, 0, 0, tags.len().to_u8()])
+    out.push_bytes(tags)
+    out
+}
+
+test "the tags of an MP3 file can have each kind of text, a picture and a damaged end" {
+    let data = frame("TIT2", 1, [0xffu8, 0xfe, 0x42, 0, 0x6a, 0, 0xf6, 0, 0x72, 0, 0x6b, 0])
+    data.push_bytes(frame("TPE1", 0, [0x42u8, 0x6a, 0xf6, 0x72, 0x6b, 0]))
+    data.push_bytes(frame("TALB", 3, std.bytes.of_str("Début")))
+    data.push_bytes(frame("TRCK", 0, std.bytes.of_str("3/11")))
+    data.push_bytes(frame("TYER", 0, std.bytes.of_str("1993")))
+    data.push_bytes(frame("APIC", 0, [0x69u8, 0, 3, 0x61, 0, 0xff, 0xd8, 0xff]))
+    data.push_bytes([0x54u8, 0x50, 0x45, 0x32, 0xff, 0xff, 0xff, 0xff, 0, 0, 3])
+    assert read_id3(3, 0, data) == (Tags { title: "Björk", artist: "Björk", album: "Début", year: .Some(1993), track: 3, cover: [0xff, 0xd8, 0xff] })
+}
+
+test "the length of an MP3 file comes from its bytes, or from the count of its frames" {
+    let plain: Vec<u8> = [0, 0xff, 0xfb, 0x90, 0]
+    assert mp3_length(plain, 160_001)? == 10_000
+    let counted: Vec<u8> = [0xff, 0xfb, 0x90, 0]
+    counted.push_bytes(Vec.filled(32, 0u8))
+    counted.push_bytes(std.bytes.of_str("Xing"))
+    counted.push_bytes([0u8, 0, 0, 1, 0, 0, 0x10, 0])
+    assert mp3_length(counted, 9)? == 4096 * 1152 * 1000 / 44100
+}
+
+test "a file without tags has its number and its name in the file name" {
+    assert name_of_song("03 - Army of Me") == (3, "Army of Me")
+    assert name_of_song("99 Luftballons") == (99, "Luftballons")
+    assert name_of_song("1999") == (0, "1999")
+    assert name_of_song("Intro") == (0, "Intro")
+}
+
+test "songs become albums, and a person hears only the libraries that the owner chose" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        for dir in ["/v/Music/One", "/v/Music/Two", "/v/Mix"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("/v/Music/One/b.flac", flac_file(200, ["TITLE=Second", "ARTIST=Ada & Kit", "ALBUMARTIST=Ada", "ALBUM=Glass", "TRACKNUMBER=2", "DATE=2020-01-02"]))?
+        std.sys.Fs.write("/v/Music/Two/a.flac", flac_file(100, ["TITLE=First", "ARTIST=Ada", "ALBUMARTIST=Ada", "ALBUM=Glass", "TRACKNUMBER=1"]))?
+        std.sys.Fs.write("/v/Mix/01 Sun.flac", flac_file(1, ["ARTIST=Bo"]))?
+        std.sys.Fs.write("/v/Mix/02 Moon.flac", flac_file(1, ["ARTIST=Cy"]))?
+        std.sys.Fs.write("/v/Mix/cover.jpg", [0xffu8, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0].to_vec())?
+        std.sys.Fs.write("/v/Mix/bad.mp3", std.bytes.of_str("no sound here"))?
+        assert scan("/v")? == ScanReport { songs: 4, changed: 4, damaged: 1 }
+        assert scan("/v")?.changed == 0
+        let all = list_music(1)?
+        assert [r.title.clone() for r in all] == ["Mix", "Glass"]
+        assert (all[0].artist.clone(), all[1].artist.clone(), all[1].year) == ("", "Ada", .Some(2020))
+        assert [s.title.clone() for s in all[0].songs] == ["Sun", "Moon"]
+        assert [(s.title.clone(), s.duration_ms) for s in all[1].songs] == [("First", 100_000), ("Second", 200_000)]
+
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let (sun, first) = (all[0].id, all[1].id)
+        let song = s.call(ask(.Get, "/music/$first", ada, ""))
+        assert song.status == 200
+        assert song.header("content-type") == .Some("audio/flac")
+        assert s.call(ask(.Get, "/music/$sun/cover", ada, "")).header("content-type") == .Some("image/jpeg")
+        assert s.call(ask(.Get, "/music/$first/cover", ada, "")).status == 204
+        assert s.call(ask(.Put, "/api/music/$first/heard", ada, "")).status == 204
+        assert list_music(1)?[1].heard_at > 0
+        assert list_music(1)?[0].heard_at == 0
+
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        assert s.call(ask(.Put, "/api/people/${kid.id}/limits", ada, "{\"age\":6,\"all\":false,\"sees\":[\"Mix\"]}")).status == 204
+        assert [r.title.clone() for r in list_music(kid.id)?] == ["Mix"]
+        assert song_path(first, kid.id)?.is_none()
+
+        // A song that is gone goes away, and comes back with its history.
+        std.sys.Fs.rename("/v/Music/Two/a.flac", "/v/a.old")?
+        assert scan("/v")?.changed == 1
+        assert list_music(1)?[1].songs.len() == 1
+        std.sys.Fs.rename("/v/a.old", "/v/Music/Two/a.flac")?
+        let _ = scan("/v")?
+        assert list_music(1)?[1].id == first
+        assert list_music(1)?[1].heard_at > 0
+    }
+}

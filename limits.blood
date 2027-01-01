@@ -88,7 +88,7 @@ priv fn limits_of(id: i64) -> Option<Limits> needs { sql.Db } fails { sql.Error 
     let libraries = sql"""
         SELECT CASE WHEN titles > 1 THEN folder ELSE '/' END AS name, SUM(present) AS titles,
         ($sees = '' OR instr($sees, char(10) || CASE WHEN titles > 1 THEN folder ELSE '/' END || char(10)) > 0) AS seen
-        FROM (SELECT folder, COUNT(DISTINCT lower(title)) AS titles, COUNT(DISTINCT CASE WHEN missing = 0 THEN lower(title) END) AS present FROM items GROUP BY folder)
+        FROM (SELECT folder, COUNT(DISTINCT title) AS titles, COUNT(DISTINCT CASE WHEN missing = 0 THEN title END) AS present FROM titles GROUP BY folder)
         GROUP BY name ORDER BY name = '/', name COLLATE NOCASE
         """.query_as<Library>()?
     .Some(Limits { age: rows[0].age_limit, all: sees.is_empty(), libraries })

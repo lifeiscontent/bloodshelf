@@ -22,13 +22,13 @@ priv fn item_id(req: http.Request) -> Option<i64> {
 
 priv fn not_found() -> http.Response { http.Response.error_json(404, "not_found", "This item is not in the library.") }
 
-/// Sends one part of the file at `path`.
-priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Sends one part of the file at `path`, whose content has the type `kind`.
+priv fn stream(path: str, kind: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.stat_fd(fd)?.len
     if req.head.method is .Head {
-        return http.Response { status: 200, content_type: "video/mp4", headers: "", body: .SizedEmpty(size) }
+        return http.Response { status: 200, content_type: kind.clone(), headers: "", body: .SizedEmpty(size) }
             .with_header("Accept-Ranges", "bytes")
     }
     let (status, from, end) = match http.parse_byte_range(req.header("range") ?? "", size) {
@@ -45,7 +45,7 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
         },
     }
     let res = http.Response.bytes(status, std.sys.Fs.read_exact_at(fd, from, end - from)?)
-        .with_header("Content-Type", "video/mp4")
+        .with_header("Content-Type", kind)
         .with_header("Accept-Ranges", "bytes")
     if status == 206 {
         return res.with_header("Content-Range", "bytes $from-${end - 1}/$size")
@@ -59,7 +59,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Together,
         2 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
-            stream(path, req)?
+            stream(path, "video/mp4", req)?
         },
         3 => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -171,6 +171,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Together,
         UPLOAD_ROUTE | PIECE_ROUTE => answer_upload(req, v)?,
         REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
+        MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE => answer_music(req, v)?,
         VIEWINGS_ROUTE | JOIN_VIEWING_ROUTE | SAY_ROUTE => answer_together(req, v)?,
         _ => answer_account(req, v)?,
     }
@@ -207,6 +208,7 @@ pub layer MediaServer: http.App needs { Together, std.tasks.Tasks, std.sys.Fs, s
         add_passkey_routes(mut b)?
         add_together_routes(mut b)?
         add_removed_routes(mut b)?
+        add_music_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?

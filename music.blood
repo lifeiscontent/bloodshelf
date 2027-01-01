@@ -1,0 +1,218 @@
+/// The music of the library: finds songs, keeps them in albums, and gives them to the apps.
+///
+/// An album is all songs with the same album artist and the same album name. Songs without an album artist are
+/// one album when they are in one directory. The limits for libraries are also correct for music. The highest
+/// age is not: a song has no age rating.
+namespace bloodshelf
+
+priv const MUSIC_ROUTE: u32 = 80
+priv const SONG_ROUTE: u32 = 81
+priv const COVER_ROUTE: u32 = 82
+priv const HEARD_ROUTE: u32 = 83
+
+/// `record` tells which songs are one album. `libraries` has each directory with two or more titles. The view
+/// `shown` is the same as before, but it counts songs as titles too.
+priv const MUSIC: str = """
+CREATE TABLE songs(
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  stamp TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL,
+  album TEXT NOT NULL,
+  album_artist TEXT NOT NULL,
+  record TEXT NOT NULL,
+  year INTEGER,
+  disc INTEGER NOT NULL,
+  track INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  codec TEXT NOT NULL,
+  missing INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE heard(person INTEGER NOT NULL, song INTEGER NOT NULL, heard_at INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY(person, song));
+DROP VIEW shown;
+CREATE VIEW titles AS SELECT folder, lower(title) AS title, missing FROM items UNION ALL SELECT folder, lower(title), missing FROM songs;
+CREATE VIEW libraries AS SELECT folder FROM titles GROUP BY folder HAVING COUNT(DISTINCT title) > 1;
+CREATE VIEW shown AS
+SELECT p.id AS person, i.id AS item, COALESCE(a.age, f.age, -1) AS age
+FROM people p JOIN items i
+LEFT JOIN facts f ON f.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+LEFT JOIN ages a ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+WHERE (p.age_limit < 0 OR (COALESCE(a.age, f.age, -1) >= 0 AND COALESCE(a.age, f.age, -1) <= p.age_limit))
+AND (p.sees = '' OR instr(p.sees, char(10) || CASE WHEN i.folder IN (SELECT folder FROM libraries) THEN i.folder ELSE '/' END || char(10)) > 0);
+CREATE VIEW heard_by AS
+SELECT p.id AS person, s.id AS song FROM people p JOIN songs s
+WHERE p.sees = '' OR instr(p.sees, char(10) || CASE WHEN s.folder IN (SELECT folder FROM libraries) THEN s.folder ELSE '/' END || char(10)) > 0
+"""
+
+@derive(std.Json, Eq, Show)
+pub struct Song {
+    pub id: i64,
+    pub title: str,
+    pub artist: str,
+    pub disc: i64,
+    pub track: i64,
+    pub duration_ms: i64,
+    pub codec: str,
+}
+
+/// One album. `id` is its first song, which also has the cover.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    pub id: i64,
+    pub title: str,
+    /// It is empty when the songs have different artists.
+    pub artist: str,
+    pub year: Option<i64>,
+    /// When this person heard a song of it, in Unix seconds, or 0.
+    pub heard_at: i64,
+    pub songs: Vec<Song>,
+}
+
+@derive(sql.Row)
+priv struct SongRow {
+    id: i64, title: str, artist: str, album: str, album_artist: str, record: str, year: Option<i64>,
+    disc: i64, track: i64, duration_ms: i64, codec: str, heard_at: i64,
+}
+
+/// Lists the albums that `person` can hear, by the artist and the year.
+pub fn list_music(person: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT s.id, s.title, s.artist, s.album, s.album_artist, s.record, s.year, s.disc, s.track, s.duration_ms, s.codec, COALESCE(h.heard_at, 0) AS heard_at
+        FROM songs s JOIN heard_by b ON b.song = s.id AND b.person = $person LEFT JOIN heard h ON h.song = s.id AND h.person = $person
+        WHERE s.missing = 0 ORDER BY s.record, s.disc, s.track, s.path
+        """.query_as<SongRow>()?
+    let out: Vec<Record> = []
+    let last = ""
+    for r in rows {
+        if out.is_empty() || r.record != last {
+            last = r.record.clone()
+            out.push(Record { id: r.id, title: r.album.clone(), artist: if r.album_artist.is_empty() { r.artist.clone() } else { r.album_artist.clone() }, year: r.year, heard_at: 0, songs: [] })
+        }
+        let at = out.len() - 1
+        if r.album_artist.is_empty() && out[at].artist != r.artist { out[at].artist = "" }
+        if out[at].year.is_none() { out[at].year = r.year }
+        out[at].heard_at = std.num.max(out[at].heard_at, r.heard_at)
+        out[at].songs.push(Song { id: r.id, title: r.title.clone(), artist: r.artist.clone(), disc: r.disc, track: r.track, duration_ms: r.duration_ms, codec: r.codec.clone() })
+    }
+    out.sort_by({ a, b =>
+        let by_artist = std.text.ascii_lower_str(a.artist).cmp(std.text.ascii_lower_str(b.artist))
+        if by_artist != .Equal { return by_artist }
+        (a.year ?? 0).cmp(b.year ?? 0)
+    })
+    out
+}
+
+/// The result is `None` when `person` cannot hear the song.
+pub fn song_path(id: i64, person: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT path FROM songs JOIN heard_by b ON b.song = songs.id AND b.person = $person WHERE songs.id = $id AND missing = 0".scalar_opt<str>()?
+}
+
+/// A name such as `03 - Title` or `1-03. Title` has the number of the song at its start.
+pub fn name_of_song(stem: str) -> (i64, str) {
+    let at: u64 = 0
+    while at < stem.len() && stem.byte(at) >= '0' && stem.byte(at) <= '9' { at += 1 }
+    if at == 0 || at > 3 { return (0, stem.clone()) }
+    let end = at
+    while end < stem.len() && " .-_".contains(stem[end..end + 1]) { end += 1 }
+    if end == at || end == stem.len() { return (0, stem.clone()) }
+    (first_number(stem[0..at]) ?? 0, stem[end..stem.len()].clone())
+}
+
+priv fn add_song(path: str, name: str, t: Tags, stamp: str, folder: str) needs { sql.Db } fails { sql.Error } {
+    let (number, plain) = name_of_song(stem(name))
+    let title = if t.title.is_empty() { plain } else { t.title.clone() }
+    let track = if t.track > 0 { t.track } else { number }
+    let dir = std.path.parent(path) ?? ""
+    let album = if t.album.is_empty() { (std.path.file_name(dir) ?? "").clone() } else { t.album.clone() }
+    let record = std.text.ascii_lower_str(if t.album_artist.is_empty() { "$dir\n$album" } else { "${t.album_artist}\n$album" })
+    let _ = sql"""
+        INSERT INTO songs(path, stamp, folder, title, artist, album, album_artist, record, year, disc, track, duration_ms, codec)
+        VALUES($path, $stamp, $folder, $title, ${t.artist}, $album, ${t.album_artist}, $record, ${t.year}, ${t.disc}, $track, ${t.duration_ms}, ${t.codec})
+        ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, folder = excluded.folder, title = excluded.title, artist = excluded.artist,
+        album = excluded.album, album_artist = excluded.album_artist, record = excluded.record, year = excluded.year, disc = excluded.disc,
+        track = excluded.track, duration_ms = excluded.duration_ms, codec = excluded.codec, missing = 0
+        """.exec()?
+}
+
+/// Puts the songs at `paths` into the catalogue. `closed` has the directories that the scan could not read.
+priv fn keep_songs(root: str, paths: [str], closed: [str], mut report: ScanReport) needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let known = sql"SELECT id, path, stamp, folder, missing FROM songs ORDER BY path".query_as<KnownFile>()?
+    let present: Vec<bool> = Vec.filled(known.len(), false)
+    for path in paths {
+        let name = std.path.file_name(path) ?? ""
+        let .Some(kind) = song_kind(name) else { continue }
+        let at = find_known(known, path)
+        let folder = folder_of(root, path)
+        let stamp = file_stamp(path) ?? ""
+        if at is .Some(n) { present[n] = true }
+        if at is .Some(n) && stamp.len() > 0 && known[n].stamp == stamp && !known[n].missing && known[n].folder == folder {
+            report.songs += 1
+            continue
+        }
+        let tags = read_tags(path, kind) catch { BadMedia { .. } | std.sys.IoError { .. } => {
+            report.damaged += 1
+            if at is .Some(n) { present[n] = false }
+            continue
+        } }
+        add_song(path, name, tags, stamp, folder)?
+        report.songs += 1
+        report.changed += 1
+    }
+    for n in 0..known.len() {
+        if present[n] || known[n].missing || closed.any({ d => known[n].path.starts_with(d) }) { continue }
+        let _ = sql"UPDATE songs SET missing = 1 WHERE id = ${known[n].id}".exec()?
+        report.changed += 1
+    }
+}
+
+priv const COVER_NAMES: [str; 8] = ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "front.png", "cover.jpeg", "folder.jpeg"]
+
+/// Gets the cover of a song: the picture in the file, or a picture beside it.
+pub fn song_cover(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if song_kind(path) is .Some(kind) {
+        let tags: Option<Tags> = try read_tags(path, kind)
+        if tags is .Some(t) && image_type(t.cover) is .Some(_) { return .Some(t.cover.clone()) }
+    }
+    let dir = std.path.parent(path) ?? "/"
+    let files = std.sys.Fs.list(dir)?
+    for name in COVER_NAMES {
+        let .Some(at) = files.find_index({ f => f.kind == .File && std.text.ascii_lower_str(f.name) == name }) else { continue }
+        return .Some(std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, files[at].name), MAX_POSTER_BYTES)?.into_vec())
+    }
+    .None
+}
+
+priv fn song_type(path: str) -> str {
+    match song_kind(path) {
+        .Some(.Flac) => "audio/flac",
+        .Some(.M4a) => "audio/mp4",
+        _ => "audio/mpeg",
+    }
+}
+
+priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    if req.route_id() == MUSIC_ROUTE { return http.Response.json(200, list_music(v.person)?) }
+    let .Some(id) = item_id(req) else { return not_found() }
+    let .Some(path) = song_path(id, v.person)? else { return not_found() }
+    match req.route_id() {
+        SONG_ROUTE => stream(path, song_type(path), req)?,
+        COVER_ROUTE => {
+            let .Some(picture) = song_cover(path)? else { return http.Response.no_content() }
+            let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
+            http.Response.bytes(200, move picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=3600")
+        },
+        _ => {
+            let _ = sql"INSERT INTO heard(person, song, heard_at, times) VALUES(${v.person}, $id, unixepoch(), 1) ON CONFLICT(person, song) DO UPDATE SET heard_at = excluded.heard_at, times = times + 1".exec()?
+            http.Response.no_content()
+        },
+    }
+}
+
+priv fn add_music_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/music", MUSIC_ROUTE)?
+    b.add(.Get, "/music/{id}", SONG_ROUTE)?
+    b.add(.Get, "/music/{id}/cover", COVER_ROUTE)?
+    b.add(.Put, "/api/music/{id}/heard", HEARD_ROUTE)?
+}
