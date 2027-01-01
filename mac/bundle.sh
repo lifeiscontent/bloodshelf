@@ -1,5 +1,7 @@
 #!/bin/sh
 # Makes the app "Bootleg.app". Usage: `sh bundle.sh [DIRECTORY]`. The default is this directory.
+# Set SIGN_AS to the name of a Developer ID certificate to make an app for other computers.
+# Without it, the app has a signature that is only good on this computer.
 set -eu
 to=$(cd "${1:-$(dirname "$0")}" && pwd)
 cd "$(dirname "$0")"
@@ -38,5 +40,9 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app" 2>/dev/null
+if [ -n "${SIGN_AS:-}" ]; then
+    codesign --force --sign "$SIGN_AS" --options runtime --timestamp "$app"
+else
+    codesign --force --sign - "$app" 2>/dev/null
+fi
 echo "ok: $app"
