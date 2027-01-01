@@ -6,6 +6,8 @@ priv const LOGIN_ROUTE: u32 = 30
 priv const SETUP_ROUTE: u32 = 31
 priv const JOIN_ROUTE: u32 = 32
 priv const INVITATION_ROUTE: u32 = 33
+priv const CODE_ROUTE: u32 = 42
+priv const CLAIM_ROUTE: u32 = 49
 
 /// What a device sends to sign in, to make the first owner, or to use an invitation. `token` is the code of
 /// the second step, the setup code or the code of the invitation.
@@ -117,6 +119,19 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
             if e is .Wrong { return .Some(http.Response.error_json(403, "wrong", "The name or the password is not correct.")) }
             .Some(entry_response(e))
         },
+        CODE_ROUTE => {
+            let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
+            if !has_owner()? { return .Some(http.Response.error_json(409, "refused", "This server has no accounts.")) }
+            .Some(if ask_code(k.device)? is .Some(c) { http.Response.json(201, c) } else { http.Response.error_json(429, "paused", "Too many devices wait for a sign-in. Wait, then try again.") })
+        },
+        CLAIM_ROUTE => {
+            let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
+            .Some(match claim_code(k.token)? {
+                .Wait => http.Response.json(202, Knock {}),
+                .Old => http.Response.error_json(404, "old", "This code is old."),
+                .In { cookie } => entry_response(.Welcome { cookie }),
+            })
+        },
         _ => .None,
     }
 }
@@ -179,6 +194,10 @@ priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { s
             if s.password.len() > 0 { return http.Response.error_json(409, "refused", "This person changes their own PIN.") }
             if set_pin(id, p.pin)? { http.Response.no_content() } else { bad_pin() }
         },
+        11 | 48 => {
+            let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            answer_code(v, k.token, req.route_id() == 48)?
+        },
         45 | 46 | 47 => {
             let t = std.json.decode_bytes<SecondStep>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
             if req.route_id() == 46 {
@@ -210,6 +229,10 @@ priv fn add_account_routes(mut b: http.RouterBuilder) fails { http.RouteConflict
     b.add(.Post, "/api/setup", SETUP_ROUTE)?
     b.add(.Post, "/api/join", JOIN_ROUTE)?
     b.add(.Post, "/api/invitation", INVITATION_ROUTE)?
+    b.add(.Post, "/api/codes", CODE_ROUTE)?
+    b.add(.Post, "/api/codes/claim", CLAIM_ROUTE)?
+    b.add(.Post, "/api/codes/find", 11)?
+    b.add(.Post, "/api/codes/allow", 48)?
     b.add(.Post, "/api/logout", 34)?
     b.add(.Put, "/api/me/person", 35)?
     b.add(.Put, "/api/me/password", 36)?

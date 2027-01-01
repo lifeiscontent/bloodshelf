@@ -52,6 +52,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - It finds new and removed files while it runs.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
+- A new device can sign in without a password. It shows a short code, and you type the code on a device where you are signed in.
 - A PIN keeps the people of a shared device apart. Each person sees their devices and can sign them out.
 
 ## The apps

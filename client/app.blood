@@ -91,7 +91,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 } }
+pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 }, Short }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -135,7 +135,11 @@ pub struct Fixing {
 
 /// How a person gets into a server.
 @derive(Copy, Eq, Show)
-pub enum Way { SignIn, Join, Setup }
+pub enum Way {
+    SignIn, Join, Setup
+    /// This device shows a short code, and the person types it on a device where they are signed in.
+    Device
+}
 
 /// The page that asks for the server, and for a name and a password.
 pub struct Sign {
@@ -145,6 +149,8 @@ pub struct Sign {
     /// The server asks for a code. A server that only its own computer can use needs none.
     pub coded: bool = false,
     pub code: str = "",
+    /// The short code of this device, and its secret.
+    pub short: ShortCode = ShortCode {},
     pub name: str = "",
     pub password: str = "",
     /// The app waits for the server.
@@ -631,11 +637,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Code { text } => { s.sign.code = text.clone() },
         .Way { way } => {
             s.sign.way = way
-            s.sign.coded = way != .SignIn
+            s.sign.coded = way == .Join || way == .Setup
+            s.sign.short = ShortCode {}
             s.sign.code = ""
             s.sign.password = ""
             s.sign.note = ""
-            s.orders.push(.Focus)
+            s.orders.push(if way == .Device { .Short } else { .Focus })
         },
         .Own => {
             s.sign = Sign { open: true, closed: true, way: .Setup, address: s.sign.address.clone() }

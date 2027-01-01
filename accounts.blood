@@ -130,10 +130,12 @@ priv fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } { std
 priv const CODE_LETTERS: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 /// Makes a code that a person can read and type, such as `K7QF-29XM-T4BW`. It has 60 random bits.
-pub fn new_code() -> str needs { std.sys.Random } fails { std.os.Errno } {
+pub fn new_code() -> str needs { std.sys.Random } fails { std.os.Errno } { random_code(12)? }
+
+priv fn random_code(count: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
     let out = ""
-    let bytes = std.sys.Random.bytes(12)?
-    for n in 0..12u64 {
+    let bytes = std.sys.Random.bytes(count)?
+    for n in 0..count {
         if n > 0 && n % 4 == 0 { out.push_byte('-') }
         out.push_byte(CODE_LETTERS.byte((bytes[n] & 31).to_u64()) & 127)
     }
@@ -214,13 +216,23 @@ priv fn secrets_of(id: i64) -> Option<Secrets> needs { sql.Db } fails { sql.Erro
 
 priv fn add_device(person: i64, name: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
     let token = new_token()?
+    keep_device(person, name, token_hash(token))?
+    .Welcome { cookie: token_cookie(token) }
+}
+
+/// Makes a device that signs in with the secret of `hash`.
+priv fn keep_device(person: i64, name: str, hash: Vec<u8>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = now_seconds()
     let short = clean_name(name, MAX_DEVICE_NAME) ?? "Unknown device"
-    let _ = sql"INSERT INTO devices(token, name, account, person, made_at, seen_at) VALUES(${token_hash(token)}, $short, $person, $person, $now, $now)".exec()?
+    let _ = sql"INSERT INTO devices(token, name, account, person, made_at, seen_at) VALUES($hash, $short, $person, $person, $now, $now)".exec()?
     let _ = sql"DELETE FROM devices WHERE seen_at <= ${now - IDLE_SECONDS}".exec()?
+}
+
+/// The value of the `Set-Cookie` header that gives a device its secret.
+priv fn token_cookie(token: str) -> str needs { Guard } {
     // A browser does not send a `Secure` cookie without HTTPS.
     let options = http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: Guard.is_secure() }
-    .Welcome { cookie: http.Cookie.format(TOKEN_COOKIE, token, options) ?? "" }
+    http.Cookie.format(TOKEN_COOKIE, token, options) ?? ""
 }
 
 /// `code` is the code of the second step. It is empty when the person did not give one.
@@ -300,6 +312,7 @@ pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, st
         if sql"DELETE FROM invites WHERE id = ${i.id}".exec()? == 0 { return .Refused { reason: old } }
         let _ = sql"UPDATE people SET password = $hash WHERE id = ${i.person}".exec()?
         let _ = sql"DELETE FROM devices WHERE account = ${i.person}".exec()?
+        let _ = sql"DELETE FROM waiting WHERE person = ${i.person}".exec()?
         // They can have lost the phone with their codes.
         drop_second(i.person)?
         return add_device(i.person, who.device)?
@@ -369,6 +382,7 @@ pub fn change_password(v: Visitor, old: str, new: str) -> Entry needs { sql.Db, 
     if e is .Welcome { .. } {
         let _ = sql"UPDATE people SET password = ${hash_secret(new)?} WHERE id = ${v.person}".exec()?
         let _ = sql"DELETE FROM devices WHERE account = ${v.person} AND id <> ${v.device}".exec()?
+        let _ = sql"DELETE FROM waiting WHERE person = ${v.person}".exec()?
     }
     e
 }

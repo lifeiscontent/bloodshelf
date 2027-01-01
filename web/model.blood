@@ -157,6 +157,9 @@ pub enum Ask {
     /// Shows the picture, and asks for a code.
     ConfirmSecond { secret: str, address: str, picture: Vec<str> }
     NoSecond
+    /// Asks for the short code that a new device shows, and then if it is the right device.
+    AddDevice
+    ConfirmDevice { code: str, name: str }
     /// The codes for a person without their phone. The server gives them one time.
     Recovery { codes: Vec<str> }
 }
@@ -180,6 +183,11 @@ pub enum Job {
     Invite
     Second
     Recovery
+    /// Gets a short code for this browser.
+    Short
+    /// Asks if a person said yes to this browser.
+    Claim
+    FindDevice
     Chosen { id: i64 }
 }
 
@@ -217,11 +225,14 @@ pub struct State {
     pub name: str
     pub password: str
     pub invited: str
+    /// The short code of this browser, and its secret. They are empty when the page does not show one.
+    pub short: str
+    pub ticket: str
     pub problem: str
     pub waits: Vec<Wait>
 }
 
-pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Invited || w.job is .Chosen { .. } }) }
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .Chosen { .. } }) }
 
 pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
 

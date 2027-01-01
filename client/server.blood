@@ -118,6 +118,14 @@ priv struct SecondStep { password: str, code: str }
 @derive(std.Json, Eq, Show)
 pub struct NewSecond { pub secret: str = "", pub picture: Vec<str> = [] }
 
+/// What a new device gets. It shows `code`, and it keeps `token` for itself.
+@derive(std.Json, Eq, Show)
+pub struct ShortCode { pub code: str = "", pub token: str = "" }
+
+/// A device that waits for a person, and its code as the device shows it.
+@derive(std.Json, Eq, Show)
+pub struct NewDevice { pub code: str = "", pub name: str = "" }
+
 @derive(std.Json)
 priv struct Recovery { codes: Vec<str> }
 
@@ -153,6 +161,10 @@ pub enum Ask {
     People
     /// Asks for the cookie of this device.
     Enter { way: Way, code: str, name: str, password: str }
+    /// Asks for a short code that a person can type on a different device.
+    Short
+    /// Asks, after a pause, if a person said yes to the device with this secret.
+    Claim { token: str }
     /// Changes the accounts.
     Do { deed: Deed }
     Devices
@@ -189,6 +201,10 @@ pub enum Answer {
     /// The secret of a new second step. The person must confirm it with a code.
     Second { new: NewSecond }
     Recovery { codes: Vec<str> }
+    Short { new: ShortCode }
+    /// Nobody said yes yet to the device with this secret.
+    Unclaimed { token: str }
+    Found { new: NewDevice }
     Changed { id: i64 }
     /// The server did not change the person.
     Denied { note: str }
@@ -246,11 +262,14 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .SignOut { id } => http.ClientRequest.delete("$at/api/devices/$id"),
         .StartSecond { password } => http.ClientRequest.post("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
         .FinishSecond { code } => http.ClientRequest.put("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: "", code: code.clone() })),
+        .FindDevice { code } => http.ClientRequest.post("$at/api/codes/find").with_json_body(std.json.encode(Code { token: code.clone() })),
+        .AddDevice { code } => http.ClientRequest.post("$at/api/codes/allow").with_json_body(std.json.encode(Code { token: code.clone() })),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
     }
     let res = send(to, move req)?
     if res.status >= 300 { return .Denied { note: problem_of(res) } }
     if d is .StartSecond { .. } { return .Second { new: res.json<NewSecond>()? } }
+    if d is .FindDevice { .. } { return .Found { new: res.json<NewDevice>()? } }
     if d is .FinishSecond { .. } { return .Recovery { codes: res.json<Recovery>()?.codes.clone() } }
     .Done { deed: d.clone(), code: if d is .Invite { .. } { res.json<Code>()?.token.clone() } else { "" } }
 }
@@ -258,15 +277,39 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
 /// Signs in, uses an invitation, or makes the first owner.
 priv fn enter(to: Server, way: Way, code: str, name: str, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let knock = Knock { token: code.clone(), name: name.clone(), password: password.clone(), device: to.device.clone() }
-    let res = send(to, http.ClientRequest.post("${to.address}${match way { .SignIn => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
-    let given = res.header("Set-Cookie") ?? ""
-    let end = given.find(";") ?? given.len()
-    if res.status != 204 || end == 0 { 
+    let res = send(to, http.ClientRequest.post("${to.address}${match way { .SignIn | .Device => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
+    let cookie = cookie_of(res)
+    if cookie.is_empty() {
         let told: Option<Problem> = try res.json<Problem>()
         let second = if told is .Some(p) { p.code == "need_code" } else { false }
         return .Closed { note: problem_of(res), setup: way == .Setup, second }
     }
-    .Welcome { cookie: given[0..end].clone() }
+    .Welcome { cookie }
+}
+
+/// The proof in an answer. It is empty when there is none.
+priv fn cookie_of(res: http.ClientResponse) -> str {
+    let given = res.header("Set-Cookie") ?? ""
+    let end = given.find(";") ?? given.len()
+    if res.status == 204 { given[0..end].clone() } else { "" }
+}
+
+/// The pause before a new device asks again if a person said yes.
+priv const CLAIM_PAUSE: i64 = 2
+
+priv fn claim(to: Server, token: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.post("${to.address}/api/codes/claim").with_json_body(std.json.encode(Code { token: token.clone() })))?
+    let cookie = cookie_of(res)
+    if cookie.len() > 0 { return .Welcome { cookie } }
+    // The code is old, thus the device shows a new one.
+    if res.status == 404 { return short_code(to)? }
+    .Unclaimed { token: token.clone() }
+}
+
+priv fn short_code(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.post("${to.address}/api/codes").with_json_body(std.json.encode(Knock { token: "", name: "", password: "", device: to.device.clone() })))?
+    if res.status != 201 { return .Closed { note: problem_of(res), setup: false, second: false } }
+    .Short { new: res.json<ShortCode>()? }
 }
 
 /// Decodes a JPEG or PNG picture to a width, a height and RGB samples.
@@ -382,6 +425,8 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
         .Devices => .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()? }),
         .Do { deed } => .Some(do_deed(to, deed)?),
         .Enter { way, code, name, password } => .Some(enter(to, way, code, name, password)?),
+        .Short => .Some(short_code(to)?),
+        .Claim { token } => .Some(claim(to, token)?),
         .Change { id, secret } => {
             let res = send(to, http.ClientRequest.put("${to.address}/api/me/person").with_json_body(std.json.encode(Change { id, secret: secret.clone() })))?
             .Some(if res.status == 204 { .Changed { id } } else { .Denied { note: problem_of(res) } })
@@ -451,11 +496,13 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
 }
 
 /// Asks the server one question. There is no answer when its absence does not matter.
-pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
+pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, std.sys.Clock } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
     let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
+    let waits = if ask is .Claim { token } { token.clone() } else { "" }
+    if waits.len() > 0 { std.sys.Clock.sleep(std.time.seconds(CLAIM_PAUSE)) }
     let unsafe_server = false
     let made: Option<Option<Answer>> = try { .Some(do_ask(to, move ask)?) } catch {
         http.ClientError.Request { kind: .Tls { .. }, .. } => {
@@ -469,6 +516,8 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
         // One picture that is absent is not a trouble.
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
+            // The server can come back while the person looks for their other device.
+            else if waits.len() > 0 { .Some(.Unclaimed { token: waits }) }
             else if unsafe_server { .Some(.Trouble { text: "The connection to ${to.address} is not safe, because its certificate is not correct. Ask the owner of the server." }) }
             else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
     }
@@ -476,7 +525,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
 }
 
 /// Answers the questions of the window until `asks` closes.
-pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client } {
+pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client, std.sys.Clock } {
     loop {
         let next: Option<Asked> = try asks.recv()
         let .Some(a) = move next else { return }

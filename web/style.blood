@@ -182,7 +182,7 @@ form.line { grid-template-columns: 1fr auto; align-items: end; gap: .5rem; max-w
 .door .brand { margin-bottom: .5rem; }
 .door h1 { font-size: 3.5rem; font-stretch: 75%; font-weight: 700; letter-spacing: -.022em; line-height: .92; }
 .door p { color: var(--quiet); }
-.door .wrong { color: var(--ink); }
+.door .wrong, .door .code { color: var(--ink); }
 .door p a { color: var(--ink); text-decoration: underline; text-underline-offset: .2em; }
 .blank { display: flex; align-items: end; justify-content: center; gap: .3125rem; height: clamp(7rem, 24dvh, 14rem); }
 .blank i { flex: 0 0 2.625rem; height: 84%; border-radius: .3125rem .3125rem 0 0; background: linear-gradient(90deg, #0005, #0000 14%, #ffffff0d 50%, #0000 80%, #0004) var(--lift2); }

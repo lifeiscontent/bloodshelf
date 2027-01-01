@@ -54,7 +54,7 @@ pub fn main() -> u8 {
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.Host, http.Client } {
+pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client } {
     let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
@@ -103,7 +103,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     s.sign.address = kept.address.clone()
     s.own = bootleg_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
     let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
-    let l = bootleg_client.Line { to: bootleg_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: "Mac app" }, asked: std.Set.new() }
+    let l = bootleg_client.Line { to: bootleg_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
     let w = ui.Scene.open<bootleg_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }

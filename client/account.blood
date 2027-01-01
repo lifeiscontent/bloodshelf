@@ -19,6 +19,9 @@ pub enum Question {
     Second
     ConfirmSecond
     NoSecond
+    /// Asks for the short code that a new device shows, and then if it is the right device.
+    AddDevice
+    ConfirmDevice
     /// Shows the recovery codes one time.
     Recovery
 }
@@ -37,6 +40,8 @@ pub struct Account {
     pub second: NewSecond = NewSecond {},
     pub recovery: Vec<str> = [],
     pub devices: Vec<Device> = [],
+    /// The new device that the person signs in now.
+    pub new: NewDevice = NewDevice {},
     /// The result of the last change.
     pub note: str = "",
     /// The last invitation, and what it is for.
@@ -59,6 +64,9 @@ pub enum Deed {
     StartSecond { password: str }
     FinishSecond { code: str }
     NoSecond { password: str }
+    /// Finds the new device that shows `code`.
+    FindDevice { code: str }
+    AddDevice { code: str }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -83,6 +91,8 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
         .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
         .NoSecond => Asks { title: "Turn off the second step", lead: "", button: "Turn off", labels: ["Password"], hidden: true },
+        .AddDevice => Asks { title: "Add a device", lead: "Open Bootleg on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.", button: "Continue", labels: ["Code on the new device"], hidden: false },
+        .ConfirmDevice => Asks { title: "Is this your device?", lead: "${s.account.new.name}, with the code ${s.account.new.code}. It can watch as you, and it can change your account. If a different person gave you this code, cancel.", button: "Sign it in", labels: [], hidden: false },
         .Recovery => Asks { title: "Keep these codes", lead: "Each one opens your account one time without your phone. Bootleg does not show them again.", button: "I have them", labels: [], hidden: false },
     }
 }
@@ -97,6 +107,8 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .Second => .Some(.StartSecond { password: one }),
         .ConfirmSecond => .Some(.FinishSecond { code: one }),
         .NoSecond => .Some(.NoSecond { password: one }),
+        .AddDevice => .Some(.FindDevice { code: one }),
+        .ConfirmDevice => .Some(.AddDevice { code: s.account.new.code.clone() }),
         .Password => .Some(.Password { old: one, new: s.form.two.clone() }),
         .MyPin => .Some(.MyPin { password: one, pin: s.form.two.clone() }),
         .NoPin => .Some(.MyPin { password: one, pin: "" }),
@@ -115,7 +127,8 @@ pub fn note_of(d: Deed) -> str {
         .Add { name } => "$name can watch now.",
         .Remove { .. } => "The person is removed.",
         .NoSecond { .. } => "The second step is off.",
-        .Invite { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .AddDevice { .. } => "The new device is signed in.",
+        .Invite { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -367,6 +380,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 ], wide, phone)
                 let devices: Vec<Row> = [Row { name: d.name.clone(), facts: if d.here { "This device" } else { idle_text(d.idle) }, all: if d.here { [Button { text: "Sign out", msg: .Change }] } else { [Button { text: "Sign out", msg: .Do { order: .SignOut { id: d.id } } }] } } for d in s.account.devices]
                 if devices.len() > 0 { panel(mut v, "Devices", devices, wide, phone) }
+                buttons(mut v, "more-devices", [Button { text: "Add a device", msg: .Ask { ask: .AddDevice } }], wide)
             }
             let server: Vec<Row> = []
             if !signed { server.push(Row { name: "No sign-in", facts: "Only this computer can use the server. Make an account to invite people and to watch on other devices.", all: [Button { text: "Make your account", msg: .Own }] }) }

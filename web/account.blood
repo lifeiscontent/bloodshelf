@@ -20,6 +20,7 @@ pub fn draw_door(s: State, mut v: web.View<Msg>) {
                 v.link("/join", class: "plain") { v => v.text("Enter the code") }
             }
             else if s.second { draw_second(s, mut v) }
+            else if s.short.len() > 0 { draw_short(s, mut v) }
             else { draw_sign_in(s, mut v) }
         }
         // A shelf without films, until the person is in.
@@ -39,6 +40,15 @@ priv fn draw_second(s: State, mut v: web.View<Msg>) {
     v.div(class: "actions") { v => v.button("again", "Start again", .Again, class: "plain") }
 }
 
+/// This browser shows a short code, and waits for a person on a different device.
+priv fn draw_short(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("Sign in with another device") }
+    v.p { v => v.text("Take a device where you are signed in. Open You, choose \"Add a device\", and type this code.") }
+    v.p(class: "code", role: "status") { v => v.text(s.short) }
+    draw_problem(s, mut v)
+    v.div(class: "actions") { v => v.button("password", "Sign in with a password", .Short(false), class: "plain") }
+}
+
 priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
     v.h1 { v => v.text("Sign in") }
     v.form("sign-in", "/", { move f => .SignIn(move f) }) { v =>
@@ -47,6 +57,7 @@ priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
         draw_problem(s, mut v)
         v.submit("Sign in", class: "solid", disabled: s.is_busy())
     }
+    v.div(class: "actions") { v => v.button("short", "Sign in with another device", .Short(true), class: "plain", disabled: s.is_busy()) }
     v.p { v =>
         v.text("New here? Ask the owner for an invitation, then ")
         v.link("/join") { v => v.text("enter the code") }
@@ -170,7 +181,10 @@ priv fn draw_safety(s: State, mut v: web.View<Msg>) {
             }
         }
     }
-    v.div(class: "actions") { v => v.button("leave", "Sign out on this device", .Leave, class: "plain", disabled: s.is_busy()) }
+    v.div(class: "actions") { v =>
+        if s.me.has_password { v.button("add-device", "Add a device", .Open(.AddDevice), class: "plain") }
+        v.button("leave", "Sign out on this device", .Leave, class: "plain", disabled: s.is_busy())
+    }
 }
 
 /// The dialog stays in the page, thus the browser can give the focus back when it closes.
@@ -241,6 +255,18 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.h2 { v => v.text("Turn off the second step?") }
                     v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
                     "Turn off"
+                },
+                .AddDevice => {
+                    v.h2 { v => v.text("Add a device") }
+                    v.p { v => v.text("Open Bootleg on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.") }
+                    v.input("code", "Code on the new device", placeholder: "K7QF-29XM", autocomplete: "off", required: true, autofocus: true)
+                    "Continue"
+                },
+                .ConfirmDevice { code, name } => {
+                    v.h2 { v => v.text("Is this your device?") }
+                    v.p(class: "code") { v => v.text(code) }
+                    v.p { v => v.text("$name. It can watch as you, and it can change your account. If a different person gave you this code, cancel.") }
+                    "Sign it in"
                 },
                 .Recovery { codes } => {
                     v.h2 { v => v.text("Keep these codes") }

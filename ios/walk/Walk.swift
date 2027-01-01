@@ -139,4 +139,31 @@ final class Walk: XCTestCase {
         XCTAssertTrue(part("Close").waitForExistence(timeout: 3))
         picture("private")
     }
+
+    /// A person on a different device says yes to the code of the phone. Then the phone says yes to a new
+    /// device, whose code is in the variable `SHORT`. The server is the one of `testAccount`.
+    func testShortCode() throws {
+        let short = try XCTUnwrap(ProcessInfo.processInfo.environment["SHORT"])
+        app.launch()
+        touch("For example")
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost:8668") + "\n")
+        touch("Sign in with another device")
+        sleep(3)
+        picture("code")
+        XCTAssertTrue(part("Play").waitForExistence(timeout: 90))
+
+        touch("You", whole: true)
+        let add = part("Add a device")
+        for _ in 0..<4 { if !add.exists || add.frame.maxY > app.frame.maxY - 40 { drag((0.5, 0.8), (0.5, 0.3)) } }
+        picture("devices")
+        touch("Add a device")
+        sleep(1)
+        app.typeText(short.lowercased() + "\n")
+        XCTAssertTrue(part("Is this your device?").waitForExistence(timeout: 10))
+        sleep(1)
+        picture("ask")
+        touch("Sign it in")
+        sleep(3)
+        picture("added")
+    }
 }

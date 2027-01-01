@@ -109,6 +109,21 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             turn_form(mut s, .Recovery)
             l.ask(.People)
         },
+        .Short { new } => {
+            if s.sign.way == .Device {
+                l.ask(.Claim { token: new.token.clone() })
+                s.sign.short = move new
+                s.sign.note = ""
+            }
+        },
+        .Unclaimed { token } => {
+            // The person can choose a different way to sign in while the app waits.
+            if s.sign.way == .Device && s.sign.short.token == token { l.ask(.Claim { token: move token }) }
+        },
+        .Found { new } => {
+            s.account.new = move new
+            turn_form(mut s, .ConfirmDevice)
+        },
         .Closed { note, setup, second } => {
             if second {
                 // The password was correct. It stays, because the server wants it again with the code.
@@ -294,6 +309,10 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .NoPin { id } => {
             l.ask(.Do { deed: .Pin { id, pin: "" } })
+            .Nothing
+        },
+        .Short => {
+            l.ask(.Short)
             .Nothing
         },
         .SignOut { id } => {

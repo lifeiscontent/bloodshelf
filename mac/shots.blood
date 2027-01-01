@@ -10,6 +10,9 @@
 /// variable `SHOTS_DATA` is the directory for the catalogue, and the fifth word must be absent.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
 /// With `SHOTS_SECOND`, which is the password, it opens the picture for the second step.
+/// With `SHOTS_SHORT`, it shows a short code and waits that many seconds
+/// for a person. With `SHOTS_ADD`, it signs in the
+/// device that shows that code.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
@@ -89,6 +92,23 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 0.5, shot: "$dir/second-ask.png", text: secret.clone() },
                 bootleg_mac.Step { seconds: 0.5, enter: true },
                 bootleg_mac.Step { seconds: 1.5, shot: "$dir/second-picture.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_SHORT") is .Some(time) {
+            let seconds: Option<f64> = try std.num.parse_f64(time)
+            for step in [
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/short-sign.png", msg: .Some(.Way { way: .Device }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/short-code.png" },
+                bootleg_mac.Step { seconds: seconds ?? 60.0, shot: "$dir/short-in.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_ADD") is .Some(short) {
+            for step in [
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },
+                bootleg_mac.Step { seconds: 1.0, wheel: 2000.0 },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-you.png", msg: .Some(.Ask { ask: .AddDevice }) },
+                bootleg_mac.Step { seconds: 0.5, text: "0000", enter: true },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-wrong.png", text: short.clone(), enter: true },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-confirm.png", enter: true },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/add-done.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [

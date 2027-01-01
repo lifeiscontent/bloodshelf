@@ -161,3 +161,51 @@ priv fn six(code: u32) -> str {
     while out.len() < 6 { out = "0$out" }
     out
 }
+
+test "a short code signs one new device in, after a person says yes" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        // A server without accounts has nothing to give.
+        assert s.call(ask(.Post, "/api/codes", "", "{\"device\":\"TV\"}")).status == 409
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone(), device: "Phone" })?)
+        let new = std.json.decode_bytes<ShortCode>(s.call(ask(.Post, "/api/codes", "", "{\"device\":\"TV\"}")).body)?
+        let claim = "{\"token\":\"${new.token}\"}"
+        let typed = "{\"token\":\"${new.code.replace("-", " ").lower()}\"}"
+
+        assert s.call(ask(.Post, "/api/codes/claim", "", claim)).status == 202
+        // The code is not the secret, and a stranger cannot say yes.
+        assert s.call(ask(.Post, "/api/codes/claim", "", "{\"token\":\"${new.code}\"}")).status == 404
+        assert s.call(ask(.Post, "/api/codes/allow", "", typed)).status == 401
+        let found = s.call(ask(.Post, "/api/codes/find", ada, typed))
+        assert std.text.from_utf8_lossy(found.body).contains("TV")
+        assert s.call(ask(.Post, "/api/codes/claim", "", claim)).status == 202
+        assert s.call(ask(.Post, "/api/codes/allow", ada, typed)).status == 204
+        assert s.call(ask(.Post, "/api/codes/allow", ada, typed)).status == 404
+
+        let signed = s.call(ask(.Post, "/api/codes/claim", "", claim))
+        assert signed.status == 204
+        let tv = signed.headers_all("set-cookie")[0].split(";")[0].clone()
+        assert s.call(ask(.Get, "/api/items", tv, "")).status == 200
+        assert s.call(ask(.Post, "/api/codes/claim", "", claim)).status == 404
+    }
+}
+
+test "a child on the device of a parent cannot sign a new device in, and a new password stops a device that waits" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
+        open_library()?
+        let cookie = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let .Some(ada) = visitor(cookie)? else { fail std.NotFound {} }
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        let .Some(new) = ask_code("TV")? else { fail std.NotFound {} }
+        assert change_person(ada, kid.id, "")? is .Welcome { .. }
+        let .Some(child) = visitor(cookie)? else { fail std.NotFound {} }
+        assert answer_code(child, new.code, true)?.status == 409
+        assert answer_code(ada, new.code, true)?.status == 204
+        assert change_password(ada, PASSWORD, "a new password")? is .Welcome { .. }
+        assert claim_code(new.token)? == .Old
+    }
+}

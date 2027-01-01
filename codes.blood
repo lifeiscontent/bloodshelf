@@ -1,0 +1,97 @@
+/// Signs in a new device with a short code. The new device shows the code, and a person who is signed in
+/// types it on a different device.
+namespace bootleg
+
+/// A new device can wait for this time.
+priv const WAIT_SECONDS: i64 = 10 * 60
+/// More devices than this do not wait at the same time. A stranger can ask for a code.
+priv const MAX_WAITING: i64 = 100
+/// The guesses of a short code have their own count.
+priv const SHORT_KEY: i64 = 1 << 41
+
+/// `token` is the hash of the secret that only the new device knows. `person` is the one who said yes, or
+/// 0 before that.
+const WAITING: str = """
+CREATE TABLE waiting(
+  token BLOB PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  person INTEGER NOT NULL DEFAULT 0,
+  until INTEGER NOT NULL
+)
+"""
+
+/// What a new device gets. It shows `code`, and it keeps `token` for itself.
+@derive(std.Json, Eq, Show)
+pub struct ShortCode { pub code: str, pub token: str }
+
+/// A device that waits, and its code as the device shows it.
+@derive(std.Json)
+priv struct NewDevice { code: str, name: str }
+
+@derive(sql.Row)
+priv struct WaitingRow { token: Vec<u8>, name: str }
+
+/// Starts to wait for a person. There is no code when too many devices wait.
+pub fn ask_code(device: str) -> Option<ShortCode> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let now = now_seconds()
+    let _ = sql"DELETE FROM waiting WHERE until <= $now".exec()?
+    if (sql"SELECT COUNT(*) FROM waiting".scalar_opt<i64>()? ?? 0) >= MAX_WAITING { return .None }
+    let given = ShortCode { code: random_code(8)?, token: new_token()? }
+    let name = clean_name(device, MAX_DEVICE_NAME) ?? "Unknown device"
+    let _ = sql"INSERT INTO waiting(token, code, name, until) VALUES(${token_hash(given.token)}, ${given.code}, $name, ${now + WAIT_SECONDS})".exec()?
+    .Some(given)
+}
+
+/// What a new device gets when it asks if a person said yes.
+@derive(Eq, Show)
+pub enum Claim { Wait, Old, In { cookie: str } }
+
+/// Gives the new device its cookie after a person said yes. This works one time.
+pub fn claim_code(token: str) -> Claim needs { sql.Db, std.sys.Clock, Guard } fails { sql.Error } {
+    let hash = token_hash(token)
+    let .Some(person) = sql"SELECT person FROM waiting WHERE token = $hash AND until > ${now_seconds()}".scalar_opt<i64>()? else { return .Old }
+    if person == 0 { return .Wait }
+    // Two requests can come at the same time. Only the first one gets the cookie.
+    if sql"DELETE FROM waiting WHERE token = $hash".exec()? == 0 { return .Old }
+    .In { cookie: token_cookie(token) }
+}
+
+/// The reason why this person cannot sign a new device in, or an empty text. A person who watches on the
+/// device of another one cannot: a child does not get the account of a parent.
+priv fn no_codes(v: Visitor) -> str needs { sql.Db } fails { sql.Error } {
+    if v.device == 0 { return "This server has no accounts. Make your account first." }
+    let has_password = if secrets_of(v.person)? is .Some(s) { s.password.len() > 0 } else { false }
+    if v.person != v.account || !has_password { return "Use a device where you signed in with your password." }
+    ""
+}
+
+/// Finds the new device that shows `code`. The result is its name.
+pub fn find_waiting(code: str) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"SELECT name FROM waiting WHERE code = ${clean_code(code)} AND person = 0 AND until > ${now_seconds()}".scalar_opt<str>()?
+}
+
+/// Gives the account of this person to the new device that shows `code`. The device has its secret already.
+pub fn allow_code(v: Visitor, code: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let rows = sql"SELECT token, name FROM waiting WHERE code = ${clean_code(code)} AND person = 0 AND until > ${now_seconds()}".query_as<WaitingRow>()?
+    if rows.is_empty() { return false }
+    // Two people can say yes at the same time. The device belongs to the first one.
+    if sql"UPDATE waiting SET person = ${v.person} WHERE token = ${rows[0].token} AND person = 0".exec()? == 0 { return false }
+    keep_device(v.person, rows[0].name, rows[0].token)?
+    true
+}
+
+priv fn answer_code(v: Visitor, code: str, yes: bool) -> http.Response needs { sql.Db, std.sys.Clock, Guard } fails { sql.Error } {
+    let why = no_codes(v)?
+    if why.len() > 0 { return http.Response.error_json(409, "refused", why) }
+    if !Guard.try_once(SHORT_KEY + v.person, PIN_PAUSE) { return entry_response(.Paused) }
+    let old = http.Response.error_json(404, "old", "No device waits with this code. Look at the new device again: the code changes after some minutes.")
+    if yes {
+        if !allow_code(v, code)? { return old }
+        Guard.was_right(SHORT_KEY + v.person)
+        return http.Response.no_content()
+    }
+    let .Some(name) = find_waiting(code)? else { return old }
+    Guard.was_right(SHORT_KEY + v.person)
+    http.Response.json(200, NewDevice { code: clean_code(code), name })
+}

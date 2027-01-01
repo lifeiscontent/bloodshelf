@@ -61,14 +61,17 @@ priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: 
 /// The server wants the code of the second step.
 priv fn is_second(s: Sign) -> bool { s.way == .SignIn && s.coded }
 
+/// The page asks for a name and a password.
+priv fn has_name(s: Sign) -> bool { !is_second(s) && s.way != .Device }
+
 priv fn go_text(s: Sign) -> str {
     if !s.closed { return "Connect" }
-    match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account" }
+    match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account", .Device => "" }
 }
 
 priv fn sign_title(s: State, here: bool) -> str {
     if !s.sign.closed { return if here { "Put your films on the shelf" } else { "Find your server" } }
-    match s.sign.way { .Setup => "Make your account", .Join => "You are invited", .SignIn => if s.sign.coded { "One more step" } else { "Sign in" } }
+    match s.sign.way { .Setup => "Make your account", .Join => "You are invited", .Device => "Sign in with another device", .SignIn => if s.sign.coded { "One more step" } else { "Sign in" } }
 }
 
 priv fn sign_lead(s: State, here: bool) -> str {
@@ -80,6 +83,7 @@ priv fn sign_lead(s: State, here: bool) -> str {
     match s.sign.way {
         .Setup => if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server. You can invite other people later." },
         .Join => "Ask the owner of the server for the code.",
+        .Device => "Take a device where you are signed in. Open You, choose \"Add a device\", and type this code.",
         .SignIn => if s.sign.coded { "Type the code from your authenticator app, or a recovery code." } else { "" },
     }
 }
@@ -95,7 +99,7 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     // A phone shows its keyboard over the shelf.
     let low = if is_phone(size) { size.h * 0.34 } else { std.f32.clamp(size.h * 0.22, 90.0, 190.0) }
     // The keyboard of a phone can take the space of the shelf. About the height of the form:
-    let fields: u64 = (if !s.sign.closed && !here { 1 } else { 0 }) + (if s.sign.closed && s.sign.coded { 1 } else { 0 }) + (if s.sign.closed && !is_second(s.sign) { 2 } else { 0 })
+    let fields: u64 = (if !s.sign.closed && !here { 1 } else { 0 }) + (if s.sign.closed && s.sign.coded { 1 } else { 0 }) + (if s.sign.closed && has_name(s.sign) { 2 } else { 0 })
     let high = 290.0 + fields.to_f32() * 84.0 + (if s.sign.note.len() > 0 { 50.0 } else { 0.0 })
     let fits = high + low * 0.9 <= size.h - s.over
     if fits { blank_shelf(mut v, size) }
@@ -118,11 +122,15 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             }
             if s.sign.closed {
                 if s.sign.coded {
-                    label(mut v, "code-label", match s.sign.way { .Setup => "Setup code", .Join => "Invitation code", .SignIn => "Code" })
+                    label(mut v, "code-label", match s.sign.way { .Setup => "Setup code", .Join => "Invitation code", .SignIn | .Device => "Code" })
                     v.field("code", if is_second(s.sign) { "123456" } else { "K7QF-29XM-T4BW" }, s.sign.code, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
                     v.on_key(.Enter, ui.Mods {}, .Connect)
                 }
-                if !is_second(s.sign) {
+                if s.sign.way == .Device {
+                    v.spacer("space-short", .Fixed { pt: 1.0 }, .Fixed { pt: 10.0 })
+                    v.row("short-place", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 14.0 }) }) { mut v => write(mut v, "short", if s.sign.short.code.is_empty() { " " } else { s.sign.short.code }, face(BOLD, 30.0), INK) }
+                }
+                if has_name(s.sign) {
                     label(mut v, "name-label", "Name")
                     v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
                     v.on_key(.Enter, ui.Mods {}, .Connect)
@@ -135,12 +143,15 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if here {
                 let new = s.own.folder.is_empty()
                 button_as(mut v, "connect", "", if s.sign.busy { "Opening" } else if new { "Choose a folder" } else { "Open" }, .Main, .Fill, 44.0, if new { .Folder } else { .Connect })
-            } else { button_as(mut v, "connect", "", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, .Main, .Fill, 44.0, .Connect) }
+            } else if !(s.sign.closed && s.sign.way == .Device) { button_as(mut v, "connect", "", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, .Main, .Fill, 44.0, .Connect) }
             v.spacer("space-other", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
             if here && !s.own.folder.is_empty() && !s.sign.busy { other_way(mut v, "folder", "Choose a different folder", .Folder) }
             if is_second(s.sign) { other_way(mut v, "way", "Start again", .Way { way: .SignIn }) }
-            else if s.sign.closed && s.sign.way == .SignIn { other_way(mut v, "way", "I have an invitation", .Way { way: .Join }) }
-            if s.sign.closed && s.sign.way == .Join { other_way(mut v, "way", "Sign in with a password", .Way { way: .SignIn }) }
+            else if s.sign.closed && s.sign.way == .SignIn {
+                other_way(mut v, "device", "Sign in with another device", .Way { way: .Device })
+                other_way(mut v, "way", "I have an invitation", .Way { way: .Join })
+            }
+            if s.sign.closed && (s.sign.way == .Join || s.sign.way == .Device) { other_way(mut v, "way", "Sign in with a password", .Way { way: .SignIn }) }
             if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { other_way(mut v, "way", "Cancel", .Stay) }
             if s.sign.closed && (s.sign.way != .Setup || s.sign.coded) { other_way(mut v, "other", "Use a different server", .Change) }
             if here && !s.sign.busy { other_way(mut v, "other", "Use a different server", .Elsewhere { yes: true }) }
