@@ -51,7 +51,7 @@ pub fn roll(mut s: State, tabs: bool, by: f32) {
 /// What a finger at `y` moves to the side: `true` for the names of the shelves, `false` for the shelf.
 pub fn rolls_at(s: State, y: f32) -> Option<bool> {
     if s.sign.open || s.pages.len() > 0 || s.shelves.is_empty() { return .None }
-    let shelf = s.size.h - s.under - tall_of(s.size) - 30.0
+    let shelf = s.size.h - foot(s) - tall_of(s.size) - 30.0
     if y > shelf { .Some(false) } else if y > shelf - 44.0 { .Some(true) } else { .None }
 }
 
@@ -98,13 +98,15 @@ priv fn draw_tonight(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let .Some(first) = find_item(s.home, w.id) else { return }
     let show: Option<Series> = if w.show { find_show(s.home, w.id) } else { .None }
     let i = if show is .Some(x) { next_of(s.home, x) } else { first.clone() }
+    // The bar with the music takes some of the height.
+    let room = ui.Size { w: size.w, h: size.h - foot(s) + s.under }
     backdrop(mut v, s, w.id, size)
     scene(mut v, s, w.id, size, size.h * 0.78)
-    v.col("front", ui.Box { justify: .End, pad: insets(0.0, 0.0, 0.0, s.under + (if phone { 10.0 } else { 24.0 })), ..ui.Box.fill() }) { mut v =>
+    v.col("front", ui.Box { justify: .End, pad: insets(0.0, 0.0, 0.0, foot(s) + (if phone { 10.0 } else { 24.0 })), ..ui.Box.fill() }) { mut v =>
         let words = v.style(ui.Style { fade_enter: true })
         let key = "words-${w.id}"; v.col(key, ui.Box { pad: ui.Insets.xy(side, 0.0), style: words }) { mut v =>
             let plot = if !w.show && i.episode_plot.len() > 0 { i.episode_plot.clone() } else { plot_of(s, w.id) }
-            stage_words(mut v, w.name, if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, shorten(one_line(plot), if phone { 96 } else if size.h < 600.0 { 0 } else { 230 }), size)
+            stage_words(mut v, w.name, if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, shorten(one_line(plot), if phone { 96 } else if room.h < 600.0 { 0 } else { 230 }), room)
         }
         v.row("actions", ui.Box { gap: 8.0, pad: insets(side, 20.0, side, 0.0) }) { mut v =>
             button_as(mut v, "play", "play.fill", play_word(i), .Main, if phone { .Fill } else { .Hug }, button_height(s, size), .Play { id: i.id, fresh: false })

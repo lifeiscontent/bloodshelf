@@ -6,13 +6,16 @@
 #include "ios/BloodViewController.m"
 #import <AVKit/AVKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard };
 // The times between two reports of the position, in seconds.
 static const double kReportEvery = 5, kTickEvery = 0.25;
+// The time after which the person heard a song. A short song needs only its half.
+static const double kHeardAfter = 15;
 
-@class Player;
+@class Player, Jukebox;
 
 @interface PagesController : UIViewController <AVPlayerViewControllerDelegate>
 @property(nonatomic) BloodSurface *surface;
@@ -20,9 +23,11 @@ static const double kReportEvery = 5, kTickEvery = 0.25;
 // The events that came while the app was in the background.
 @property(nonatomic) NSMutableArray<BOOL (^)(void)> *late;
 @property(nonatomic) Player *player;
+@property(nonatomic) Jukebox *music;
 @property(nonatomic) BOOL small;
 @property(nonatomic) UILabel *note;
 - (void)closed;
+- (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text;
 @end
 
 @interface Player : AVPlayerViewController
@@ -39,15 +44,223 @@ static const double kReportEvery = 5, kTickEvery = 0.25;
 
 static __weak PagesController *shown;
 
+static int32_t milliseconds(CMTime t) {
+    double s = CMTimeGetSeconds(t);
+    return isfinite(s) && s > 0 ? (int32_t)MIN(s * 1000, INT32_MAX) : 0;
+}
+
+static NSURLSession *network(void);
+
+// The media at `address`. The player sends the cookie with each request.
+static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
+    NSDictionary *options = nil;
+    if (cookie.length) {
+        NSArray *cookies = [NSHTTPCookie cookiesWithResponseHeaderFields:@{ @"Set-Cookie": cookie } forURL:address];
+        options = @{ AVURLAssetHTTPCookiesKey: cookies };
+    }
+    return [AVURLAsset URLAssetWithURL:address options:options];
+}
+
+// A song of the queue, and its number there.
+@interface SongItem : AVPlayerItem
+@property(nonatomic) NSInteger number;
+@end
+@implementation SongItem
+@end
+
+// Plays the queue. The pages sleep while the screen is off, thus this goes to the next song itself, and it answers the
+// buttons on the lock screen and on headphones.
+@interface Jukebox : NSObject
+@property(nonatomic, weak) PagesController *pages;
+@property(nonatomic) NSArray<NSArray<NSString *> *> *songs;
+@property(nonatomic) NSString *server, *cookie;
+@property(nonatomic) AVQueuePlayer *player;
+@property(nonatomic) NSInteger at;
+// What the person wants. The player can also wait for the network.
+@property(nonatomic) BOOL goes, over, heard, failed;
+// A new queue comes, thus the place of the old one has no value.
+@property(nonatomic) BOOL waits;
+@property(nonatomic) NSString *coverOf;
+@property(nonatomic) MPMediaItemArtwork *cover;
+@end
+
+@implementation Jukebox
+
+- (instancetype)init {
+    self = [super init];
+    _songs = @[];
+    _player = [AVQueuePlayer new];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+    [center addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
+    [center addObserver:self selector:@selector(unplugged:) name:AVAudioSessionRouteChangeNotification object:nil];
+    __weak typeof(self) me = self;
+    [_player addPeriodicTimeObserverForInterval:CMTimeMakeWithSeconds(kTickEvery, 1000) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) {
+        (void)t;
+        [me look];
+    }];
+    MPRemoteCommandCenter *keys = MPRemoteCommandCenter.sharedCommandCenter;
+    [self on:keys.playCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:YES to:-1]; }];
+    [self on:keys.pauseCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:NO to:-1]; }];
+    [self on:keys.togglePlayPauseCommand do:^(MPRemoteCommandEvent *e) { (void)e; [me go:!me.goes to:-1]; }];
+    [self on:keys.nextTrackCommand do:^(MPRemoteCommandEvent *e) { (void)e; if (me.at + 1 < (NSInteger)me.songs.count) [me start:me.at + 1]; }];
+    [self on:keys.previousTrackCommand do:^(MPRemoteCommandEvent *e) {
+        (void)e;
+        if (me.at == 0 || CMTimeGetSeconds(me.player.currentTime) > 3) [me go:me.goes to:0]; else [me start:me.at - 1];
+    }];
+    [self on:keys.changePlaybackPositionCommand do:^(MPRemoteCommandEvent *e) { [me go:me.goes to:(int64_t)(((MPChangePlaybackPositionCommandEvent *)e).positionTime * 1000)]; }];
+    return self;
+}
+
+// The film has its own buttons on the lock screen, thus these do nothing without music.
+- (void)on:(MPRemoteCommand *)key do:(void (^)(MPRemoteCommandEvent *))work {
+    __weak typeof(self) me = self;
+    [key addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
+        if (!me.songs.count) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        work(e);
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+}
+
+- (SongItem *)item:(NSInteger)number {
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@", _server, _songs[number][0]]];
+    SongItem *item = [[SongItem alloc] initWithAsset:asset_at(url, _cookie)];
+    item.number = number;
+    return item;
+}
+
+- (void)play:(NSArray *)songs at:(NSInteger)at server:(NSString *)server cookie:(NSString *)cookie {
+    _songs = songs;
+    _server = server;
+    _cookie = cookie;
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:nil];
+    [AVAudioSession.sharedInstance setActive:YES error:nil];
+    [self start:at];
+}
+
+- (void)start:(NSInteger)at {
+    if (at < 0 || at >= (NSInteger)_songs.count) return;
+    [_player removeAllItems];
+    [_player insertItem:[self item:at] afterItem:nil];
+    if (at + 1 < (NSInteger)_songs.count) [_player insertItem:[self item:at + 1] afterItem:nil];
+    _at = at;
+    _waits = _heard = _failed = NO;
+    [self go:YES to:-1];
+}
+
+- (void)go:(BOOL)go to:(int64_t)ms {
+    if (!_songs.count) return;
+    if (go && (_over || _failed)) {
+        NSInteger from = _over ? 0 : _at;
+        _over = NO;
+        [self start:from];
+        return;
+    }
+    _over = NO;
+    _goes = go;
+    if (go) [AVAudioSession.sharedInstance setActive:YES error:nil];
+    __weak typeof(self) me = self;
+    if (ms >= 0) [_player seekToTime:CMTimeMake(ms, 1000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL done) {
+        (void)done;
+        dispatch_async(dispatch_get_main_queue(), ^{ [me tell]; });
+    }];
+    if (go) [_player play]; else [_player pause];
+    [self tell];
+}
+
+// Looks for the next song, and for the time when the person heard this one.
+- (void)look {
+    if (!_songs.count) return;
+    SongItem *now = (SongItem *)_player.currentItem;
+    if (now && now.number != _at) {
+        _at = now.number;
+        _heard = NO;
+    }
+    if (now && now == _player.items.lastObject && _at + 1 < (NSInteger)_songs.count) [_player insertItem:[self item:_at + 1] afterItem:now];
+    if (now.status == AVPlayerItemStatusFailed && !_failed) {
+        NSLog(@"Cannot play a song: %@", now.error);
+        _failed = YES;
+        _goes = NO;
+    }
+    double at = CMTimeGetSeconds(_player.currentTime);
+    if (!_heard && at > MIN(kHeardAfter, _songs[_at][2].doubleValue / 2000)) {
+        _heard = YES;
+        [_pages tell:PhoneHeard at:(int32_t)_at text:nil];
+    }
+    [self tell];
+}
+
+- (void)ended:(NSNotification *)note {
+    if (![note.object isKindOfClass:SongItem.class] || ((SongItem *)note.object).number + 1 < (NSInteger)_songs.count) return;
+    _over = YES;
+    _goes = NO;
+    [self tell];
+}
+
+- (void)interrupted:(NSNotification *)note {
+    if (!_songs.count) return;
+    BOOL began = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan;
+    BOOL resumes = [note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] & AVAudioSessionInterruptionOptionShouldResume;
+    static BOOL before;
+    if (began) before = _goes;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (began) [self go:NO to:-1]; else if (resumes && before) [self go:YES to:-1]; });
+}
+
+// The person took the headphones off. The room must not hear the music.
+- (void)unplugged:(NSNotification *)note {
+    if ([note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] != AVAudioSessionRouteChangeReasonOldDeviceUnavailable) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (self.songs.count) [self go:NO to:-1]; });
+}
+
+// Gives the place to the pages, and the song to the lock screen.
+- (void)tell {
+    if (!_songs.count || _waits) return;
+    NSArray<NSString *> *song = _songs[_at];
+    int32_t at = _over ? song[2].intValue : milliseconds(_player.currentTime);
+    const char *state = _failed ? "x" : _over ? "e" : _goes ? "p" : "s";
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground)
+        [_pages.surface send:PhoneSong mods:0 a:(int32_t)_at b:at text:[NSData dataWithBytes:state length:1]];
+    NSMutableDictionary *now = [@{
+        MPMediaItemPropertyTitle: song[3], MPMediaItemPropertyArtist: song[4], MPMediaItemPropertyAlbumTitle: song[5],
+        MPMediaItemPropertyPlaybackDuration: @(song[2].doubleValue / 1000), MPNowPlayingInfoPropertyElapsedPlaybackTime: @(at / 1000.0),
+        MPNowPlayingInfoPropertyPlaybackRate: @(_goes ? _player.rate : 0), MPNowPlayingInfoPropertyPlaybackQueueIndex: @(_at),
+        MPNowPlayingInfoPropertyPlaybackQueueCount: @(_songs.count)
+    } mutableCopy];
+    if ([_coverOf isEqualToString:song[1]]) { if (_cover) now[MPMediaItemPropertyArtwork] = _cover; } else [self findCover:song[1]];
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = now;
+}
+
+- (void)findCover:(NSString *)album {
+    _coverOf = album;
+    _cover = nil;
+    NSMutableURLRequest *ask = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@/cover", _server, album]]];
+    if (_cookie.length) [ask setValue:_cookie forHTTPHeaderField:@"Cookie"];
+    [[network() dataTaskWithRequest:ask completionHandler:^(NSData *data, NSURLResponse *head, NSError *error) {
+        (void)head; (void)error;
+        UIImage *picture = data.length ? [UIImage imageWithData:data] : nil;
+        if (!picture) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self.coverOf isEqualToString:album]) return;
+            self.cover = [[MPMediaItemArtwork alloc] initWithBoundsSize:picture.size requestHandler:^UIImage *(CGSize size) { (void)size; return picture; }];
+            [self tell];
+        });
+    }] resume];
+}
+
+- (void)stop {
+    if (!_songs.count) return;
+    _songs = @[];
+    _goes = _over = NO;
+    [_player pause];
+    [_player removeAllItems];
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+}
+@end
+
 uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t length, uint64_t weight) {
     BloodSurface *s = surface(h);
     if (!s || !s.renderer || face > 255) return 0;
     return ui_metal_register_face(s.renderer, (uint32_t)face, name, length, (uint32_t)MIN(weight, 3u));
-}
-
-static int32_t milliseconds(CMTime t) {
-    double s = CMTimeGetSeconds(t);
-    return isfinite(s) && s > 0 ? (int32_t)MIN(s * 1000, INT32_MAX) : 0;
 }
 
 @implementation PagesController
@@ -58,6 +271,8 @@ static int32_t milliseconds(CMTime t) {
     _work.maxConcurrentOperationCount = 4;
     _work.qualityOfService = NSQualityOfServiceUserInitiated;
     _late = [NSMutableArray new];
+    _music = [Jukebox new];
+    _music.pages = self;
     self.view.backgroundColor = [UIColor colorWithRed:0x11 / 255.0 green:0x10 / 255.0 blue:0x12 / 255.0 alpha:1];
     NSURL *home = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                               appropriateForURL:nil create:YES error:nil];
@@ -83,7 +298,7 @@ static int32_t milliseconds(CMTime t) {
         else if (++quiet % 20 == 0 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
             [ticked.surface send:PhoneTick mods:0 a:-1 b:0 text:nil];
     }];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(woke)
                                                name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
@@ -150,6 +365,11 @@ static int32_t milliseconds(CMTime t) {
     if (words.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, words);
 }
 
+- (void)woke {
+    [self flush];
+    [_music tell];
+}
+
 - (void)flush {
     while (_late.count && _late.firstObject()) [_late removeObjectAtIndex:0];
 }
@@ -168,14 +388,10 @@ static int32_t milliseconds(CMTime t) {
 }
 
 - (void)play:(NSURL *)address cookie:(NSString *)cookie title:(NSString *)title from:(int64_t)ms go:(BOOL)go {
+    [_music stop];
     [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
     [AVAudioSession.sharedInstance setActive:YES error:nil];
-    NSDictionary *options = nil;
-    if (cookie.length) {
-        NSArray *cookies = [NSHTTPCookie cookiesWithResponseHeaderFields:@{ @"Set-Cookie": cookie } forURL:address];
-        options = @{ AVURLAssetHTTPCookiesKey: cookies };
-    }
-    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:[AVURLAsset URLAssetWithURL:address options:options]];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset_at(address, cookie)];
     AVMutableMetadataItem *name = [AVMutableMetadataItem metadataItem];
     name.identifier = AVMetadataCommonIdentifierTitle;
     name.value = title;
@@ -225,7 +441,7 @@ static int32_t milliseconds(CMTime t) {
     [p.player removeTimeObserver:p.timer];
     [p.player pause];
     [self tell:PhoneClosed at:at text:nil];
-    [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    if (!_music.songs.count) [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 }
 
 - (void)playerViewControllerWillStartPictureInPicture:(AVPlayerViewController *)p { (void)p; _small = YES; }
@@ -257,6 +473,28 @@ void media_phone_play(const uint8_t *address, size_t address_length, const uint8
 }
 
 void media_phone_steer(float rate, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown steer:rate to:to_ms]; }); }
+
+void media_phone_listen(const uint8_t *lines, size_t lines_length, uint64_t at, const uint8_t *server, size_t server_length,
+                        const uint8_t *cookie, size_t cookie_length) {
+    NSString *address = text(server, server_length), *proof = text(cookie, cookie_length);
+    NSMutableArray *songs = [NSMutableArray new];
+    for (NSString *line in [text(lines, lines_length) componentsSeparatedByString:@"\n"]) {
+        NSArray *parts = [line componentsSeparatedByString:@"\t"];
+        if (parts.count == 6) [songs addObject:parts];
+    }
+    shown.music.waits = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // The film can be a small picture above the pages.
+        if (shown.player) {
+            if (shown.player.presentingViewController) [shown dismissViewControllerAnimated:YES completion:nil]; else [shown closed];
+        }
+        [shown.music play:songs at:(NSInteger)at server:address cookie:proof];
+    });
+}
+
+void media_phone_hush(bool go, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music go:go to:to_ms]; }); }
+
+void media_phone_silence(void) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music stop]; }); }
 
 bool media_phone_is_tablet(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
 

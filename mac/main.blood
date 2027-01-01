@@ -120,6 +120,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
+    let songs: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
     let to_field = false
     // The sound that the player must change to, or a negative number.
@@ -212,6 +213,11 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     sh.clear_external(bloodshelf_client.FILM)
                     s.film.clear()
                 },
+                .Hear => hear(s, l.to, script.len() > 0, mut songs),
+                .HearOn => { if songs.len() > 0 { songs[0].play() } },
+                .HearOff => { if songs.len() > 0 { songs[0].pause() } },
+                .HearAt { seconds } => { if songs.len() > 0 { songs[0].seek(seconds) } },
+                .Silence => close_all(mut songs),
                 .Folder => {
                     if choose_folder(start.folder, s.own.folder) is .Some(folder) {
                         if folder != s.own.folder { s.pages.clear() }
@@ -280,6 +286,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 w.invalidate()
             }
         }
+        if follow_song(mut s, mut l, script.len() > 0, mut songs) { w.invalidate() }
         let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
         if bloodshelf_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
             if steer.seek is .Some(to) { film[0].seek(to) }
@@ -326,6 +333,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     l.send(asks)
     Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }
+    Vec.drain_with(move songs) { move f => f.close() }
     sh.close()
     updates.finish(again)
     0

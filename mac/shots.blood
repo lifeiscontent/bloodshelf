@@ -217,6 +217,23 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_MUSIC") is .Some(_) {
+            // `show` is the album, and `film` is the song that the script plays last.
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/first.png", msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/music.png", msg: .Some(.Record { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/record.png", msg: .Some(.Listen { id: show ?? 0, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 12.0, shot: "$dir/record-plays.png", msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/listening.png", msg: .Some(.Turn { part: 0.95 }) },
+                bloodshelf_mac.Step { seconds: 9.0, shot: "$dir/next-song.png", msg: .Some(.Hush) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/paused.png", msg: .Some(.Tune { n: 2 }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Turn { part: 0.95 }) },
+                bloodshelf_mac.Step { seconds: 9.0, shot: "$dir/over.png", msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/music-strip.png", msg: .Some(.Tonight) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tonight-strip.png", msg: .Some(.Listen { id: film ?? 0, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/other.png", msg: .Some(.Silence) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/silent.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.
             for step in [

@@ -39,7 +39,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         if about_of(s, id).from_tmdb {
             v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
         }
-        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + s.under })
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
     }
 }
 
@@ -194,6 +194,6 @@ priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 }
             }
         }
-        v.row("end", ui.Box { pad: insets(side, 12.0, side, 40.0 + s.under) }) { mut v => button(mut v, "none", "None of these", .Other, .Choose { work: 0 }) }
+        v.row("end", ui.Box { pad: insets(side, 12.0, side, 40.0 + foot(s)) }) { mut v => button(mut v, "none", "None of these", .Other, .Choose { work: 0 }) }
     }
 }

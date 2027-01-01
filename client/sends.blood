@@ -45,7 +45,7 @@ priv const MOST_ROWS: u64 = 6
 /// Tells if the library can use a file with this name.
 pub fn can_send(name: str) -> bool {
     let n = std.text.ascii_lower_str(name)
-    !n.starts_with(".") && [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".srt", ".nfo"].any({ end => n.ends_with(end) })
+    !n.starts_with(".") && [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".mp3", ".m4a", ".flac", ".srt", ".nfo"].any({ end => n.ends_with(end) })
 }
 
 /// The server inside the app uses a folder of this Mac, thus nothing must be copied.
@@ -127,7 +127,10 @@ priv fn take_sent(mut s: State, mut l: Line, now: Sent) {
     s.sends[n].note = now.note.clone()
     if now.note.len() > 0 || now.done {
         s.sends[n].stage = if now.done { .Done } else { .Failed }
-        if now.done { l.ask(.Home) }
+        if now.done {
+            l.ask(.Home)
+            l.ask(.Music)
+        }
         next_send(mut s, mut l)
         return
     }

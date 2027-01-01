@@ -498,7 +498,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let side = (size.w - wide) / 2.0
     let signed = s.account.state == "in"
     v.scroll("account", ui.Box.fill()) { mut v =>
-        v.col("all", ui.Box { w: .Fill, gap: 8.0, pad: insets(side, s.over + BAR + (if phone { 18.0 } else { 38.0 }), side, 60.0 + s.under) }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, gap: 8.0, pad: insets(side, s.over + BAR + (if phone { 18.0 } else { 38.0 }), side, 60.0 + foot(s)) }) { mut v =>
             write(mut v, "title", "Who is watching?", face(BOLD, 28.0), INK)
             faces(mut v, s, wide, phone)
             if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), INK) }

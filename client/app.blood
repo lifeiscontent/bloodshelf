@@ -3,7 +3,7 @@
 namespace bloodshelf_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Listening }
 
 @derive(Copy, Eq, Show)
 pub enum Menu { None, Genre, Sort }
@@ -98,11 +98,27 @@ pub enum Msg {
     Choose { work: i64 }
     /// Watches the item `id` with other people. `viewing` is the one to join, or 0 for a new one.
     Watch { id: i64, viewing: i64 }
+    /// Goes to the music, to one album, or to what plays now.
+    Music
+    Record { id: i64 }
+    Listening
+    /// Plays an album from its song `n`, or mixes its songs. The album 0 is all the music.
+    Listen { id: i64, n: u64, mix: bool }
+    /// Stops the music for some time, or goes on.
+    Hush
+    /// Goes this many songs forward.
+    Skip { by: i64 }
+    /// Goes to the song `n` of the queue.
+    Tune { n: u64 }
+    /// Goes to a part of the song, from 0 to 1.
+    Turn { part: f32 }
+    /// Ends the music.
+    Silence
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -254,6 +270,14 @@ pub struct State {
     /// The largest quality that the person wants. 0 is no limit.
     pub lines: u64 = 0,
     pub fixing: Fixing = Fixing {},
+    /// The albums, and the text that the person looks for in them.
+    pub music: Vec<Record> = [],
+    pub music_text: str = "",
+    /// The numbers of the albums on the page of the music, and of those that the person heard, the last one first.
+    pub records: Vec<u64> = [],
+    pub lately: Vec<u64> = [],
+    /// The music that plays, or nothing.
+    pub ear: Vec<Listening> = [],
     pub together: Together = Together {},
     /// The viewings that the person can join, and the time of the next question about them.
     pub viewings: Vec<OpenViewing> = [],
@@ -399,9 +423,10 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .Account | .Form { .. } | .Match { .. } => {},
+            .Player | .Account | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Listening => {},
         }
     }
+    want_covers(mut out, s)
     let .Some(at) = stage_at(s) else { return out }
     let works = s.shelves[at.0].works
     want_scene(mut out, works[at.1].id, phone)
@@ -524,7 +549,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if stage_at(s) is .Some(at) { out.push(s.shelves[at.0].works[at.1].id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Listening => {} }
     }
     out
 }
@@ -715,9 +740,31 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Stay => { s.sign = Sign { address: s.sign.address.clone() } },
         .OpenWall { wall } => on_wall(mut s, wall),
         .Find => {
-            if !is_library(s) { on_wall(mut s, Wall { group: .All }) }
+            if !is_library(s) && !at_music(s) { on_wall(mut s, Wall { group: .All }) }
             s.orders.push(.Focus)
         },
+        .Search { text } if at_music(s) => {
+            s.music_text = text.clone()
+            fill_music(mut s)
+        },
+        .Music => {
+            leave_pages(mut s)
+            s.music_text = ""
+            fill_music(mut s)
+            s.pages.push(.Music)
+            s.orders.push(.Music)
+        },
+        .Record { id } => {
+            s.pages.retain({ p => p != .Listening })
+            if s.pages.is_empty() || s.pages[s.pages.len() - 1] != (Page.Record { id }) { s.pages.push(.Record { id }) }
+        },
+        .Listening => { if s.ear.len() > 0 && !is_listening(s) { s.pages.push(.Listening) } },
+        .Listen { id, n, mix } => listen(mut s, id, n, mix),
+        .Hush => hush(mut s),
+        .Skip { by } => skip(mut s, by),
+        .Tune { n } => tune(mut s, n),
+        .Turn { part } => turn(mut s, part),
+        .Silence => silence(mut s),
         .Search { text } => {
             let group: Group = if text.is_empty() { .All } else { .Search { text: text.clone() } }
             if !is_library(s) { on_wall(mut s, Wall { group }) } else {
@@ -825,6 +872,7 @@ pub fn start(mut s: State, id: i64, fresh: bool) {
 /// Opens the player with the item `id` at this place.
 priv fn start_at(mut s: State, id: i64, from_ms: i64) {
     let .Some(item) = find_item(s.home, id) else { return }
+    silence(mut s)
     s.film = [Playing { item, position: from_ms.to_f64() / 1000.0, woke: s.now }]
     s.orders.push(.Open { id, from_ms })
     if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
@@ -837,6 +885,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.sign.open { draw_sign(mut v, s, size); return }
         let page: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
         match page {
+            .None if at_music(s) => draw_music(mut v, s, size),
+            .Some(.Music) => draw_music(mut v, s, size),
+            .Some(.Record { id }) => draw_record(mut v, s, id, size),
+            .Some(.Listening) => draw_listening(mut v, s, size),
             .None => if s.shelves.is_empty() { draw_empty(mut v, s, size) } else { draw_tonight(mut v, s, size) },
             .Some(.Details { id }) | .Some(.Show { id }) => draw_details(mut v, s, id, size),
             .Some(.Account) => draw_account(mut v, s, size),
@@ -847,6 +899,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Some(.Player) => { if s.film.len() > 0 && !is_phone(size) { draw_player(mut v, s, s.film[0], size) } },
         }
         if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }
+        draw_strip(mut v, s, size)
         draw_bar(mut v, s, size, page)
         if s.menu != .None { draw_menu(mut v, s, size) }
         if page.is_some() { v.key(.Escape, ui.Mods {}, if s.menu == .None { .Back } else { .Menu { open: s.menu } }) }

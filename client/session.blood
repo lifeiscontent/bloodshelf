@@ -32,6 +32,8 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.abouts = std.Map.new()
     s.casts = std.Map.new()
     take_home(mut s, Home {})
+    take_music(mut s, [])
+    silence(mut s)
     s.loaded = false
     s.viewings.clear()
     s.viewings_at = 0.0
@@ -55,7 +57,10 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             let new = !s.loaded
             s.loaded = true
             s.sign = Sign { address: l.to.address.clone() }
-            if new { l.ask(.People) }
+            if new {
+                l.ask(.People)
+                l.ask(.Music)
+            }
             return new
         },
         .People { people, me } => {
@@ -193,6 +198,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 tell(mut s, "film", if item.finished { 0.0 } else { item.resume_ms.to_f64() / 1000.0 }, item.id)
             } else if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
         },
+        .Music { music } => take_music(mut s, move music),
         .Viewings { list } => { s.viewings = move list },
         .Moment { moment, trip, told } => take_moment(mut s, move moment, trip, told),
         .Parted { id } => { if id == s.together.id { lose_place(mut s, mut l) } },
@@ -269,7 +275,7 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
 pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let size = w.vp()
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else { s.wall_at }
+    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else { s.wall_at }
     let low = match top {
         .Some(.Details { id }) => w.scroll_of(details_place(s, id)) > 60.0,
         .Some(.Show { id }) => w.scroll_of(details_place(s, id)) > 60.0,
@@ -363,6 +369,10 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.Do { deed: .SignOut { id } })
             .Nothing
         },
+        .Music => {
+            l.ask(.Music)
+            .Nothing
+        },
         .Matches => {
             l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() })
             .Nothing
@@ -377,7 +387,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
             .Nothing
         },
-        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } => .Player,
+        .Folder | .Share | .Restart | .AddFilms | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence => .Player,
     }
 }
 

@@ -142,6 +142,47 @@ final class Walk: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    /// The music goes on, and goes to the next song, while the person uses a different app.
+    func testMusic() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Music")
+        sleep(3)
+        picture("music")
+        touch("Salt, ")
+        sleep(3)
+        picture("album")
+        touch("Play", whole: true)
+        sleep(4)
+        picture("plays")
+        touch("Show what plays")
+        sleep(2)
+        picture("now")
+        // Near the end of the song.
+        let line = part("Place in the song")
+        line.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        sleep(1)
+        picture("end")
+        XCUIDevice.shared.press(.home)
+        sleep(14)
+        app.activate()
+        sleep(2)
+        picture("next")
+        touch("Pause", whole: true)
+        sleep(1)
+        touch("Next song")
+        sleep(3)
+        touch("Back")
+        sleep(2)
+        picture("strip")
+        touch("Back")
+        touch("Tonight")
+        sleep(2)
+        picture("tonight-music")
+    }
+
     /// A person uses an invitation, signs out and signs in again. The server at localhost:8668 must have an
     /// owner, and the variable `INVITE` must have the code of an invitation to the home. The variable
     /// `SERVER` can have a different address, for example `https://localhost:8790`.

@@ -32,7 +32,7 @@ for source in "$PWD/phone.m" "$ui/mac/metal_mac.m"; do
 done
 wait
 xcrun --sdk $sdk clang -target $clang -fobjc-arc "$work"/*.o "$work/app.a" -o "$app/bloodshelf" -dead_strip \
-    -framework UIKit -framework AVKit -framework AVFoundation -framework CoreMedia -framework Metal -framework QuartzCore -framework CoreText \
+    -framework UIKit -framework AVKit -framework AVFoundation -framework MediaPlayer -framework CoreMedia -framework Metal -framework QuartzCore -framework CoreText \
     -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework IOSurface -framework Foundation -framework UniformTypeIdentifiers
 cp ../fonts/*.ttf ../fonts/OFL.txt "$app/"
 (cd .. && blood build bloodshelf_mac.icon.main -o "$work/icon")

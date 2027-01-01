@@ -1,0 +1,538 @@
+/// The music: the albums, the page of one album, and what plays now. The music goes on while the person uses
+/// the other pages.
+namespace bloodshelf_client
+
+@derive(std.Json, Eq, Show)
+pub struct Song {
+    pub id: i64,
+    pub title: str,
+    pub artist: str,
+    pub disc: i64,
+    pub track: i64,
+    pub duration_ms: i64,
+}
+
+/// One album. `id` is its first song, which also has the cover.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    pub id: i64,
+    pub title: str,
+    /// It is empty when the songs have different artists.
+    pub artist: str,
+    pub year: Option<i64>,
+    /// When the person heard a song of it, in Unix seconds, or 0.
+    pub heard_at: i64,
+    pub songs: Vec<Song>,
+}
+
+/// A song in the queue. `record` is the id of its album.
+@derive(Eq, Show)
+pub struct Tune { pub song: Song, pub record: i64, pub album: str, pub artist: str }
+
+/// The music that plays, and what comes after it.
+pub struct Listening {
+    pub tunes: Vec<Tune>,
+    pub at: u64 = 0,
+    /// The place in the song, in seconds.
+    pub position: f64 = 0.0,
+    pub playing: bool = true,
+    /// The last song is at its end.
+    pub over: bool = false,
+    /// The server knows that the person heard this song.
+    pub heard: bool = false,
+    pub trouble: str = "",
+}
+
+/// A person who hears a song for this time probably likes it. A short song needs only its half.
+priv const HEARD_AFTER: f64 = 15.0
+/// The button for the song before starts this song again when it is not at its start any more.
+priv const AGAIN_AFTER: f64 = 3.0
+
+priv fn cover_key(id: i64) -> str { "/music/$id/cover" }
+/// The server ignores what comes after `?`. The key is different, because the size is different.
+priv fn large_cover_key(id: i64) -> str { "/music/$id/cover?large" }
+priv fn cover_glow_key(id: i64) -> str { "/music/$id/cover?glow" }
+
+pub fn music_place() -> ui.Id { ui.key("root").child("music") }
+
+/// True when the page on top is the music. A library with only music has no other first page.
+priv fn at_music(s: State) -> bool {
+    if s.pages.len() > 0 { s.pages[s.pages.len() - 1] == .Music } else { s.shelves.is_empty() && s.music.len() > 0 }
+}
+
+priv fn find_record(s: State, id: i64) -> Option<Record> {
+    for r in s.music { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+/// The song that plays now.
+pub fn tune_now(s: State) -> Option<Tune> { if s.ear.is_empty() { .None } else { .Some(s.ear[0].tunes[s.ear[0].at].clone()) } }
+
+/// The song after the one that plays now.
+pub fn tune_next(s: State) -> Option<Tune> {
+    if s.ear.is_empty() || s.ear[0].at + 1 >= s.ear[0].tunes.len() { return .None }
+    .Some(s.ear[0].tunes[s.ear[0].at + 1].clone())
+}
+
+priv fn tune_length(t: Tune) -> f64 { t.song.duration_ms.to_f64() / 1000.0 }
+
+/// The page that shows what plays is open, thus the bar at the bottom is not necessary.
+priv fn is_listening(s: State) -> bool { s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Listening }
+
+priv fn strip_height(size: ui.Size) -> f32 { if is_phone(size) { 60.0 } else { 68.0 } }
+
+/// The space at the bottom of a page for the phone and for the bar with the music.
+priv fn foot(s: State) -> f32 {
+    if s.ear.is_empty() || is_listening(s) { return s.under }
+    s.under + strip_height(s.size) + (if is_phone(s.size) { 6.0 } else { 16.0 })
+}
+
+/// Finds again which albums the page shows.
+pub fn fill_music(mut s: State) {
+    let text = s.music_text.trim()
+    s.records = []
+    for n in 0..s.music.len() {
+        let r = s.music[n]
+        if text.is_empty() || contains_fold(r.title, text) || contains_fold(r.artist, text) || r.songs.any({ x => contains_fold(x.title, text) || contains_fold(x.artist, text) }) { s.records.push(n) }
+    }
+    s.lately = []
+    if text.is_empty() {
+        let heard: Vec<(i64, u64)> = [(s.music[n].heard_at, n) for n in 0..s.music.len() if s.music[n].heard_at > 0]
+        heard.sort_by({ a, b => b.0.cmp(a.0) })
+        s.lately = [h.1 for h in heard]
+    }
+}
+
+priv fn contains_fold(text: str, part: str) -> bool {
+    let found: Option<u64> = try std.text.find_fold_from(text, part, 0)
+    found.is_some()
+}
+
+/// Puts a new list of albums on the pages. The page of an album that is gone has nothing to show.
+pub fn take_music(mut s: State, move music: Vec<Record>) {
+    s.music = move music
+    s.pages.retain({ p => match p { .Record { id } => s.music.any({ r => r.id == id }), _ => true } })
+    fill_music(mut s)
+}
+
+priv fn queue_of(r: Record) -> Vec<Tune> { [Tune { song: x.clone(), record: r.id, album: r.title.clone(), artist: if x.artist.is_empty() { r.artist.clone() } else { x.artist.clone() } } for x in r.songs] }
+
+/// Plays an album from its song `n`. The album 0 is all the music.
+priv fn listen(mut s: State, id: i64, n: u64, mix: bool) {
+    let tunes: Vec<Tune> = []
+    for r in s.music { if id == 0 || r.id == id { for t in move queue_of(r) { tunes.push(move t) } } }
+    if n >= tunes.len() { return }
+    if !mix && tune_now(s) is .Some(now) && now.song.id == tunes[n].song.id && !s.ear[0].over { hush(mut s); return }
+    if mix {
+        let dice = std.rand.seeded((s.now * 1000.0).to_u64())
+        dice.shuffle(mut tunes)
+    }
+    s.ear = [Listening { tunes: move tunes, at: n }]
+    s.orders.push(.Hear)
+}
+
+/// Goes to the song `n` of the queue.
+priv fn tune(mut s: State, n: u64) {
+    if s.ear.is_empty() || n >= s.ear[0].tunes.len() { return }
+    s.ear[0].at = n
+    s.ear[0].position = 0.0
+    s.ear[0].playing = true
+    s.ear[0].over = false
+    s.ear[0].heard = false
+    s.ear[0].trouble = ""
+    s.orders.push(.Hear)
+}
+
+priv fn skip(mut s: State, by: i64) {
+    if s.ear.is_empty() { return }
+    let at = s.ear[0].at
+    if by > 0 { tune(mut s, at + 1) } else if s.ear[0].position > AGAIN_AFTER || at == 0 { turn(mut s, 0.0) } else { tune(mut s, at - 1) }
+}
+
+/// Goes to a part of the song, from 0 to 1.
+priv fn turn(mut s: State, part: f32) {
+    if s.ear.is_empty() { return }
+    if s.ear[0].over { let at = s.ear[0].at; tune(mut s, at); return }
+    s.ear[0].position = tune_length(s.ear[0].tunes[s.ear[0].at]) * part.to_f64()
+    s.orders.push(.HearAt { seconds: s.ear[0].position })
+}
+
+/// Stops the music for some time, or goes on. After the last song, it starts again with the first one.
+priv fn hush(mut s: State) {
+    if s.ear.is_empty() { return }
+    if s.ear[0].over || s.ear[0].trouble.len() > 0 { let at = if s.ear[0].over { 0u64 } else { s.ear[0].at }; tune(mut s, at); return }
+    s.ear[0].playing = !s.ear[0].playing
+    s.orders.push(if s.ear[0].playing { .HearOn } else { .HearOff })
+}
+
+/// Stops the music, and removes it from the pages.
+pub fn silence(mut s: State) {
+    if s.ear.is_empty() { return }
+    s.ear.clear()
+    s.pages.retain({ p => p != .Listening })
+    s.orders.push(.Silence)
+}
+
+/// The player tells where the song is. The result is true when the pages look different now.
+pub fn hear_at(mut s: State, mut l: Line, position: f64) -> bool {
+    if s.ear.is_empty() { return false }
+    let before = s.ear[0].position.to_i64()
+    s.ear[0].position = position
+    if !s.ear[0].heard && position > std.f64.min(HEARD_AFTER, tune_length(s.ear[0].tunes[s.ear[0].at]) / 2.0) { heard(mut s, mut l, s.ear[0].at) }
+    before != position.to_i64()
+}
+
+/// Tells the server that the person heard the song `n` of the queue.
+pub fn heard(mut s: State, mut l: Line, n: u64) {
+    if s.ear.is_empty() || n >= s.ear[0].tunes.len() { return }
+    if n == s.ear[0].at { s.ear[0].heard = true }
+    l.ask(.Heard { id: s.ear[0].tunes[n].song.id })
+}
+
+/// The song is at its end. The result is true when there is one after it.
+pub fn hear_next(mut s: State) -> bool {
+    if s.ear.is_empty() { return false }
+    if s.ear[0].at + 1 < s.ear[0].tunes.len() {
+        s.ear[0].at += 1
+        s.ear[0].position = 0.0
+        s.ear[0].heard = false
+        return true
+    }
+    s.ear[0].playing = false
+    s.ear[0].over = true
+    s.ear[0].position = tune_length(s.ear[0].tunes[s.ear[0].at])
+    false
+}
+
+/// The pictures that the music needs now.
+priv fn want_covers(mut out: Vec<(str, Shape)>, s: State) {
+    if tune_now(s) is .Some(t) { out.push((cover_key(t.record), .Square)) }
+    for p in s.pages {
+        let id = match p { .Record { id } => id, .Listening => if tune_now(s) is .Some(t) { t.record } else { continue }, _ => continue }
+        out.push((cover_glow_key(id), .Glow))
+        out.push((large_cover_key(id), .Cover))
+    }
+    if !at_music(s) { return }
+    let g = covers_grid(s, s.size)
+    for n in 0..std.num.min(s.lately.len(), g.columns) { out.push((cover_key(s.music[s.lately[n]].id), .Square)) }
+    for i in g.first * g.columns..std.num.min(g.end * g.columns, s.records.len()) { out.push((cover_key(s.music[s.records[i]].id), .Square)) }
+}
+
+priv fn covers_grid(s: State, size: ui.Size) -> Grid { grid_with(s.records.len(), size.w, size.h, s.wall_at, 1.0) }
+
+/// The facts of an album: its year, its songs and its length.
+priv fn facts_of_record(r: Record) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.year is .Some(y) { out.push("$y") }
+    out.push(if r.songs.len() == 1 { "1 song" } else { "${r.songs.len()} songs" })
+    let ms: i64 = 0
+    for x in r.songs { ms += x.duration_ms }
+    if ms > 0 { out.push(length_text(ms)) }
+    out
+}
+
+/// A cover. An album without one shows its name on a colour that belongs to the name.
+priv fn cover(mut v: ui.View<Msg>, s: State, key: str, id: i64, name: str, large: bool, size: f32) {
+    let radius = std.f32.clamp(size * 0.05, 6.0, 14.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(name), 0.6)), radius, clip_children: true }) }) { mut v =>
+        let picture = picture_of(s, if large { large_cover_key(id) } else { cover_key(id) })
+        if picture.is_none() && large { picture = picture_of(s, cover_key(id)) }
+        if !picture.is_none() { v.image_styled("picture", ui.Size { w: size, h: size }, picture, v.style(ui.Style { radius, fade_enter: true })) }
+        else if size > 80.0 { v.col("words", ui.Box { justify: .End, pad: ui.Insets.all(size * 0.08), ..ui.Box.fill() }) { mut v => write(mut v, "name", shorten(name, 40), face(BOLD, std.f32.clamp(size * 0.1, 14.0, 26.0)), INK) } }
+    }
+}
+
+/// An album in the grid.
+priv fn record_card(mut v: ui.View<Msg>, s: State, n: u64, r: Record, w: f32) {
+    let hover = v.is_hovered(v.id_at("record", n))
+    let key = "lift-$n"
+    let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
+    v.col_at("record", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
+        v.on_click(.Record { id: r.id })
+        v.describe_label(if r.artist.is_empty() { r.title.clone() } else { "${r.title}, ${r.artist}" })
+        cover(mut v, s, "cover", r.id, r.title, false, w)
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
+        line_of(mut v, "name", r.title, w, face(BOLD, 14.0), INK)
+        line_of(mut v, "under", if r.artist.is_empty() { "Different artists" } else { r.artist }, w, face(REGULAR, 13.0), QUIET)
+    }
+}
+
+priv fn draw_music(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let g = covers_grid(s, size)
+    let gap = gap_of(size.w)
+    let row = g.card + UNDER
+    v.scroll("music", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 14.0, side, 20.0) }) { mut v =>
+            if phone { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
+            v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                    write(mut v, "text", "Music", face(BOLD, 28.0), INK)
+                    write(mut v, "count", "${s.records.len()}", face(MEDIUM, 28.0), QUIET)
+                }
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                if s.music.len() > 0 { button_as(mut v, "mix", "shuffle", "Shuffle all", .Other, .Hug, if phone || s.touch { 40.0 } else { 34.0 }, .Listen { id: 0, n: 0, mix: true }) }
+            }
+        }
+        if s.records.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.music.is_empty() { "There is no music here." } else { "No music has that name." }, face(REGULAR, 15.0), QUIET) }
+        }
+        // In a small library, all the albums are already on the screen.
+        if s.lately.len() > 0 && s.records.len() > g.columns {
+            v.row("lately-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Heard lately", face(BOLD, 16.0), INK) }
+            v.row("lately", ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                for n in 0..std.num.min(s.lately.len(), g.columns) { record_card(mut v, s, n, s.music[s.lately[n]], g.card) }
+            }
+            v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", "All albums", face(BOLD, 16.0), INK) }
+        }
+        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
+        for y in g.first..g.end {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                for x in 0..g.columns {
+                    let at = y * g.columns + x
+                    if at < s.records.len() { record_card(mut v, s, x, s.music[s.records[at]], g.card) }
+                }
+            }
+        }
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 + foot(s) })
+    }
+}
+
+/// The colours of the cover on the full page.
+priv fn cover_glow(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let glow = picture_of(s, cover_glow_key(id))
+    if !glow.is_none() { let key = "cover-glow-$id"; v.image_styled(key, size, glow, v.style(ui.Style { fade_enter: true, fade_exit: true })) }
+}
+
+priv fn draw_record(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(r) = find_record(s, id) else { return }
+    let phone = is_phone(size)
+    let side = side_of(size)
+    cover_glow(mut v, s, id, size)
+    let key = "record-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        if phone {
+            let wide = size.w - side * 2.0
+            v.col("lead", ui.Box { align: .Center, pad: insets(0.0, s.over + BAR + 6.0, 0.0, 18.0) }) { mut v => cover(mut v, s, "cover", id, r.title, true, size.w * 0.64) }
+            v.col("words", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => record_words(mut v, s, r, if r.title.len() > 18 { 34.0 } else { 44.0 }, wide, true) }
+        } else {
+            let big = std.f32.clamp(size.w * 0.24, 200.0, 300.0)
+            v.row("lead", ui.Box { align: .End, gap: 32.0, pad: insets(side, s.over + BAR + 34.0, side, 0.0) }) { mut v =>
+                cover(mut v, s, "cover", id, r.title, true, big)
+                let wide = size.w - side * 2.0 - 32.0 - big
+                v.col("words", ui.Box { w: .Fixed { pt: wide } }) { mut v => record_words(mut v, s, r, if r.title.len() > 18 { 46.0 } else { 62.0 }, wide, false) }
+            }
+        }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 18.0 } else { 30.0 } })
+        let now: i64 = if tune_now(s) is .Some(t) { t.song.id } else { 0 }
+        let discs = r.songs.any({ x => x.disc != r.songs[0].disc })
+        let wide = std.f32.min(size.w - side * 2.0 + 24.0, 940.0)
+        for n in 0..r.songs.len() {
+            let x = r.songs[n]
+            if discs && (n == 0 || x.disc != r.songs[n - 1].disc) {
+                v.col_at("disc", n, ui.Box { pad: insets(side, 18.0, side, 6.0) }) { mut v => write(mut v, "name", "Disc ${std.num.max(x.disc, 1)}", face(BOLD, 16.0), INK) }
+            }
+            let state: Sounds = if x.id != now { .No } else if s.ear[0].playing { .Now } else { .Paused }
+            v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
+                song_row(mut v, n, if x.track > 0 { x.track } else { n.to_i64() + 1 }, x.title, if x.artist == r.artist { "" } else { x.artist }, x.duration_ms, state, wide, phone, .Listen { id, n, mix: false })
+            }
+        }
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
+    }
+}
+
+priv fn record_words(mut v: ui.View<Msg>, s: State, r: Record, big: f32, wide: f32, phone: bool) {
+    title(mut v, r.title, big, wide)
+    v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+    write(mut v, "artist", if r.artist.is_empty() { "Different artists" } else { r.artist }, face(BOLD, 18.0), INK)
+    v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+    facts_line(mut v, facts_of_record(r), 14.0, QUIET)
+    let here = if tune_now(s) is .Some(t) { t.record == r.id && !s.ear[0].over } else { false }
+    let goes = here && s.ear[0].playing
+    v.row("actions", ui.Box { gap: 8.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v =>
+        let high = button_height(s, s.size)
+        button_as(mut v, "play", if goes { "pause.fill" } else { "play.fill" }, if goes { "Pause" } else { "Play" }, .Main, if phone { .Fill } else { .Hug }, high, if here { .Hush } else { .Listen { id: r.id, n: 0, mix: false } })
+        if r.songs.len() > 1 { button_as(mut v, "mix", "shuffle", "Shuffle", .Other, if phone { .Fill } else { .Hug }, high, .Listen { id: r.id, n: 0, mix: true }) }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Sounds { No, Now, Paused }
+
+/// A song in a list. `number` is 0 in the queue, where the numbers of different albums say nothing.
+priv fn song_row(mut v: ui.View<Msg>, n: u64, number: i64, name: str, artist: str, ms: i64, state: Sounds, w: f32, phone: bool, move msg: Msg) {
+    let hover = v.is_hovered(v.id_at("song", n))
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(if state == .No { CLEAR } else { VEIL }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    v.row_at("song", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if phone { 54.0 } else { 46.0 } }, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(if state == .Now { "Pause $name" } else { "Play $name" })
+        if number > 0 { v.row("mark", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: if state == .No && !hover { .End } else { .Center } }) { mut v =>
+            if state == .Now { icon(mut v, if hover { "pause.fill" } else { "speaker.wave.2.fill" }, 14.0, PINK) }
+            else if hover || state == .Paused { icon(mut v, "play.fill", 13.0, if state == .Paused { PINK } else { INK }) }
+            else { write(mut v, "number", "$number", face(MEDIUM, 14.0), QUIET) }
+        } }
+        let room = w - 24.0 - 24.0 - 28.0 - 44.0
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            line_of(mut v, "name", name, room, face(BOLD, 15.0), if state == .No { INK } else { PINK })
+            if artist.len() > 0 { line_of(mut v, "artist", artist, room, face(REGULAR, 13.0), QUIET) }
+        }
+        if ms > 0 { write(mut v, "length", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, 13.5), QUIET) }
+    }
+}
+
+/// The line that shows the place in the song. A push goes to that place.
+priv fn song_line(mut v: ui.View<Msg>, s: State, long: f32, high: f32) {
+    let length = tune_length(s.ear[0].tunes[s.ear[0].at])
+    let part = if length > 0.0 { std.f64.clamp(s.ear[0].position / length, 0.0, 1.0).to_f32() } else { 0.0f32 }
+    v.row("turn", ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: high }, align: .Center }) { mut v =>
+        v.describe_label("Place in the song")
+        v.canvas("line", ui.Size { w: long, h: high }, { mut c, _t =>
+            let y = high / 2.0
+            c.line(.{ x: 2.0, y }, .{ x: long - 2.0, y }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.2), width: 4.0, caps: ui.CAP_ROUND })
+            if part > 0.0 { c.line(.{ x: 2.0, y }, .{ x: 2.0 + (long - 4.0) * part, y }, ui.canvas.StrokeStyle { ink: PINK, width: 4.0, caps: ui.CAP_ROUND }) }
+            c.arc(.{ x: 6.0 + (long - 12.0) * part, y }, 3.0, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 6.0 })
+        })
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Left, .. } => .Send(.Turn { part: std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0) }),
+            _ => .Pass,
+        } })
+    }
+}
+
+/// The bar at the bottom of each page while there is music.
+priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let .Some(t) = tune_now(s) else { return }
+    if is_listening(s) { return }
+    let phone = is_phone(size)
+    let high = strip_height(size)
+    let wide = if phone { size.w - 16.0 } else { std.f32.min(size.w - 48.0, 980.0) }
+    let goes = s.ear[0].playing
+    let more = s.ear[0].at + 1 < s.ear[0].tunes.len()
+    v.col("strip-place", ui.Box { justify: .End, align: .Center, pad: insets(0.0, 0.0, 0.0, if phone { std.f32.max(s.under - 2.0, 8.0) } else { 16.0 + s.under }), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 16.0, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
+        v.row("strip", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, align: .Center, gap: 10.0, pad: insets(8.0, 0.0, if phone { 8.0 } else { 12.0 }, 0.0), style: st }) { mut v =>
+            let small = high - 16.0
+            let words = if phone { wide - small - 128.0 } else { std.f32.clamp(wide * 0.26, 160.0, 250.0) }
+            v.row("song", ui.Box { w: .Fixed { pt: small + 12.0 + words }, h: .Fixed { pt: small }, align: .Center, gap: 12.0 }) { mut v =>
+                v.on_click(.Listening)
+                v.describe_label("Show what plays: ${t.song.title}")
+                cover(mut v, s, "cover", t.record, t.album, false, small)
+                v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
+                    line_of(mut v, "name", t.song.title, words, face(BOLD, 14.5), INK)
+                    line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else { t.artist }, words, face(REGULAR, 13.0), QUIET)
+                }
+            }
+            if phone {
+                icon_button(mut v, "hush", if goes { "Pause" } else { "Play" }, if goes { "pause.fill" } else { "play.fill" }, 44.0, CLEAR, .Hush)
+                if more { icon_button(mut v, "next", "Next song", "forward.fill", 44.0, CLEAR, .Skip { by: 1 }) } else { icon_button(mut v, "silence", "Stop the music", "xmark", 44.0, CLEAR, .Silence) }
+                return
+            }
+            icon_button(mut v, "before", "Previous song", "backward.fill", 38.0, CLEAR, .Skip { by: -1 })
+            icon_button(mut v, "hush", if goes { "Pause" } else { "Play" }, if goes { "pause.fill" } else { "play.fill" }, 42.0, VEIL2, .Hush)
+            icon_button(mut v, "next", "Next song", "forward.fill", 38.0, CLEAR, .Skip { by: 1 })
+            clock(mut v, "from", s.ear[0].position, .End)
+            song_line(mut v, s, wide - small - words - 356.0, 30.0)
+            clock(mut v, "to", tune_length(t), .Start)
+            icon_button(mut v, "silence", "Stop the music", "xmark", 34.0, CLEAR, .Silence)
+        }
+    }
+}
+
+/// A time that keeps its width, thus the parts beside it do not move.
+priv fn clock(mut v: ui.View<Msg>, key: str, seconds: f64, justify: ui.Justify) { v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, justify }) { mut v => write(mut v, "text", clock_text(seconds), face(MEDIUM, 13.0), QUIET) } }
+
+/// The page that shows what plays, with its cover and what comes next.
+priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let .Some(t) = tune_now(s) else { return }
+    let phone = is_phone(size)
+    let side = side_of(size)
+    cover_glow(mut v, s, t.record, size)
+    if phone {
+        v.scroll("listening", ui.Box.fill()) { mut v =>
+            v.col("now", ui.Box { pad: insets(side, s.over + BAR + 8.0, side, 0.0) }) { mut v => now_playing(mut v, s, t, std.f32.min(size.w - side * 2.0, size.h * 0.46), size.w - side * 2.0, true) }
+            coming(mut v, s, size.w - side * 2.0 + 24.0, side - 12.0, 60, true)
+            v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 30.0 + s.under })
+        }
+    } else {
+        let high = size.h - s.over - BAR - s.under
+        let big = std.f32.clamp(std.f32.min(high - 260.0, size.w * 0.38), 160.0, 480.0)
+        let list = std.f32.min(size.w - side * 2.0 - big - 56.0, 460.0)
+        v.row("listening", ui.Box { align: .Center, justify: .Center, gap: 56.0, pad: insets(side, s.over + BAR, side, s.under), ..ui.Box.fill() }) { mut v =>
+            v.col("now", ui.Box { w: .Fixed { pt: big } }) { mut v => now_playing(mut v, s, t, big, big, false) }
+            // The list keeps its place after the last song, thus the cover does not move.
+            if s.ear[0].tunes.len() > 1 { v.col("next", ui.Box { w: .Fixed { pt: list } }) { mut v => coming(mut v, s, list, 0.0, ((high - 120.0) / 46.0).to_u64(), false) } }
+        }
+    }
+    v.key(.Space, ui.Mods {}, .Hush)
+    v.key(.Left, ui.Mods {}, .Skip { by: -1 })
+    v.key(.Right, ui.Mods {}, .Skip { by: 1 })
+}
+
+priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32, phone: bool) {
+    let goes = s.ear[0].playing
+    v.row("cover-place", ui.Box { justify: .Center }) { mut v => cover(mut v, s, "cover", t.record, t.album, true, big) }
+    v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 20.0 })
+    line_of(mut v, "name", t.song.title, wide, face(BOLD, if phone { 24.0 } else { 22.0 }), INK)
+    v.col("album", ui.Box { w: .Fixed { pt: wide }, gap: 1.0, pad: insets(0.0, 3.0, 0.0, 0.0) }) { mut v =>
+        v.on_click(.Record { id: t.record })
+        v.describe_label("Go to the album ${t.album}")
+        line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if t.artist.is_empty() { t.album } else { t.artist }, wide, face(MEDIUM, 16.0), TEXT)
+        if t.artist.len() > 0 { line_of(mut v, "title", t.album, wide, face(REGULAR, 14.0), QUIET) }
+    }
+    v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 14.0 } else { 8.0 } })
+    song_line(mut v, s, wide, if phone { 36.0 } else { 26.0 })
+    v.row("times", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
+        clock(mut v, "from", s.ear[0].position, .Start)
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        clock(mut v, "to", tune_length(t), .End)
+    }
+    v.row("keys", ui.Box { w: .Fixed { pt: wide }, align: .Center, justify: .Center, gap: if phone { 26.0 } else { 14.0 }, pad: insets(0.0, if phone { 12.0 } else { 4.0 }, 0.0, 0.0) }) { mut v =>
+        let (small, main) = if phone { (54.0f32, 72.0f32) } else { (44.0f32, 56.0f32) }
+        icon_button(mut v, "before", "Previous song", "backward.fill", small, CLEAR, .Skip { by: -1 })
+        icon_button(mut v, "hush", if goes { "Pause" } else { "Play" }, if goes { "pause.fill" } else { "play.fill" }, main, VEIL2, .Hush)
+        icon_button(mut v, "next", "Next song", "forward.fill", small, CLEAR, .Skip { by: 1 })
+    }
+}
+
+/// The songs after the one that plays now.
+priv fn coming(mut v: ui.View<Msg>, s: State, w: f32, left: f32, most: u64, phone: bool) {
+    let from = s.ear[0].at + 1
+    let end = std.num.min(from + most, s.ear[0].tunes.len())
+    if from >= end { return }
+    v.row("next-name", ui.Box { pad: insets(left + 12.0, if phone { 30.0 } else { 0.0 }, 0.0, 8.0) }) { mut v => write(mut v, "text", "Next", face(BOLD, 16.0), INK) }
+    for n in from..end {
+        let t = s.ear[0].tunes[n]
+        v.col_at("coming", n, ui.Box { pad: insets(left, 0.0, 0.0, 0.0) }) { mut v => song_row(mut v, n, 0, t.song.title, t.artist, t.song.duration_ms, .No, w, phone, .Tune { n }) }
+    }
+}
+
+priv fn record_for_test(id: i64, title: str, songs: [str]) -> Record {
+    Record { id, title: title.clone(), artist: "Kit", year: .None, heard_at: id - 1, songs: [Song { id: id + n.to_i64(), title: songs[n].clone(), artist: "Kit", disc: 1, track: n.to_i64() + 1, duration_ms: 20_000 } for n in 0..songs.len()] }
+}
+
+priv fn name_now(s: State) -> str { if tune_now(s) is .Some(t) { t.song.title.clone() } else { "" } }
+
+test "the music goes through the album, and starts again after the last song" {
+    let s = State {}
+    take_music(mut s, [record_for_test(1, "Glass", ["Vial", "Ember"]), record_for_test(5, "Tin", ["Tide"])])
+    listen(mut s, 1, 0, false)
+    assert name_now(s) == "Vial" && (if tune_next(s) is .Some(t) { t.song.title == "Ember" } else { false })
+    let l = Line { to: Server {}, asked: std.Set.new() }
+    assert !hear_at(mut s, mut l, 0.4) && l.waiting.is_empty()
+    assert hear_at(mut s, mut l, 11.0) && l.waiting.len() == 1
+    assert hear_next(mut s) && !s.ear[0].heard && !hear_next(mut s)
+    assert s.ear[0].over && !s.ear[0].playing
+    hush(mut s)
+    assert s.ear[0].at == 0 && s.ear[0].playing && !s.ear[0].over
+    listen(mut s, 0, 0, true)
+    assert s.ear[0].tunes.len() == 3
+}
+
+test "a search finds an album also by one of its songs" {
+    let s = State {}
+    take_music(mut s, [record_for_test(1, "Glass", ["Vial", "Ember"]), record_for_test(5, "Tin", ["Tide"])])
+    assert s.records == [0u64, 1] && s.lately == [1u64]
+    s.music_text = "tID"
+    fill_music(mut s)
+    assert s.records == [1u64] && s.lately.is_empty()
+}

@@ -10,6 +10,12 @@ extern service Phone {
     fn steer(rate: f32, to_ms: i64) = "media_phone_steer"
     /// Shows a short message over the film. An empty text removes it.
     fn note(text: [u8]) = "media_phone_note"
+    /// Plays the songs from the one with the number `at`. Each line has the id, the id of the album, the length in
+    /// milliseconds, the title, the artist and the album, with a tab between them.
+    fn listen(lines: [u8], at: u64, server: [u8], cookie: [u8]) = "media_phone_listen"
+    /// 0 is a pause, and 1 goes on. A negative `to_ms` is no new place.
+    fn hush(go: bool, to_ms: i64) = "media_phone_hush"
+    fn silence() = "media_phone_silence"
     fn is_tablet() -> bool = "media_phone_is_tablet"
 }
 
@@ -28,6 +34,12 @@ priv const ANSWER: u32 = 1005
 priv const TICK: u32 = 1006
 priv const READY: i32 = 1 << 16
 priv const STUCK: i32 = 1 << 17
+
+/// Where the music is, some times each second. `a` is the number of the song, and `b` its place in milliseconds. The
+/// text has one letter: `p` for playing, `s` for a pause, `e` for the end, `x` for a song that the phone cannot play.
+priv const SONG: u32 = 1007
+/// The person heard the song number `a`.
+priv const HEARD: u32 = 1008
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
@@ -122,6 +134,7 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
             .FocusField => { to_field = true },
             .Nothing => {},
             .Player => {
+                carry_music(a, o)
                 if o is .Open { id, from_ms } {
                     // The player of the phone is above the page, and it can also be a small picture that
                     // stays there. Thus the person can use the pages.
@@ -136,6 +149,37 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
         a.surface.window.invalidate()
     }
     to_field
+}
+
+priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
+    match o {
+        .Hear => {
+            let text = ""
+            for t in a.s.ear[0].tunes { text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\n") }
+            Phone.listen(std.bytes.of_str(text), a.s.ear[0].at, std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
+        },
+        .HearOn => Phone.hush(true, -1),
+        .HearOff => Phone.hush(false, -1),
+        .HearAt { seconds } => Phone.hush(a.s.ear[0].playing, (seconds * 1000.0).to_i64()),
+        .Silence => Phone.silence(),
+        _ => {},
+    }
+}
+
+priv fn plain(text: str) -> str { text.replace("\t", " ").replace("\n", " ") }
+
+/// The phone goes to the next song itself, because the pages sleep while its screen is off.
+priv fn at_song(mut a: App, n: i32, ms: i32, state: [u8]) {
+    if a.s.ear.is_empty() || state.is_empty() || n < 0 || n.to_u64() >= a.s.ear[0].tunes.len() { return }
+    let (playing, over) = (state[0] == 'p', state[0] == 'e')
+    let trouble = if state[0] == 'x' { "The phone cannot play this song." } else { "" }
+    let same = a.s.ear[0].at == n.to_u64() && a.s.ear[0].playing == playing && a.s.ear[0].over == over && a.s.ear[0].trouble == trouble && a.s.ear[0].position.to_i64() == (ms / 1000).to_i64()
+    a.s.ear[0].at = n.to_u64()
+    a.s.ear[0].playing = playing
+    a.s.ear[0].over = over
+    a.s.ear[0].trouble = trouble
+    a.s.ear[0].position = ms.to_f64() / 1000.0
+    if !same { a.surface.window.invalidate() }
 }
 
 /// The player tells where the film is.
@@ -201,6 +245,10 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         }
     } else if ev.kind == TICK {
         tick(mut a, ev.a, ev.b)
+    } else if ev.kind == SONG {
+        at_song(mut a, ev.a, ev.b, payload)
+    } else if ev.kind == HEARD {
+        bloodshelf_client.heard(mut a.s, mut a.line, ev.a.to_u64())
     } else if ev.kind == MOVED {
         at_position(mut a, ev.a)
         bloodshelf_client.save(a.s, mut a.line)

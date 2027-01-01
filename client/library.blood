@@ -44,7 +44,7 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
                 }
             }
         }
-        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 + s.under })
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 + foot(s) })
     }
 }
 

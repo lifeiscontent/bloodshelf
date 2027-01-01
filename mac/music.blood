@@ -1,0 +1,45 @@
+/// Plays the songs. The next song opens before the one that plays is at its end, thus there is almost no pause.
+namespace bloodshelf_mac
+
+/// The time before the end of a song when the next one opens, in seconds.
+priv const OPEN_BEFORE: f64 = 15.0
+
+priv fn open_song(to: bloodshelf_client.Server, t: Option<bloodshelf_client.Tune>, silent: bool, mut songs: Vec<Film>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    let .Some(tune) = t else { return }
+    if Film.open("${to.address}/music/${tune.song.id}", to.cookie) is .Some(f) {
+        if silent { f.set_volume(0.0f32) }
+        songs.push_linear(move f)
+    }
+}
+
+/// Plays the song of the queue from its start.
+priv fn hear(s: bloodshelf_client.State, to: bloodshelf_client.Server, silent: bool, mut songs: Vec<Film>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    close_all(mut songs)
+    open_song(to, bloodshelf_client.tune_now(s), silent, mut songs)
+    if songs.len() > 0 { songs[0].play() }
+}
+
+/// Looks at the player, and goes to the next song. The result is true when the pages look different now.
+priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Line, silent: bool, mut songs: Vec<Film>) -> bool needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    if songs.is_empty() || s.ear.is_empty() { return false }
+    if songs[0].failed() {
+        if s.ear[0].trouble.len() > 0 { return false }
+        s.ear[0].playing = false
+        s.ear[0].trouble = "The player cannot play this song."
+        return true
+    }
+    if !songs[0].is_ready() || s.ear[0].over { return false }
+    let (at, length) = (songs[0].position(), songs[0].length())
+    let changed = bloodshelf_client.hear_at(mut s, mut l, at)
+    if length <= 0.0 { return changed }
+    if length - at < OPEN_BEFORE && songs.len() == 1 { open_song(l.to, bloodshelf_client.tune_next(s), silent, mut songs) }
+    // The player stops at the end. The length of a song can be a little different from its true end.
+    if !s.ear[0].playing || songs[0].is_playing() && at < length - 0.02 || at < length - 2.0 { return changed }
+    if bloodshelf_client.hear_next(mut s) {
+        let next: Option<Film> = if songs.len() > 1 { try songs.pop_linear() } else { .None }
+        close_all(mut songs)
+        if move next is .Some(f) { songs.push_linear(move f) } else { open_song(l.to, bloodshelf_client.tune_now(s), silent, mut songs) }
+        if songs.len() > 0 { songs[0].play() }
+    }
+    true
+}

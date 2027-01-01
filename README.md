@@ -1,6 +1,6 @@
 # Bloodshelf
 
-Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films and shows now, music and photos later. Your accounts stay on your own server: no company takes part in a sign-in.
+Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows and music now, photos and live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
@@ -31,7 +31,7 @@ You need Blood 0.0.30 on macOS or Linux. `scripts/install-toolchain.sh` puts tha
 
 ```
 sh scripts/build.sh
-./bloodshelf ~/Movies
+./bloodshelf ~/Media
 ```
 
 Then open `http://localhost:8666`, or use the app for the Mac, the iPhone or the iPad.
@@ -55,7 +55,7 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 ## Names of files
 
-Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
+Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## What it does
 
@@ -66,6 +66,7 @@ Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It us
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues where you stopped, and plays the next episode.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
+- It plays music: MP3, AAC, ALAC and FLAC, always with the original sound. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - The Mac app copies media to a server on a different computer. A copy continues after the connection was gone.
@@ -90,7 +91,8 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 ## What it cannot do yet
 
-- It has no music, photos or live TV.
+- It has no photos or live TV.
+- The web app has no music, and the keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
