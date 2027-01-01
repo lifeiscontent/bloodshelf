@@ -25,7 +25,8 @@ jobs:
         run: |
           # The Clang of Apple cannot make WebAssembly.
           brew install llvm lld
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          # A newer Blood refuses this project until the project itself moves to it.
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood) sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood lint bootleg
       - run: blood lint bootleg_web
@@ -45,7 +46,8 @@ jobs:
       - name: Install Blood
         run: |
           sudo apt-get update && sudo apt-get install -y clang lld
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          # A newer Blood refuses this project until the project itself moves to it.
+          curl -fsSL https://blood-lang.org/install.sh | BLOOD_VERSION=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood) sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
       - run: sh build.sh out
