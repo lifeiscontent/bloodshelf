@@ -6,7 +6,7 @@ It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use
 
 ## Start the server
 
-You need Blood 0.0.29 and macOS.
+You need Blood 0.0.29 on macOS or Linux. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
 
 ```
 sh build.sh
