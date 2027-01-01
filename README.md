@@ -84,7 +84,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
 - It records a program, or each new episode of a series. It does not record an episode again that it has.
-- It shows subtitles, and lets you choose the language of the sound.
+- It shows subtitles, and lets you choose the language of the sound. The apps also show subtitles that are pictures: those of Blu-ray discs, DVDs and TV, in the video file or next to it (`.sup`, `.idx` with `.sub`).
 - It finds new and removed files while it runs.
 - The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
@@ -112,7 +112,8 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
-- It cannot play WMV and ASF files, DTS and TrueHD sound, or the subtitles that are pictures.
+- It cannot play WMV and ASF files.
+- A browser does not show the subtitles that are pictures. On an iPhone or iPad, they are not in the small picture above other apps or on a TV with AirPlay.
 - A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original.
 
 ## Tests

@@ -165,7 +165,13 @@ pub enum Msg {
 pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 } }
 
 @derive(Copy)
-pub struct Loaded { pub image: ui.ImageId, pub shape: f32 = 1.0 }
+pub struct Loaded {
+    pub image: ui.ImageId
+    pub shape: f32 = 1.0
+    /// The first and the last part of the height that is not clear, for a picture with words.
+    pub top: f32 = 0.0
+    pub end: f32 = 1.0
+}
 
 pub struct Playing {
     pub item: Item,
@@ -487,6 +493,7 @@ pub fn stage_at(s: State) -> Option<(u64, u64)> {
 pub fn wanted(s: State) -> Vec<(str, Shape)> {
     let out: Vec<(str, Shape)> = []
     let phone = is_phone(s.size)
+    want_words(mut out, s)
     for p in s.pages {
         match p {
             .Details { id } | .Show { id } => {

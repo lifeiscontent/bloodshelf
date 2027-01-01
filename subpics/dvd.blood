@@ -1,0 +1,131 @@
+/// The subtitles of DVDs.
+namespace subpics
+
+/// Reads the size of the screen and the colours from the text of an `.idx` file.
+fn Decoder.read_setup(mut t: Decoder, text: str) {
+    let n = t.table(0, 16)
+    for line in text.lines() {
+        let words = line.trim()
+        if words.starts_with("size:") {
+            let sides = words[5..].clone().trim().split("x")
+            if sides.len() != 2 { continue }
+            let (w, h): (Option<i64>, Option<i64>) = (try std.num.parse_i64(sides[0].trim()), try std.num.parse_i64(sides[1].trim()))
+            if w is .Some(a) { if h is .Some(b) { if a > 0 && b > 0 && a <= 4096 && b <= 4096 { t.screen_w = a.to_u64(); t.screen_h = b.to_u64() } } }
+        }
+        if words.starts_with("palette:") {
+            t.has_colours = true
+            let colours = words[8..].clone().split(",")
+            for k in 0..std.num.min(colours.len(), 16) { if hex(colours[k].trim()) is .Some(c) { t.tables[n].rgba[k] = c << 8 | 255 } }
+        }
+    }
+}
+
+priv fn hex(text: str) -> Option<u32> {
+    if text.len() != 6 { return .None }
+    let v: u32 = 0
+    for n in 0..text.len() {
+        let c = text.byte(n)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        v = v << 4 | digit.to_u32()
+    }
+    .Some(v)
+}
+
+/// The colours when the file does not have those of the disc. The colours that show go from black to white, in the order of
+/// their numbers: the edge of a letter usually comes before its inside.
+priv fn plain_inks(colours: [u64; 4], clear: [u64; 4]) -> [u32; 4] {
+    let used: Vec<u64> = []
+    for n in 0u64..4 { if clear[n] > 0 && !used.contains(colours[n]) { used.push(colours[n]) } }
+    used.sort()
+    let inks: [u32; 4] = [0; 4]
+    for n in 0u64..4 {
+        let place = used.find_index({ c => c == colours[n] }) ?? 0
+        let light = if used.len() < 2 { 255 } else { (place * 255 / (used.len() - 1)).to_u32() }
+        inks[n] = light << 24 | light << 16 | light << 8
+    }
+    inks
+}
+
+/// Some files have one picture in two or more packets with the same time.
+fn Decoder.take_dvd(mut t: Decoder, part: [u8]) -> Vec<Change> {
+    if t.held.is_empty() && (part.len() < 4 || be(part, 0, 2) <= part.len()) { return t.read_dvd(part) }
+    t.held.push_bytes(part)
+    if t.held.len() < be(t.held, 0, 2) { return [] }
+    let whole = std.mem.replace(mut t.held, [])
+    t.read_dvd(whole)
+}
+
+fn Decoder.read_dvd(mut t: Decoder, d: [u8]) -> Vec<Change> {
+    let out: Vec<Change> = []
+    if d.len() < 4 { return out }
+    let (colours, clear): ([u64; 4], [u64; 4]) = ([0, 1, 2, 3], [0, 15, 15, 15])
+    let (x0, x1, y0, y1, top, bottom) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let at = be(d, 2, 2)
+    // Each list of commands has a time and the place of the next list.
+    for _ in 0..64 {
+        if at + 4 > d.len() { break }
+        let (after_ms, next) = ((be(d, at, 2) * 1024 / 90).to_i64(), be(d, at + 2, 2))
+        let (c, shows, hides) = (at + 4, false, false)
+        while c < d.len() {
+            let command = d[c]
+            c += 1
+            match command {
+                0 | 1 => shows = true,
+                2 => hides = true,
+                3 => { for n in 0u64..4 { colours[3 - n] = be(d, c + n / 2, 1) >> (4 - n % 2 * 4) & 15 }; c += 2 },
+                4 => { for n in 0u64..4 { clear[3 - n] = be(d, c + n / 2, 1) >> (4 - n % 2 * 4) & 15 }; c += 2 },
+                5 => {
+                    let (h, v) = (be(d, c, 3), be(d, c + 3, 3))
+                    x0 = h >> 12
+                    x1 = (h & 0xfff) + 1
+                    y0 = v >> 12
+                    y1 = (v & 0xfff) + 1
+                    c += 6
+                },
+                6 => { top = be(d, c, 2); bottom = be(d, c + 2, 2); c += 4 },
+                7 => c += std.num.max(be(d, c, 2), 2),
+                _ => break,
+            }
+        }
+        if shows && x1 > x0 && y1 > y0 {
+            let made = open_sheet([(x0, y0, x1 - x0, y1 - y0)], t.draws)
+            if made is .Some(sheet) {
+                let sheet = move sheet
+                if t.draws {
+                    let inks: [u32; 4] = if t.has_colours { [0; 4] } else { plain_inks(colours, clear) }
+                    for n in 0u64..4 { inks[n] = (if t.has_colours { t.tables[0].rgba[colours[n]] & 0xffffff00 } else { inks[n] }) | (clear[n] * 17).to_u32() }
+                    draw_field(d, top, inks, mut sheet, 0)
+                    draw_field(d, bottom, inks, mut sheet, 1)
+                }
+                out.push(Change { after_ms, picture: .Some(t.picture(move sheet)) })
+            }
+        }
+        if hides { out.push(Change { after_ms, picture: .None }) }
+        if next <= at { break }
+        at = next
+    }
+    out
+}
+
+/// Draws each second line. A run has two bits of colour, and its length uses 2, 6, 10 or 14 bits.
+priv fn draw_field(d: [u8], from: u64, inks: [u32; 4], mut s: Sheet, first: u64) {
+    let (at, y) = (from * 2, first)
+    while y < s.h {
+        let x: u64 = 0
+        while x < s.w {
+            if at >= d.len() * 2 { return }
+            let v: u64 = 0
+            // More leading zeros mean a longer number.
+            for (n, least) in [(0u64, 4u64), (1, 16), (2, 64), (3, 0)] {
+                v = v << 4 | be(d, at / 2, 1) >> (4 - at % 2 * 4) & 15
+                at += 1
+                if v >= least { break }
+            }
+            // No length means the rest of the line.
+            let count = if v < 4 { s.w - x } else { std.num.min(v >> 2, s.w - x) }
+            for _ in 0..count { s.dot(s.x + x, s.y + y, inks[v & 3]); x += 1 }
+        }
+        at += at % 2
+        y += 2
+    }
+}

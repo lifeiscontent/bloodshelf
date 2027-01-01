@@ -18,11 +18,15 @@ priv const MAX_FLOWS: u64 = 64
 priv struct Flow { pid: u64, pack: u64 = 0, lead: u64 = 0, size: u64 = 0, marks: Vec<Run> = [] }
 
 @derive(Copy, Eq, Show)
-priv enum Maker { Pictures, Sound, Raw, Nothing }
+priv enum Maker { Pictures, Sound, Raw, Words, Nothing }
 
 /// Sound without compression. The numbers are zero until the first part tells them.
 @derive(Copy)
 priv struct RawSound { channels: u64 = 0, bits: u64 = 16, rate: u64 = 0, next: i64 = 0, done: u64 = 0, pairs: bool = false }
+
+/// Subtitles that are pictures. `size` is the size of the open packet, if its start tells it, and `ended` is true when the
+/// next part starts a new packet.
+priv struct WordsTrack { kind: subpics.Kind = .Tv, setup: Vec<u8> = [], size: u64 = 0, ended: bool = true }
 
 /// One track while the server reads the file. `maker` tells which one of `units`, `cutter` and `raw` makes packets from
 /// its bytes.
@@ -37,6 +41,7 @@ priv struct Stream {
     packs: u64 = 0,
     /// The sound of a disc can have two kinds in one track. Only the parts with AC-3 count.
     only_ac3: bool = false,
+    words: WordsTrack = WordsTrack {},
     wanted: bool = true,
 }
 
@@ -102,6 +107,19 @@ fn Stream.take(mut s: Stream, d: [u8], time: Option<i64>) {
             s.raw.done += whole * block
             s.raw.next += whole.to_i64() * samples
         },
+        .Words => {
+            let n = s.clips.len()
+            if time is .Some(at) && (s.words.ended || n == 0) {
+                s.clips.push(Clip { from: s.flow.size - d.len(), size: d.len(), at, key: true })
+                s.words.size = if s.words.kind is .Dvd && d.len() >= 2 { d[0].to_u64() << 8 | d[1].to_u64() } else { 0 }
+            } else if n > 0 { s.clips[n - 1].size += d.len() }
+            match s.words.kind {
+                .Tv => {},
+                // Each part of a disc track has its own head. The last one has this kind.
+                .Disc => if time.is_some() && !d.is_empty() { s.words.ended = d[0] == 0x80 },
+                .Dvd => s.words.ended = !s.clips.is_empty() && s.clips[s.clips.len() - 1].size >= s.words.size,
+            }
+        },
         .Nothing => {},
     }
 }
@@ -124,12 +142,22 @@ fn Stream.strip(mut s: Stream) -> Option<Strip> {
             out.entry = sound_entry(if s.raw.pairs { "dvd " } else if s.raw.bits == 16 { "twos" } else { "in24" }, s.raw.channels, s.raw.bits, s.raw.rate, [])
             out.clips = std.mem.replace(mut s.clips, [])
         },
+        .Words => {
+            let name = match s.words.kind { .Disc => WORDS_DISC, .Dvd => WORDS_DVD, .Tv => WORDS_TV }
+            out.entry = words_entry(name, s.words.setup)
+            out.rate = REEL_CLOCK
+            out.is_words = true
+            out.clips = std.mem.replace(mut s.clips, [])
+        },
         .Nothing => return .None,
     }
     if out.clips.is_empty() || out.rate == 0 { return .None }
     out.flow = .Some(s.flow.clone())
     .Some(out)
 }
+
+/// The part of an index that tells how to read a track of subtitles. `words_setup` finds `setup` in it again.
+priv fn words_entry(name: str, setup: [u8]) -> Vec<u8> { mp4_box(name, [[0u8, 0, 0, 0, 0, 0, 0, 1].to_vec(), setup.to_vec()]) }
 
 /// The most early time becomes zero, if `zero` does not tell a different one.
 priv fn finish_streams(move all: Vec<Stream>, zero: Option<i64> = .None) -> Vec<Strip> {
@@ -142,9 +170,18 @@ priv fn finish_streams(move all: Vec<Stream>, zero: Option<i64> = .None) -> Vec<
     // A multiplex can have other films. The first pictures count.
     let out: Vec<Strip> = []
     for p in move pictures { if out.is_empty() { out.push(move p) } }
+    let tall = if out.is_empty() { 0u64 } else { out[0].height }
     out.append_move(move sounds)
+    // The subtitles of a DVD do not tell the size of their screen. It is the size of the full picture.
+    if tall > 0 {
+        for n in 0..out.len() {
+            if out[n].is_words && std.text.from_utf8_lossy(out[n].entry[4..8]) == WORDS_DVD {
+                out[n].entry = words_entry(WORDS_DVD, std.bytes.of_str("size: 720x${if tall <= 288 { tall * 2 } else { tall }}"))
+            }
+        }
+    }
     let first: Option<i64> = .None
-    for s in out { for c in s.clips[0..std.num.min(s.clips.len(), 32)] { let at = c.at * REEL_CLOCK / s.rate; first = .Some(std.num.min(first ?? at, at)) } }
+    for s in out { if s.is_words { continue }; for c in s.clips[0..std.num.min(s.clips.len(), 32)] { let at = c.at * REEL_CLOCK / s.rate; first = .Some(std.num.min(first ?? at, at)) } }
     let start = zero ?? first ?? 0
     for n in 0..out.len() {
         let own = start * out[n].rate / REEL_CLOCK
@@ -182,6 +219,7 @@ priv fn packet_pid(d: [u8]) -> u64 { (d[1] & 31).to_u64() << 8 | d[2].to_u64() }
 priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
     let language = ""
     let hint = ""
+    let setup: Vec<u8> = []
     let at: u64 = 0
     while at + 2 <= info.len() {
         let (tag, size) = (info[at], info[at + 1].to_u64())
@@ -193,6 +231,8 @@ priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
             0x6A => hint = "AC-3",
             0x7A => hint = "EAC3",
             0x7B => hint = "DTS1",
+            // The language, the kind, and the numbers of the two pages. A track can have more than one language: the first one counts.
+            0x59 => if size >= 8 { hint = "DVBS"; language = std.text.ascii_lower_str(four([d[0], d[1], d[2], 32u8], 0))[0..3].clone(); setup = d[4..8].to_vec() },
             _ => {},
         }
         at += 2 + size
@@ -207,10 +247,12 @@ priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
         0x81 | 0x83 | 0x84 | 0x87 | 0xA1 => s.cutter.kind = .Ac3,
         // A different broadcast can use these numbers for data. Then there is no packet of sound, and no track.
         0x82 | 0x85 | 0x86 | 0x8A => s.cutter.kind = .Dts,
+        0x90 => { s.maker = .Words; s.words.kind = .Disc },
         0x80 => if is_disc || hint == "HDMV" { s.maker = .Raw; s.flow.lead = 4 } else { s.maker = .Nothing },
         0x06 => match hint {
             "AC-3" | "EAC3" => s.cutter.kind = .Ac3,
             "DTS1" | "DTS2" | "DTS3" => s.cutter.kind = .Dts,
+            "DVBS" => { s.maker = .Words; s.words.setup = setup },
             "HEVC" => { s.maker = .Pictures; s.units = Units.new(.Hevc) },
             _ => s.maker = .Nothing,
         },
@@ -365,6 +407,10 @@ priv fn program_stream(role: u64, d: [u8]) -> Stream {
         let code = if d[0] == 0 && d[1] == 0 && d[2] == 1 { d[3] } else if d.len() > 4 && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 1 { d[4] } else { 0u8 }
         s.maker = .Pictures
         if code == 9 || code & 31 == 7 && code & 0x60 != 0 && code < 128 { s.units = Units.new(.Avc) }
+    } else if role >= 256 + 0x20 && role <= 256 + 0x3F {
+        s.maker = .Words
+        s.words.kind = .Dvd
+        s.flow.lead = 1
     } else if role >= 256 + 0x88 && role <= 256 + 0x8F {
         s.maker = .Sound
         s.cutter.kind = .Dts

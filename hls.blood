@@ -69,8 +69,10 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: boo
 /// A film with Dolby sound has each sound two times: as the file has it, and as AAC. The player ignores
 /// what it cannot play, thus each one gets the best sound that it can play.
 ///
-/// With `only_usual`, an HDR film has only the pictures for a usual screen.
-pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool) -> str {
+/// With `only_usual`, an HDR film has only the pictures for a usual screen. With `all_words`, the list also names the
+/// subtitles that are pictures. They have no text there: an app that asks for them draws them itself.
+pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool, all_words: bool = false) -> str {
+    let has_words = subtitles.any({ s => all_words || !s.pictures })
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
     let groups: Vec<SoundGroup> = []
     for everywhere in [false, true] {
@@ -90,11 +92,12 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool) -> s
         if count > 0 { groups.push(move group) }
     }
     for n in 0..subtitles.len() {
+        if subtitles[n].pictures && !all_words { continue }
         let s = subtitles[n]
         let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
         out.push(subtitle_line(s, "${n + 1}. $title"))
     }
-    if groups.is_empty() { out.push(picture_lines(info, .None, subtitles.len() > 0, only_usual)) }
-    for g in move groups { out.push(picture_lines(info, .Some(move g), subtitles.len() > 0, only_usual)) }
+    if groups.is_empty() { out.push(picture_lines(info, .None, has_words, only_usual)) }
+    for g in move groups { out.push(picture_lines(info, .Some(move g), has_words, only_usual)) }
     out
 }

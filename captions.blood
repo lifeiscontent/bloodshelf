@@ -1,0 +1,232 @@
+/// Gives the subtitles that are pictures: those of Blu-ray discs, DVDs and TV. They come from the video file, and from
+/// `.sup` and `.idx` files next to it. An app gets a list of times and places, and asks for each picture when it needs it.
+namespace bloodshelf
+
+/// One picture on the screen. The place counts in the pixels of a screen of `screen_w` and `screen_h`.
+@derive(std.Json, Eq, Show)
+pub struct Caption { pub name: str, pub from_ms: i64, pub to_ms: i64, pub x: i64, pub y: i64, pub w: i64, pub h: i64, pub screen_w: i64, pub screen_h: i64 }
+
+priv const MAX_CAPTION_FILE: u64 = 268_435_456
+/// How long the last picture of a track stays.
+priv const LAST_CAPTION_MS: i64 = 5_000
+
+/// The names in the index of a file that is not MKV or MP4.
+priv const WORDS_DISC: str = "PGS "
+priv const WORDS_DVD: str = "DVDS"
+priv const WORDS_TV: str = "DVBS"
+
+priv fn words_kind(t: remux.Track) -> Option<subpics.Kind> {
+    match t.codec {
+        .Pgs => .Some(.Disc),
+        .VobSub => .Some(.Dvd),
+        _ => if t.codec_id == WORDS_DISC { .Some(.Disc) } else if t.codec_id == WORDS_DVD { .Some(.Dvd) } else if t.codec_id == WORDS_TV || t.codec_id == "S_DVBSUB" { .Some(.Tv) } else { .None },
+    }
+}
+
+/// What the decoder needs before the first packet.
+priv fn words_setup(t: remux.Track) -> Vec<u8> {
+    if t.sample_entry is .Some(e) { return if e.len() > 16 { e[16..].to_vec() } else { [] } }
+    t.codec_private.clone()
+}
+
+/// Makes the list from the packets. A decoder can start at a packet with the time `start`, and the name of a picture
+/// has this time, the time of its own packet, and its number in the packet.
+priv struct Lister { decoder: subpics.Decoder, kind: subpics.Kind, start: i64 = 0, out: Vec<Caption> = [] }
+
+fn Lister.take(mut l: Lister, at: i64, at_ms: i64, d: [u8]) {
+    if subpics.is_start(l.kind, d) { l.start = at }
+    let changes = l.decoder.take(d)
+    for n in 0..changes.len() {
+        let from_ms = at_ms + changes[n].after_ms
+        // The picture before ends where this one starts.
+        let last = l.out.len()
+        if last > 0 && l.out[last - 1].to_ms > from_ms { l.out[last - 1].to_ms = std.num.max(from_ms, l.out[last - 1].from_ms) }
+        if changes[n].picture is .Some(p) {
+            l.out.push(Caption {
+                name: "${l.start}_${at}_$n", from_ms, to_ms: from_ms + 3_600_000, x: p.x.to_i64(), y: p.y.to_i64(), w: p.w.to_i64(), h: p.h.to_i64(),
+                screen_w: p.screen_w.to_i64(), screen_h: p.screen_h.to_i64(),
+            })
+        }
+    }
+}
+
+fn Lister.finish(move l: Lister) -> Vec<Caption> {
+    let out: Vec<Caption> = []
+    for c in l.out {
+        let end = if c.to_ms - c.from_ms >= 3_600_000 { c.from_ms + LAST_CAPTION_MS } else { c.to_ms }
+        if end > c.from_ms && end > 0 { let own = c.clone(); own.to_ms = end; out.push(own) }
+    }
+    out
+}
+
+/// The three numbers in the name of a picture.
+priv fn caption_numbers(name: str) -> Option<(i64, i64, u64)> {
+    let parts = name.split("_")
+    if parts.len() != 3 { return .None }
+    let (a, b, c): (Option<i64>, Option<i64>, Option<u64>) = (try std.num.parse_i64(parts[0]), try std.num.parse_i64(parts[1]), try std.num.parse_u64(parts[2]))
+    .Some((a?, b?, c?))
+}
+
+/// Finds one picture, from the packet where the decoder can start.
+priv struct Finder { decoder: subpics.Decoder, show: i64, number: u64 }
+
+fn Finder.take(mut f: Finder, at: i64, d: [u8]) -> Option<Vec<u8>> {
+    let changes = f.decoder.take(d)
+    if at != f.show || f.number >= changes.len() { return .None }
+    let .Some(p) = changes[f.number].picture else { return .None }
+    let made: Option<Vec<u8>> = try png.encode_samples(p.w, p.h, 4, false, p.pixels, 3)
+    made
+}
+
+/// The packets of a file with subtitles, with their times in milliseconds.
+priv struct CaptionFile { kind: subpics.Kind, setup: Vec<u8>, packets: Vec<(i64, Vec<u8>)> }
+
+/// Reads a `.sup` file: the parts of a disc track, each with its time. The last part of a picture has the kind 0x80.
+priv fn read_sup(d: [u8]) -> CaptionFile {
+    let out: Vec<(i64, Vec<u8>)> = []
+    let (at, open) = (0u64, false)
+    while at + 13 <= d.len() && d[at] == 'P' && d[at + 1] == 'G' {
+        let size = 3 + std.bytes.load_u16_be(d, at + 11).to_u64()
+        if at + 10 + size > d.len() { break }
+        if !open { out.push(((std.bytes.load_u32_be(d, at + 2) / 90).to_i64(), [])) }
+        out[out.len() - 1].1.push_bytes(d[at + 10..at + 10 + size])
+        open = d[at + 10] != 0x80
+        at += 10 + size
+    }
+    CaptionFile { kind: .Disc, setup: [], packets: out }
+}
+
+/// The languages of an `.idx` file, each with the times and the places of its pictures in the `.sub` file.
+priv fn read_idx(text: str) -> Vec<(str, Vec<(i64, u64)>)> {
+    let out: Vec<(str, Vec<(i64, u64)>)> = []
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("id:") { out.push((l[3..].clone().split(",")[0].trim().clone(), [])) }
+        if !l.starts_with("timestamp:") || out.is_empty() { continue }
+        let parts = l.split(",")
+        if parts.len() < 2 { continue }
+        // The time has a colon before its milliseconds: `00:02:12:499`.
+        let .Some(ms) = parse_srt_time(parts[0].replace("timestamp:", "").trim()) else { continue }
+        let place: Option<u64> = try std.num.parse_u64_radix(parts[1].replace("filepos:", "").trim(), 16)
+        if place is .Some(p) { out[out.len() - 1].1.push((ms, p)) }
+    }
+    out
+}
+
+/// Puts the parts of one DVD picture together. They are in the packs of an MPEG-PS file from `from` on.
+/// The number is the end of the last part.
+priv fn sub_packet(d: [u8], from: u64) -> (Vec<u8>, u64) {
+    let (out, at, size): (Vec<u8>, u64, u64) = ([], from, 0)
+    while at + 14 <= d.len() && d[at] == 0 && d[at + 1] == 0 && d[at + 2] == 1 {
+        if d[at + 3] == 0xBA { at += if d[at + 4] & 0xC0 == 0x40 { 14 + (d[at + 13] & 7).to_u64() } else { 12 }; continue }
+        let end = at + 6 + std.bytes.load_u16_be(d, at + 4).to_u64()
+        if end > d.len() { break }
+        if d[at + 3] == 0xBD {
+            let (body, _) = part_head(d[at..end])
+            if at + body + 1 < end { out.push_bytes(d[at + body + 1..end]) }
+            if size == 0 && out.len() >= 2 { size = std.bytes.load_u16_be(out, 0).to_u64() }
+            if size > 0 && out.len() >= size { return (out, end) }
+        }
+        at = end
+    }
+    (out, at)
+}
+
+/// Reads the track `part` of a file next to the video.
+priv fn caption_file(path: str, part: u64) -> Option<CaptionFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_CAPTION_FILE)?)
+    if std.text.ascii_lower_str(path).ends_with(".sup") { return .Some(read_sup(d)) }
+    let all = read_idx(std.text.from_utf8_lossy(d))
+    if part >= all.len() { return .None }
+    let film = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(sub_of(path), MAX_CAPTION_FILE)?)
+    let packets: Vec<(i64, Vec<u8>)> = []
+    let (from, end) = (0u64, 0u64)
+    for (ms, place) in all[part].1 {
+        // Some files name the second part of a picture too.
+        if place > from && place < end { continue }
+        let (packet, last) = sub_packet(film, place)
+        from = place
+        end = last
+        packets.push((ms, packet))
+    }
+    .Some(CaptionFile { kind: .Dvd, setup: d, packets })
+}
+
+/// The file with the pictures of an `.idx` file.
+priv fn sub_of(path: str) -> str { "${path[0..path.len() - 4]}.${if path.ends_with("IDX") { "SUB" } else { "sub" }}" }
+
+/// `f2` is a file, `f2.1` is the second language in it, and `t3` is a track of the video.
+priv fn caption_id(id: str) -> Option<(u64, u64)> {
+    if !id.starts_with("f") && !id.starts_with("t") { return .None }
+    let parts = id[1..id.len()].clone().split(".")
+    let second = if parts.len() == 2 { small_number(parts[1])? } else { 0i64 }
+    if parts.len() > 2 { .None } else { .Some((small_number(parts[0])?.to_u64(), second.to_u64())) }
+}
+
+/// Lists the pictures of one track. The result is `None` when the video has no such track.
+pub fn list_captions(path: str, id: str) -> Option<Vec<Caption>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia, UnsupportedMedia } {
+    let (index, part) = caption_id(id)?
+    if id.starts_with("f") {
+        let files = srt_files(path)?
+        if index >= files.len() || !is_caption_file(files[index]) { return .None }
+        let f = (caption_file(beside(path, files[index]), part)?)?
+        let l = Lister { decoder: subpics.Decoder.new(f.kind, f.setup, false), kind: f.kind }
+        for (ms, d) in f.packets { l.take(ms, ms, d) }
+        return .Some((move l).finish())
+    }
+    provide { Film(path) } {
+        track_captions(index) catch {
+            BadMedia { reason } => fail BadMedia { reason },
+            UnsupportedMedia { codec } => fail UnsupportedMedia { codec },
+            e => fail bad(e),
+        }
+    }
+}
+
+priv fn track_captions(index: u64) -> Option<Vec<Caption>> needs { remux.Source } fails { remux.Error, BadMedia, UnsupportedMedia } {
+    let media = remux.open()?
+    if index >= media.tracks.len() { return .None }
+    let track = media.tracks[index]
+    let kind = words_kind(track)?
+    let origin = origin_ms(media)?
+    let l = Lister { decoder: subpics.Decoder.new(kind, words_setup(track), false), kind }
+    let packets = media.packets_of([index])?
+    while packets.next(media)? is .Some(p) { l.take(p.pts, to_ms(track, p.pts) - origin, p.data) }
+    .Some((move l).finish())
+}
+
+/// Makes one picture as PNG. The result is `None` when there is none with this name.
+pub fn read_caption(path: str, id: str, name: str) -> Option<Vec<u8>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia } {
+    let (index, part) = caption_id(id)?
+    let (start, show, number) = caption_numbers(name)?
+    if id.starts_with("f") {
+        let files = srt_files(path)?
+        if index >= files.len() || !is_caption_file(files[index]) { return .None }
+        let f = (caption_file(beside(path, files[index]), part)?)?
+        let finder = Finder { decoder: subpics.Decoder.new(f.kind, f.setup, true), show, number }
+        for (ms, d) in f.packets {
+            if ms < start { continue }
+            if ms > show { break }
+            if finder.take(ms, d) is .Some(made) { return .Some(made.clone()) }
+        }
+        return .None
+    }
+    provide { Film(path) } { track_caption(index, start, show, number) catch { e => fail bad(e) } }
+}
+
+priv fn track_caption(index: u64, start: i64, show: i64, number: u64) -> Option<Vec<u8>> needs { remux.Source } fails { remux.Error } {
+    let media = remux.open()?
+    if index >= media.tracks.len() { return .None }
+    let track = media.tracks[index]
+    let kind = words_kind(track)?
+    let finder = Finder { decoder: subpics.Decoder.new(kind, words_setup(track), true), show, number }
+    let packets = media.packets_of([index])?
+    // Two packets can have the same time, and the first one is necessary too.
+    let _ = packets.seek(media, index, start - 1)?
+    while packets.next(media)? is .Some(p) {
+        if p.pts < start { continue }
+        if p.pts > show { break }
+        if finder.take(p.pts, p.data) is .Some(made) { return .Some(made.clone()) }
+    }
+    .None
+}

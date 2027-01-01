@@ -18,6 +18,7 @@
 /// With `SHOTS_TOGETHER`, it watches the film together with a different app that runs this script too. `start` is
 /// for the first app, and `join` is for the second one. With `stay`, the app waits for another device, and
 /// with `watch` it joins and then only watches. Each app writes where its film is.
+/// With `SHOTS_WORDS`, which is a part of the film from 0 to 1, it shows the first subtitles there.
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
@@ -123,6 +124,18 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/films-away.png" },
                 bloodshelf_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
                 bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_WORDS") is .Some(part) {
+            let at: Option<f32> = try std.num.parse_f32(part)
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Captions) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Seek { part: at ?? 0.5 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/words-choices.png", msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/words-controls.png" },
+                bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Seek { part: at ?? 0.5 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/words.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
             for step in [

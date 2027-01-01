@@ -39,7 +39,7 @@ pub struct Actor { pub name: str }
 pub struct Details { pub plot: str = "", pub actors: Vec<Actor> = [], pub makers: str = "", pub from_tmdb: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Subtitle { pub id: str, pub language: str, pub title: str }
+pub struct Subtitle { pub id: str, pub language: str, pub title: str, pub pictures: bool }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }

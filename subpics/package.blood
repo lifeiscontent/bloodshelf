@@ -1,0 +1,2 @@
+/// Draws the subtitles that are pictures: those of Blu-ray discs, of DVDs and of TV. It knows nothing about the server.
+Package { name: "subpics", deps: [] }

@@ -1,0 +1,116 @@
+namespace subpics
+
+priv const RED: [u8; 4] = [255, 0, 0, 255]
+/// The video colour does not have an exact red.
+priv const DISC_RED: [u8; 4] = [255, 1, 0, 255]
+priv const CLEAR: [u8; 4] = [0, 0, 0, 0]
+
+priv fn pixel(p: Picture, x: u64, y: u64) -> Vec<u8> { p.pixels[(y * p.w + x) * 4..(y * p.w + x + 1) * 4].to_vec() }
+
+/// A part of a packet of a disc: its kind, its size and its bytes.
+priv fn disc_part(kind: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind, (body.len() >> 8).to_u8(), (body.len() & 255).to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+test "a picture of a disc has its place, and goes away" {
+    let d = disc_part(0x16, [7, 128, 4, 56, 16, 0, 1, 0x80, 0, 0, 1, 0, 9, 0, 0, 0, 100, 3, 192])
+    // The colour 1 is red in BT.709.
+    d.push_bytes(disc_part(0x14, [0, 0, 1, 63, 240, 102, 255]))
+    // Four pixels in two lines: one red, three clear; then four red.
+    d.push_bytes(disc_part(0x15, [0, 9, 0, 0xC0, 0, 0, 13, 0, 4, 0, 2, 1, 0, 3, 0, 0, 0, 0x84, 1, 0, 0]))
+    d.push_bytes(disc_part(0x80, []))
+    let t = Decoder.new(.Disc, [], true)
+    assert is_start(.Disc, d)
+    let made = t.take(d)
+    assert made.len() == 1
+    let .Some(p) = made[0].picture else { assert false; return }
+    assert [p.screen_w, p.screen_h, p.x, p.y, p.w, p.h] == [1920, 1080, 100, 960, 4, 2]
+    assert pixel(p, 0, 0) == DISC_RED.to_vec() && pixel(p, 1, 0) == CLEAR.to_vec() && pixel(p, 3, 1) == DISC_RED.to_vec()
+    let gone = t.take(disc_part(0x16, [7, 128, 4, 56, 16, 0, 2, 0, 0, 0, 0]))
+    assert gone.len() == 1 && gone[0].picture.is_none()
+}
+
+/// A DVD picture of two lines with four pixels. It shows at once, and goes away after 2048 * 1024 / 90 ms.
+priv fn dvd_packet() -> Vec<u8> {
+    [0, 38, 0, 8, 0x15, 0, 0x16, 0,
+     0, 0, 0, 32, 3, 0x32, 0x10, 4, 0xFF, 0xF0, 5, 0x01, 0x00, 0x13, 0x02, 0x00, 0x21, 6, 0, 4, 0, 6, 1, 0xFF,
+     8, 0, 0, 32, 2, 0xFF]
+}
+
+test "a picture of a DVD uses the colours of its index" {
+    let index = "size: 720x480\npalette: 000000, ff0000, 00ff00, 0000ff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\n"
+    let t = Decoder.new(.Dvd, std.bytes.of_str(index), true)
+    let made = t.take(dvd_packet())
+    assert made.len() == 2 && made[1].picture.is_none() && made[1].after_ms == 23301
+    let .Some(p) = made[0].picture else { assert false; return }
+    assert [p.screen_w, p.screen_h, p.x, p.y, p.w, p.h] == [720, 480, 16, 32, 4, 2]
+    assert pixel(p, 0, 0) == RED.to_vec() && pixel(p, 3, 0) == RED.to_vec()
+    assert pixel(p, 0, 1) == [0u8, 255, 0, 255].to_vec()
+}
+
+test "a DVD picture in two packets is one picture, and has plain colours without an index" {
+    let t = Decoder.new(.Dvd, [], true)
+    let d = dvd_packet()
+    assert t.take(d[0..20]).is_empty()
+    let made = t.take(d[20..])
+    assert made.len() == 2
+    let .Some(p) = made[0].picture else { assert false; return }
+    // Of three colours that show, the first is black and the next one is grey.
+    assert pixel(p, 0, 0) == [0u8, 0, 0, 255].to_vec() && pixel(p, 0, 1) == [127u8, 127, 127, 255].to_vec()
+}
+
+/// A segment of TV of the page `page`.
+priv fn tv_part(kind: u8, page: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x0F, kind, 0, page, 0, body.len().to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+test "a picture of TV grows, and another page does not change it" {
+    let d: Vec<u8> = [0x20, 0]
+    // The page is new and stays 5 seconds. Its region 1 is at 50, 60, with 4 by 2 pixels of 4 bits.
+    d.push_bytes(tv_part(0x10, 1, [5, 0x08, 1, 0, 0, 50, 0, 60]))
+    d.push_bytes(tv_part(0x11, 1, [1, 8, 0, 4, 0, 2, 0x48, 0, 0, 0, 0, 7, 0, 0, 0, 0]))
+    d.push_bytes(tv_part(0x12, 1, [0, 0, 1, 0x41, 81, 240, 90, 0]))
+    // The object 7 has one pixel of the colour 1 in both lines.
+    d.push_bytes(tv_part(0x13, 1, [0, 7, 0, 0, 4, 0, 0, 0x11, 0x10, 0x00, 0xF0]))
+    d.push_bytes(tv_part(0x80, 1, []))
+    let t = Decoder.new(.Tv, [0, 1, 0, 1], true)
+    assert is_start(.Tv, d)
+    let made = t.take(d)
+    assert made.len() == 2 && made[1].after_ms == 5000 && made[1].picture.is_none()
+    let .Some(p) = made[0].picture else { assert false; return }
+    assert (p.x, p.y, p.w, p.h) == (50, 60, 4, 2)
+    assert pixel(p, 0, 0)[0] > 250 && pixel(p, 0, 1)[0] > 250 && pixel(p, 1, 0) == CLEAR.to_vec()
+    assert t.take(tv_part(0x10, 2, [5, 0x08])).is_empty()
+    // The next packet draws a second pixel, and the first one stays.
+    let more = tv_part(0x10, 1, [5, 0, 1, 0, 0, 50, 0, 60])
+    more.push_bytes(tv_part(0x11, 1, [1, 0, 0, 4, 0, 2, 0x48, 0, 0, 0, 0, 7, 0, 2, 0, 0]))
+    more.push_bytes(tv_part(0x13, 1, [0, 7, 0, 0, 4, 0, 0, 0x11, 0x10, 0x00, 0xF0]))
+    assert !is_start(.Tv, more)
+    let grown = t.take(more)
+    let .Some(q) = grown[0].picture else { assert false; return }
+    assert pixel(q, 0, 0)[0] > 250 && pixel(q, 2, 0)[0] > 250 && pixel(q, 1, 0) == CLEAR.to_vec()
+}
+
+test "a damaged packet does not stop the program" {
+    let seed: u64 = 7
+    let (shown, wrong): (u64, u64) = (0, 0)
+    for kind in [Kind.Disc, Kind.Dvd, Kind.Tv] {
+        let t = Decoder.new(kind, [], true)
+        for _ in 0..400 {
+            let d = dvd_packet()
+            if kind is .Disc { d = disc_part(0x16, [0, 64, 0, 64, 16, 0, 1, 0x80, 0, 0, 1, 0, 9, 0, 0x80, 0, 4, 0, 4, 0, 1, 0, 1, 0, 3, 0, 1]); d.push_bytes(disc_part(0x15, [0, 9, 0, 0xC0, 0, 0, 13, 0, 4, 0, 2, 1, 0, 3, 0, 0, 0, 0x84, 1, 0, 0])) }
+            if kind is .Tv { d = tv_part(0x10, 1, [5, 0x08, 1, 0, 0, 50, 0, 60]); d.push_bytes(tv_part(0x11, 1, [1, 8, 0, 4, 0, 2, 0x48, 0, 0, 0, 0, 7, 0, 0, 0, 0])); d.push_bytes(tv_part(0x13, 1, [0, 7, 0, 0, 4, 0, 0, 0x11, 0x10, 0x00, 0xF0])) }
+            for _ in 0..3 {
+                seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+                let at = seed / 65_536 % d.len()
+                d[at] = (seed / 256 % 256).to_u8()
+            }
+            for c in t.take(d) { if c.picture is .Some(p) { shown += 1; if p.pixels.len() != p.w * p.h * 4 { wrong += 1 } } }
+        }
+    }
+    assert shown > 100 && wrong == 0
+}

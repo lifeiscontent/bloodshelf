@@ -1,0 +1,75 @@
+/// The subtitles that are pictures: which ones the player needs, and their places on the screen.
+namespace bloodshelf_client
+
+/// How many pictures the player asks for before it shows them.
+priv const WORDS_AHEAD: u64 = 3
+
+priv fn want_words(mut out: Vec<(str, Shape)>, s: State) {
+    // The phone draws them above the player of Apple, and it asks for them itself.
+    if s.touch || s.film.is_empty() || s.film[0].words < 0 { return }
+    let count: u64 = 0
+    for c in s.film[0].cues {
+        if c.to <= s.film[0].position { continue }
+        let .Some(cut) = c.cut else { continue }
+        out.push((cut.key.clone(), .Words))
+        count += 1
+        if count == WORDS_AHEAD { return }
+    }
+}
+
+/// Takes the subtitles that the person chose in a player that is not of this app. A negative number is none. That player
+/// shows text itself, thus only pictures count.
+pub fn words_chosen(mut s: State, n: i64) {
+    if s.film.is_empty() { return }
+    let real = if n >= 0 && n < s.film[0].subtitles.len().to_i64() && s.film[0].subtitles[n.to_u64()].pictures { n } else { -1 }
+    if real == s.film[0].words { return }
+    s.film[0].words = real
+    s.film[0].cues = []
+    if real >= 0 { s.orders.push(.Cues) }
+}
+
+/// The subtitles of the film for `phone.m`. Each line has the address of a picture, its first and its last millisecond,
+/// its place, and the size of its screen, with a tab between them.
+pub fn cut_lines(s: State) -> str {
+    let out = ""
+    if s.film.is_empty() || s.film[0].words < 0 { return out }
+    for c in s.film[0].cues {
+        let .Some(p) = c.cut else { continue }
+        out.push("${p.key}\t${(c.from * 1000.0).round().to_i64()}\t${(c.to * 1000.0).round().to_i64()}\t${p.x}\t${p.y}\t${p.w}\t${p.h}\t${p.screen_w}\t${p.screen_h}\n")
+    }
+    out
+}
+
+/// The picture for this moment.
+pub fn cut_at(cues: Vec<Cue>, at: f64) -> Option<Cut> {
+    for c in cues { if c.from <= at && at < c.to && c.cut is .Some(cut) { return .Some(cut.clone()) } }
+    .None
+}
+
+/// The place of a picture with words, in a window of `size` with a film of the shape `shape` in its middle. `top` and
+/// `end` tell which part of the height has the words. The words stay above `floor`.
+///
+/// A disc has its subtitles for a full screen, and the film can be lower than this screen. Then the words can be in the
+/// black parts. DVDs and usual TV have pixels that are not square, thus their screen is the film.
+pub fn cut_place(c: Cut, size: ui.Size, shape: f32, top: f32, end: f32, floor: f32) -> ui.Rect {
+    let wide = std.f32.min(size.w, size.h * shape)
+    let across = wide / std.f32.max(c.screen_w, 1.0)
+    let down = if c.screen_w > 720.0 { across } else { wide / shape / std.f32.max(c.screen_h, 1.0) }
+    let x = (size.w - wide) / 2.0 + c.x * across
+    let (w, h) = (c.w * across, c.h * down)
+    let y = size.h / 2.0 + (c.y - c.screen_h / 2.0) * down
+    let (first, last) = (y + h * top, y + h * end)
+    if last > floor && first > size.h * 0.45 { y -= last - floor }
+    if first < 0.0 { y -= first }
+    ui.Rect { x, y, w, h }
+}
+
+/// The first and the last part of the height with a pixel that is not clear.
+priv fn inked(rgba: [u8], w: u64, h: u64) -> (f32, f32) {
+    let (first, last): (Option<u64>, u64) = (.None, 0)
+    for y in 0..h {
+        for x in 0..w { if rgba[(y * w + x) * 4 + 3] > 0 { first = .Some(first ?? y); last = y + 1; break } }
+    }
+    let .Some(from) = first else { return (0.0, 1.0) }
+    (from.to_f32() / h.to_f32(), last.to_f32() / h.to_f32())
+}

@@ -491,7 +491,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
             on(mut s, .Open(.Limits { person, name: s.people[at].name.clone(), limits: l.clone() }), mut c)
         },
         .Details { id } => if s.about == id && r.json<Details>() is .Ok(d) { s.details = d.clone() },
-        .Subtitles { id } => if s.about == id && r.json<Vec<Subtitle>>() is .Ok(t) { s.subtitles = t.clone() },
+        .Subtitles { id } => if s.about == id && r.json<Vec<Subtitle>>() is .Ok(t) { s.subtitles = [one.clone() for one in t if !one.pictures] },
         .Actor => if r.json<Vec<i64>>() is .Ok(ids) { s.actor_items = ids.clone() },
         .Matches => if r.json<Vec<Match>>() is .Ok(m) { s.matches = m.clone() },
         .Enter => c.load("/"),

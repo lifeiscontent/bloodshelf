@@ -200,7 +200,8 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { album.add(pixels, width, height) }
-            let _ = s.pictures.put(move key, Loaded { image, shape: if height > 0 { width.to_f32() / height.to_f32() } else { 1.0 } })
+            let (top, end) = if key.contains("/captions/") { inked(pixels, width, height) } else { (0.0f32, 1.0f32) }
+            let _ = s.pictures.put(move key, Loaded { image, shape: if height > 0 { width.to_f32() / height.to_f32() } else { 1.0 }, top, end })
         },
         .About { id, about } => { let _ = s.abouts.put(id, move about) },
         .Cast { name, ids } => {
@@ -289,6 +290,13 @@ priv fn forget(mut s: State, album: Album, mut l: Line, ids: Vec<i64>) needs { u
         let _ = s.abouts.remove(id)
         let _ = l.asked.remove("about $id")
     }
+}
+
+/// Asks for the subtitles that the person chose.
+pub fn ask_cues(s: State, mut l: Line) {
+    if s.film.is_empty() || s.film[0].words < 0 { return }
+    let t = s.film[0].subtitles[s.film[0].words.to_u64()].clone()
+    l.ask(.Cues { id: s.film[0].item.id, track: t.id, pictures: t.pictures })
 }
 
 /// Asks the server for what the pages need and do not have.

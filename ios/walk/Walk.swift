@@ -265,6 +265,49 @@ final class Walk: XCTestCase {
         }
     }
 
+    /// Each film of `FILMS` must have subtitles that are pictures, and they must be on the screen most of the time.
+    func testWords() throws {
+        let films = try XCTUnwrap(ProcessInfo.processInfo.environment["FILMS"]).split(separator: ",").map(String.init)
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        for film in films {
+            touch("Search")
+            sleep(1)
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30) + film.lowercased())
+            sleep(2)
+            touch(film, whole: true)
+            sleep(2)
+            picture("\(film) page")
+            touch("Play", whole: true)
+            // The first buttons go away in this time, thus the tap brings new ones.
+            sleep(8)
+            // The iPad has a button for the subtitles, and the iPhone has a menu. A tap can also send the buttons away.
+            let menu = app.buttons["Overflow Menu"]
+            let words = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Subtitles'")).firstMatch
+            for _ in 0..<3 where !menu.exists && !words.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+                _ = menu.waitForExistence(timeout: 1)
+            }
+            if menu.exists { menu.tap() }
+            words.tap()
+            sleep(1)
+            picture("\(film) choices")
+            app.buttons["On"].firstMatch.tap()
+            sleep(1)
+            if app.buttons["On"].exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap() }
+            sleep(2)
+            picture("\(film) words")
+            sleep(4)
+            picture("\(film) later")
+            press("Close Button")
+            sleep(2)
+            touch("Back")
+            sleep(1)
+        }
+    }
+
     /// The server must have an album "Long beach" that starts with a home video.
     func testClips() {
         app.launch()

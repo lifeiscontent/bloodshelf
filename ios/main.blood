@@ -10,6 +10,8 @@ extern service Phone {
     fn steer(rate: f32, to_ms: i64) = "media_phone_steer"
     /// Shows a short message over the film. An empty text removes it.
     fn note(text: [u8]) = "media_phone_note"
+    /// Shows subtitles that are pictures over the film. See `cut_lines`. An empty text removes them.
+    fn cuts(lines: [u8], server: [u8], cookie: [u8]) = "media_phone_cuts"
     /// Plays the songs from the one with the number `at`. Each line has the id, the id of the album, the length in
     /// milliseconds, the title, the artist and the album, with a tab between them.
     fn listen(lines: [u8], at: u64, server: [u8], cookie: [u8]) = "media_phone_listen"
@@ -44,6 +46,8 @@ priv const STUCK: i32 = 1 << 17
 priv const SONG: u32 = 1007
 /// The person heard the song number `a`.
 priv const HEARD: u32 = 1008
+/// The person chose the subtitles number `a` in the player. -1 is none.
+priv const WORDS: u32 = 1009
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
@@ -66,6 +70,9 @@ priv struct App {
     glance_at: f64 = 0.0
     steered: f32 = 0.0
     note: str = ""
+    /// The choice of subtitles in the player, and the ones that `phone.m` has.
+    words: i64 = -1
+    cuts: str = ""
     /// The settings changed, and the phone must keep them.
     changed: bool = false
 }
@@ -160,6 +167,8 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
             .Nothing => {},
             .Player => {
                 carry_music(a, o)
+                if o is .Cues { bloodshelf_client.ask_cues(a.s, mut a.line) }
+                if o is .Open { id, .. } { a.words = -1; a.line.ask(.Tracks { id }) }
                 match o {
                     .Open { id, from_ms } => play(mut a, "media/$id", from_ms, a.s.together.id == 0),
                     .OpenAir { id } => play(mut a, "live/$id", 0, true),
@@ -172,14 +181,25 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
     to_field
 }
 
-priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { Phone } {
+priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { ui.WindowHost, Phone } {
     // The player of the phone is above the page, and it can also be a small picture that
     // stays there. Thus the person can use the pages.
     if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
     let name = if a.s.film.len() > 0 { bloodshelf_client.name_of(a.s.film[0].item) } else { "" }
-    Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go)
+    Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8${if place.starts_with("media/") { "?words=pictures" } else { "" }}"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go)
     a.steered = 0.0
     a.glance_at = 0.0
+    // A field for a search would get the keyboard again, above the film.
+    a.surface.window.input_with(mut a.s, .Focus { id: ui.Id.none() }, bloodshelf_client.draw, bloodshelf_client.on)
+}
+
+/// Gives the subtitles that are pictures to the phone, when they are not the same as before.
+priv fn show_words(mut a: App) needs { Phone } {
+    bloodshelf_client.words_chosen(mut a.s, a.words)
+    let now = if a.s.film.len() > 0 && a.s.film[0].cues.len() > 0 { "${a.s.film[0].item.id} ${a.s.film[0].words}" } else { "" }
+    if now == a.cuts { return }
+    a.cuts = now
+    Phone.cuts(std.bytes.of_str(bloodshelf_client.cut_lines(a.s)), std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
 }
 
 priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
@@ -287,6 +307,8 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         at_song(mut a, ev.a, ev.b, payload)
     } else if ev.kind == HEARD {
         bloodshelf_client.heard(mut a.s, mut a.line, ev.a.to_u64())
+    } else if ev.kind == WORDS {
+        a.words = ev.a.to_i64()
     } else if ev.kind == MOVED {
         at_position(mut a, ev.a)
         bloodshelf_client.save(a.s, mut a.line)
@@ -323,6 +345,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         ui.ios.route_with(mut a.surface.window, mut a.s, told, bloodshelf_client.draw, bloodshelf_client.on)
     }
     bloodshelf_client.look(mut a.s, mut a.surface.window)
+    show_words(mut a)
     if carry(mut a, album) { to_field = true }
     bloodshelf_client.ask_missing(mut a.s, album, mut a.line)
     // Not only at a tick: without a player, the phone sends a tick only each five seconds.

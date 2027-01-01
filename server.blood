@@ -80,8 +80,21 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, htt
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             if req.route_id() == 7 { return http.Response.json(200, list_subtitles(path)?) }
-            let .Some(text) = read_subtitles(path, (req.param(1) ?? "").replace(".vtt", ""))? else { return not_found() }
+            let track = (req.param(1) ?? "").replace(".vtt", "")
+            // A player can name the subtitles that are pictures, but it gets no text for them.
+            let found: Option<str> = if list_subtitles(path)?.any({ s => s.id == track && s.pictures }) { .Some("WEBVTT\n\n") } else { read_subtitles(path, track)? }
+            let .Some(text) = found else { return not_found() }
             http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
+        },
+        114 | 115 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
+            if req.route_id() == 114 {
+                let .Some(all) = list_captions(path, req.param(1) ?? "")? else { return not_found() }
+                return http.Response.json(200, all)
+            }
+            let .Some(picture) = read_caption(path, req.param(1) ?? "", req.param(2) ?? "")? else { return not_found() }
+            http.Response.bytes(200, move picture).with_header("Content-Type", "image/png").with_header("Cache-Control", "private, max-age=86400")
         },
         9 | 10 | 22 | 23 | 24 | 43 | 44 => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -128,7 +141,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, htt
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let info = Segments.info(path)?
             let subtitles = list_subtitles(path)?
-            if req.route_id() == 20 { return playlist(film_list(info, subtitles, std.text.from_utf8_lossy(req.query()) == "screen=sdr")) }
+            if req.route_id() == 20 { return playlist(film_list(info, subtitles, std.text.from_utf8_lossy(req.query()) == "screen=sdr", std.text.from_utf8_lossy(req.query()) == "words=pictures")) }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
@@ -215,6 +228,8 @@ pub layer MediaServer: http.App needs { Live, http.Client, Reels, Files, Togethe
         b.add(.Get, "/media/{id}/{segment}", 6)?
         b.add(.Get, "/api/items/{id}/subtitles", 7)?
         b.add(.Get, "/media/{id}/subtitles/{track}", 8)?
+        b.add(.Get, "/api/items/{id}/captions/{track}", 114)?
+        b.add(.Get, "/media/{id}/captions/{track}/{name}", 115)?
         b.add(.Get, "/api/items/{id}/details", 9)?
         b.add(.Get, "/media/{id}/poster", 10)?
         b.add(.Get, "/api/home", 12)?

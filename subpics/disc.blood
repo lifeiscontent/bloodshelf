@@ -1,0 +1,104 @@
+/// The subtitles of Blu-ray discs.
+namespace subpics
+
+fn Decoder.take_disc(mut t: Decoder, d: [u8]) -> Vec<Change> {
+    let at: u64 = 0
+    // The place of the list of pictures in the packet.
+    let list: Option<u64> = .None
+    while at + 3 <= d.len() {
+        let (kind, size, body) = (d[at], be(d, at + 1, 2), at + 3)
+        if body + size > d.len() { break }
+        let own = d[body..body + size]
+        match kind {
+            0x16 => if size >= 11 {
+                t.screen_w = std.num.clamp(be(own, 0, 2), 1, MAX_SIDE)
+                t.screen_h = std.num.clamp(be(own, 2, 2), 1, MAX_SIDE)
+                if own[7] & 0xC0 != 0 { t.pieces = []; t.tables = [] }
+                list = .Some(body)
+            },
+            0x14 => if size >= 2 {
+                let n = t.table(own[0].to_u64(), 256)
+                let is_hd = t.screen_h > 576
+                for k in 0..(size - 2) / 5 {
+                    let e = own[2 + k * 5..7 + k * 5]
+                    t.tables[n].rgba[e[0].to_u64()] = from_video(e[1].to_u64(), e[3].to_u64(), e[2].to_u64(), e[4].to_u64(), is_hd)
+                }
+            },
+            0x15 => if size >= 4 {
+                let n = t.piece(be(own, 0, 2))
+                // A large picture continues in the next part.
+                if own[3] & 0x80 != 0 && size >= 11 {
+                    t.pieces[n].w = be(own, 7, 2)
+                    t.pieces[n].h = be(own, 9, 2)
+                    t.pieces[n].raw = if t.draws { own[11..].to_vec() } else { [] }
+                    t.pieces[n].dots = []
+                } else if t.draws && t.pieces[n].raw.len() < MAX_PIXELS { t.pieces[n].raw.push_bytes(own[4..]) }
+            },
+            _ => {},
+        }
+        at = body + size
+    }
+    let .Some(from) = list else { return [] }
+    [Change { after_ms: 0, picture: t.draw_disc(d[from..]) }]
+}
+
+fn Decoder.draw_disc(mut t: Decoder, d: [u8]) -> Option<Picture> {
+    let boxes: Vec<(u64, u64, u64, u64)> = []
+    // For each picture: its number, its place, and the place in it where the visible part starts.
+    let shown: Vec<(u64, u64, u64, u64, u64)> = []
+    let at: u64 = 11
+    for _ in 0..d[10].to_u64() {
+        if at + 8 > d.len() { break }
+        let (id, x, y) = (be(d, at, 2), be(d, at + 4, 2), be(d, at + 6, 2))
+        let cut = d[at + 3] & 0x80 != 0
+        let here = at + 8
+        at += if cut { 16 } else { 8 }
+        let .Some(n) = t.pieces.find_index({ p => p.id == id }) else { continue }
+        let (w, h) = (t.pieces[n].w, t.pieces[n].h)
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { continue }
+        if cut {
+            let (cx, cy) = (be(d, here, 2), be(d, here + 2, 2))
+            if cx >= w || cy >= h { continue }
+            boxes.push((x, y, std.num.min(be(d, here + 4, 2), w - cx), std.num.min(be(d, here + 6, 2), h - cy)))
+            shown.push((n, x, y, cx, cy))
+        } else {
+            boxes.push((x, y, w, h))
+            shown.push((n, x, y, 0, 0))
+        }
+    }
+    let sheet = open_sheet(boxes, t.draws)?
+    if t.draws {
+        let .Some(table) = t.tables.find_index({ c => c.id == d[9].to_u64() }) else { return .None }
+        for k in 0..shown.len() {
+            let (n, x, y, cx, cy) = shown[k]
+            if t.pieces[n].dots.is_empty() { t.pieces[n].dots = disc_dots(t.pieces[n]) }
+            for row in 0..boxes[k].3 {
+                for column in 0..boxes[k].2 {
+                    let dot = t.pieces[n].dots[(cy + row) * t.pieces[n].w + cx + column]
+                    sheet.dot(x + column, y + row, t.tables[table].rgba[dot.to_u64()])
+                }
+            }
+        }
+    }
+    .Some(t.picture(move sheet))
+}
+
+/// Each run of pixels is a colour and a length. 255 is the number of a pixel that the packet does not have.
+priv fn disc_dots(p: Piece) -> Vec<u8> {
+    let out = Vec.filled(p.w * p.h, 255u8)
+    let (at, x, y) = (0u64, 0u64, 0u64)
+    while at < p.raw.len() && y < p.h {
+        let (colour, count) = (p.raw[at], 1u64)
+        at += 1
+        if colour == 0 {
+            let mark = be(p.raw, at, 1)
+            at += 1
+            if mark == 0 { x = 0; y += 1; continue }
+            count = mark & 63
+            if mark & 64 != 0 { count = count << 8 | be(p.raw, at, 1); at += 1 }
+            if mark & 128 != 0 { colour = be(p.raw, at, 1).to_u8(); at += 1 }
+        }
+        for _ in 0..std.num.min(count, p.w - x) { out[y * p.w + x] = colour; x += 1 }
+    }
+    out
+}

@@ -1,0 +1,247 @@
+/// The subtitles of European TV. The numbers of clauses are those of ETSI EN 300 743.
+namespace subpics
+
+/// A part of the screen. What a packet draws in it stays there until a packet clears it, thus a page can grow word by
+/// word. `objects` has the number and the place of each object that it takes.
+priv struct Region { id: u64, w: u64, h: u64, depth: u64, table: u64, objects: Vec<(u64, u64, u64)>, dots: Vec<u8> }
+
+/// The place of the first segment. A packet of a broadcast has two bytes before it.
+priv fn first_segment(d: [u8]) -> u64 { if d.len() > 2 && d[0] == 0x20 && d[1] == 0 && d[2] == 0x0F { 2 } else { 0 } }
+
+priv fn is_tv_start(d: [u8]) -> bool {
+    let at = first_segment(d)
+    while at + 6 <= d.len() && d[at] == 0x0F {
+        // A page that is not a small change to the page before it.
+        if d[at + 1] == 0x10 && at + 8 <= d.len() { return d[at + 7] >> 2 & 3 != 0 }
+        at += 6 + be(d, at + 4, 2)
+    }
+    false
+}
+
+fn Decoder.take_tv(mut t: Decoder, d: [u8]) -> Vec<Change> {
+    let at = first_segment(d)
+    let page: Option<(u64, u64)> = .None
+    while at + 6 <= d.len() && d[at] == 0x0F {
+        let (kind, size, body) = (d[at + 1], be(d, at + 4, 2), at + 6)
+        if body + size > d.len() { break }
+        let own = d[body..body + size]
+        at = body + size
+        // Another language can be in the same track.
+        if t.pages.len() == 2 && !t.pages.contains(be(d, body - 4, 2)) { continue }
+        match kind {
+            0x10 => if size >= 2 {
+                if own[1] >> 2 & 3 != 0 { t.tables = []; t.regions = [] }
+                page = .Some((body, size))
+            },
+            0x11 => if size >= 10 { t.read_region(own) },
+            0x12 => if size >= 2 { t.read_colours(own) },
+            0x13 => if size >= 3 { t.read_object(own) },
+            0x14 => if size >= 5 {
+                t.screen_w = std.num.clamp(be(own, 1, 2) + 1, 1, MAX_SIDE)
+                t.screen_h = std.num.clamp(be(own, 3, 2) + 1, 1, MAX_SIDE)
+            },
+            _ => {},
+        }
+    }
+    let .Some((from, size)) = page else { return [] }
+    let own = d[from..from + size]
+    let out: Vec<Change> = [Change { after_ms: 0, picture: t.draw_page(own) }]
+    // The page goes away after this time, if nothing else comes.
+    if out[0].picture.is_some() && own[0] > 0 { out.push(Change { after_ms: own[0].to_i64() * 1000, picture: .None }) }
+    out
+}
+
+fn Decoder.draw_page(mut t: Decoder, d: [u8]) -> Option<Picture> {
+    let boxes: Vec<(u64, u64, u64, u64)> = []
+    let shown: Vec<u64> = []
+    for k in 0..(d.len() - 2) / 6 {
+        let .Some(n) = t.regions.find_index({ r => r.id == d[2 + k * 6].to_u64() }) else { continue }
+        boxes.push((be(d, 4 + k * 6, 2), be(d, 6 + k * 6, 2), t.regions[n].w, t.regions[n].h))
+        shown.push(n)
+    }
+    let sheet = open_sheet(boxes, t.draws)?
+    if t.draws {
+        for k in 0..shown.len() {
+            let r = shown[k]
+            let inks = t.inks(t.regions[r].table, t.regions[r].depth)
+            let (w, h) = (t.regions[r].w, t.regions[r].h)
+            for y in 0..h { for x in 0..w { sheet.dot(boxes[k].0 + x, boxes[k].1 + y, inks[t.regions[r].dots[y * w + x].to_u64()]) } }
+        }
+    }
+    .Some(t.picture(move sheet))
+}
+
+/// Clause 7.2.3.
+fn Decoder.read_region(mut t: Decoder, d: [u8]) {
+    let depth = (d[6] >> 2 & 7).to_u64()
+    let r = Region { id: d[0].to_u64(), w: be(d, 2, 2), h: be(d, 4, 2), depth: if depth == 1 { 2 } else if depth == 2 { 4 } else { 8 }, table: d[7].to_u64(), objects: [], dots: [] }
+    if r.w == 0 || r.h == 0 || r.w > MAX_SIDE || r.h > MAX_SIDE || r.w * r.h > MAX_PIXELS { return }
+    let at: u64 = 10
+    while at + 6 <= d.len() {
+        r.objects.push((be(d, at, 2), be(d, at + 2, 2) & 0xfff, be(d, at + 4, 2) & 0xfff))
+        // An object of characters has its two colours here.
+        at += if d[at + 2] >> 6 == 0 { 6 } else { 8 }
+    }
+    let old = t.regions.find_index({ o => o.id == r.id })
+    if t.draws {
+        let clears = d[1] & 8 != 0
+        if old is .Some(n) { if !clears && t.regions[n].w == r.w && t.regions[n].h == r.h { r.dots = t.regions[n].dots.clone() } }
+        if r.dots.is_empty() { r.dots = Vec.filled(r.w * r.h, if !clears { 0u8 } else if r.depth == 8 { d[8] } else if r.depth == 4 { d[9] >> 4 } else { d[9] >> 2 & 3 }) }
+    }
+    if old is .Some(n) { t.regions[n] = move r } else { t.regions.push(move r) }
+}
+
+/// Clause 7.2.4. A table has the colours for 2, 4 and 8 bits one after the other.
+fn Decoder.read_colours(mut t: Decoder, d: [u8]) {
+    let n = t.tv_table(d[0].to_u64())
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        let (entry, flags) = (d[at].to_u64(), d[at + 1])
+        let (y, cr, cb, clear) = (0u64, 0u64, 0u64, 0u64)
+        if flags & 1 != 0 {
+            if at + 6 > d.len() { break }
+            y = be(d, at + 2, 1)
+            cr = be(d, at + 3, 1)
+            cb = be(d, at + 4, 1)
+            clear = be(d, at + 5, 1)
+            at += 6
+        } else {
+            let v = be(d, at + 2, 2)
+            y = v >> 10 << 2
+            cr = (v >> 6 & 15) << 4
+            cb = (v >> 2 & 15) << 4
+            clear = (v & 3) << 6
+            at += 4
+        }
+        let colour = if y == 0 { 0u32 } else { from_video(y, cb, cr, 255 - clear, false) }
+        if flags & 0x80 != 0 && entry < 4 { t.tables[n].rgba[entry] = colour }
+        if flags & 0x40 != 0 && entry < 16 { t.tables[n].rgba[4 + entry] = colour }
+        if flags & 0x20 != 0 { t.tables[n].rgba[20 + entry] = colour }
+    }
+}
+
+/// A new table has the usual colours of clause 10.
+fn Decoder.tv_table(mut t: Decoder, id: u64) -> u64 {
+    if t.tables.find_index({ p => p.id == id }) is .Some(n) { return n }
+    let n = t.table(id, 276)
+    for (k, c) in [(0u64, 0u32), (1, 0xffffffff), (2, 0x000000ff), (3, 0x7f7f7fff)] { t.tables[n].rgba[k] = c }
+    for k in 1u32..16 {
+        let high: u32 = if k < 8 { 255 } else { 127 }
+        t.tables[n].rgba[4 + k.to_u64()] = (k & 1) * high << 24 | (k >> 1 & 1) * high << 16 | (k >> 2 & 1) * high << 8 | 255
+    }
+    for k in 1u32..256 {
+        // Each colour has a weak bit and a strong bit. Two more bits select how light it is.
+        let clear: u32 = if k & 0x88 == 8 { 127 } else { 255 }
+        t.tables[n].rgba[20 + k.to_u64()] = if k < 8 { (k & 1) * 255 << 24 | (k >> 1 & 1) * 255 << 16 | (k >> 2 & 1) * 255 << 8 | 64 } else { usual_part(k, 0) << 24 | usual_part(k, 1) << 16 | usual_part(k, 2) << 8 | clear }
+    }
+    n
+}
+
+/// How strong red, green or blue is in the usual colour `k`.
+priv fn usual_part(k: u32, b: u32) -> u32 {
+    let (low, high) = (k >> b & 1, k >> (b + 4) & 1)
+    match k & 0x88 { 0 | 8 => low * 85 + high * 170, 0x80 => 127 + low * 43 + high * 85, _ => low * 43 + high * 85 }
+}
+
+fn Decoder.inks(mut t: Decoder, table: u64, depth: u64) -> Vec<u32> {
+    let n = t.tv_table(table)
+    let (from, size): (u64, u64) = if depth == 2 { (0u64, 4u64) } else if depth == 4 { (4, 16) } else { (20, 256) }
+    t.tables[n].rgba[from..from + size].to_vec()
+}
+
+/// Clause 7.2.5.
+fn Decoder.read_object(mut t: Decoder, d: [u8]) {
+    // The other kind of object is text.
+    if !t.draws || d[2] >> 2 & 3 != 0 { return }
+    let id = be(d, 0, 2)
+    for n in 0..t.regions.len() {
+        for (own, x, y) in t.regions[n].objects.clone() {
+            if own == id { draw_object(d, t.regions[n].depth, x, y, t.regions[n].w, t.regions[n].h, mut t.regions[n].dots) }
+        }
+    }
+}
+
+/// Draws the lines of an object. The first part has the lines 0, 2, 4, and the second part has the others.
+priv fn draw_object(d: [u8], depth: u64, x: u64, y: u64, w: u64, h: u64, mut dots: Vec<u8>) {
+    if d.len() < 7 { return }
+    let keeps = d[2] & 2 != 0
+    let (top, bottom) = (be(d, 3, 2), be(d, 5, 2))
+    let middle = std.num.min(7 + top, d.len())
+    draw_lines(d[7..middle], depth, keeps, x, y, w, h, mut dots)
+    // Without a second part, both have the same lines.
+    draw_lines(if bottom == 0 { d[7..middle] } else { d[middle..std.num.min(middle + bottom, d.len())] }, depth, keeps, x, y + 1, w, h, mut dots)
+}
+
+priv fn draw_lines(d: [u8], depth: u64, keeps: bool, left: u64, first: u64, w: u64, h: u64, mut dots: Vec<u8>) {
+    let (at, x, y) = (0u64, left, first)
+    // The tables that change a small number of a colour to a larger one.
+    let (two_four, two_eight): ([u8; 4], [u8; 4]) = ([0, 7, 8, 15], [0, 0x77, 0x88, 0xff])
+    let four_eight: [u8; 16] = [0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]
+    while at < d.len() {
+        let kind = d[at]
+        at += 1
+        match kind {
+            0x10 | 0x11 | 0x12 => {
+                let bits: u64 = if kind == 0x10 { 2 } else if kind == 0x11 { 4 } else { 8 }
+                let b = at * 8
+                loop {
+                    if b >= d.len() * 8 { break }
+                    let (colour, count) = if bits == 2 { run_2(d, mut b) } else if bits == 4 { run_4(d, mut b) } else { run_8(d, mut b) }
+                    if count == 0 { break }
+                    if !(keeps && colour == 1) {
+                        let ink = if bits == 2 && depth == 4 { two_four[colour] } else if bits == 2 && depth == 8 { two_eight[colour] } else if bits == 4 && depth == 8 { four_eight[colour] } else { colour.to_u8() }
+                        for k in x..std.num.min(x + count, w) { if y < h { dots[y * w + k] = ink } }
+                    }
+                    x += count
+                }
+                at = (b + 7) / 8
+            },
+            0x20 => { for n in 0u64..4 { two_four[n] = (be(d, at + n / 2, 1) >> (4 - n % 2 * 4) & 15).to_u8() }; at += 2 },
+            0x21 => { for n in 0u64..4 { two_eight[n] = be(d, at + n, 1).to_u8() }; at += 4 },
+            0x22 => { for n in 0u64..16 { four_eight[n] = be(d, at + n, 1).to_u8() }; at += 16 },
+            0xF0 => { x = left; y += 2 },
+            _ => return,
+        }
+    }
+}
+
+priv fn bits_of(d: [u8], mut at: u64, count: u64) -> u64 {
+    let v = be(d, at / 8, 3) >> (24 - at % 8 - count) & ((1u64 << count) - 1)
+    at += count
+    v
+}
+
+/// A colour and the number of its pixels. No pixels means the end. Tables 21 to 26.
+priv fn run_2(d: [u8], mut at: u64) -> (u64, u64) {
+    let c = bits_of(d, mut at, 2)
+    if c > 0 { return (c, 1) }
+    if bits_of(d, mut at, 1) == 1 { let n = bits_of(d, mut at, 3) + 3; return (bits_of(d, mut at, 2), n) }
+    if bits_of(d, mut at, 1) == 1 { return (0, 1) }
+    match bits_of(d, mut at, 2) {
+        0 => (0, 0),
+        1 => (0, 2),
+        2 => { let n = bits_of(d, mut at, 4) + 12; (bits_of(d, mut at, 2), n) },
+        _ => { let n = bits_of(d, mut at, 8) + 29; (bits_of(d, mut at, 2), n) },
+    }
+}
+
+priv fn run_4(d: [u8], mut at: u64) -> (u64, u64) {
+    let c = bits_of(d, mut at, 4)
+    if c > 0 { return (c, 1) }
+    if bits_of(d, mut at, 1) == 0 { let n = bits_of(d, mut at, 3); return (0, if n == 0 { 0 } else { n + 2 }) }
+    if bits_of(d, mut at, 1) == 0 { let n = bits_of(d, mut at, 2) + 4; return (bits_of(d, mut at, 4), n) }
+    match bits_of(d, mut at, 2) {
+        0 => (0, 1),
+        1 => (0, 2),
+        2 => { let n = bits_of(d, mut at, 4) + 9; (bits_of(d, mut at, 4), n) },
+        _ => { let n = bits_of(d, mut at, 8) + 25; (bits_of(d, mut at, 4), n) },
+    }
+}
+
+priv fn run_8(d: [u8], mut at: u64) -> (u64, u64) {
+    let c = bits_of(d, mut at, 8)
+    if c > 0 { return (c, 1) }
+    let is_other = bits_of(d, mut at, 1) == 1
+    let n = bits_of(d, mut at, 7)
+    (if is_other { bits_of(d, mut at, 8) } else { 0 }, n)
+}

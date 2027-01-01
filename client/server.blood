@@ -122,15 +122,23 @@ priv struct Stream { sounds: Vec<SoundTrack>, height: u64, qualities: Vec<Qualit
 pub struct Quality { pub lines: u64, pub width: u64, pub height: u64 }
 
 @derive(std.Json)
-priv struct SubtitleTrack { id: str, language: str, title: str }
+priv struct SubtitleTrack { id: str, language: str, title: str, pictures: bool = false }
+
+/// One subtitle that is a picture. The place counts in the pixels of a screen of `screen_w` and `screen_h`.
+@derive(std.Json)
+priv struct Caption { name: str, from_ms: i64, to_ms: i64, x: i64, y: i64, w: i64, h: i64, screen_w: i64, screen_h: i64 }
 
 /// A sound or a set of subtitles that the person can choose.
 @derive(Eq, Show)
-pub struct Track { pub id: str, pub language: str, pub name: str }
+pub struct Track { pub id: str, pub language: str, pub name: str, pub pictures: bool = false }
 
 /// Words that the player shows from `from` to `to`, in seconds.
 @derive(Eq, Show)
-pub struct Cue { pub from: f64, pub to: f64, pub lines: Vec<str> }
+pub struct Cue { pub from: f64, pub to: f64, pub lines: Vec<str>, pub cut: Option<Cut> = .None }
+
+/// A picture with words, and its place on a screen of `screen_w` and `screen_h`.
+@derive(Eq, Show)
+pub struct Cut { pub key: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub screen_w: f32, pub screen_h: f32 }
 
 /// A work that TMDB knows.
 @derive(std.Json, Eq, Show)
@@ -197,6 +205,8 @@ pub enum Shape {
     Small, Whole
     /// The sign of a channel, on its own tile.
     Logo
+    /// Words as a picture. What is around them stays clear.
+    Words
 }
 
 /// A film or episodes that the owner removed. See the server for the meaning of 0.
@@ -230,7 +240,8 @@ pub enum Ask {
     Cast { name: str }
     /// The sounds and the subtitles of a film.
     Tracks { id: i64 }
-    Cues { id: i64, track: str }
+    /// `pictures` tells that these subtitles are pictures.
+    Cues { id: i64, track: str, pictures: bool }
     /// Finds the works that the item `id` can be.
     Matches { id: i64, name: str }
     /// Gives the item `id` the details of the work `work`. The work 0 has no details.
@@ -449,7 +460,7 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
         for n in 0..w * h { same.push_bytes([rgb[n * 3], rgb[n * 3 + 1], rgb[n * 3 + 2], 255u8]) }
         return (w, h, same)
     }
-    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64), .Glow => (96u64, 60u64), .Square => (360u64, 360u64), .Logo | .Cover | .Small | .Whole => (900u64, 900u64) }
+    let (to_w, to_h) = match shape { .Poster => (360u64, 540u64), .Wide => (640u64, 360u64), .Scene => (1280u64, 720u64), .Tall => (900u64, 1125u64), .Glow => (96u64, 60u64), .Square => (360u64, 360u64), .Logo | .Words | .Cover | .Small | .Whole => (900u64, 900u64) }
     // The largest part of the picture with the new shape.
     let cut_w = std.num.min(w, h * to_w / to_h)
     let cut_h = std.num.min(h, w * to_h / to_w)
@@ -468,7 +479,7 @@ priv fn make_pixels(rgb: [u8], w: u64, h: u64, shape: Shape) -> (u64, u64, Vec<u
             let keep = match shape {
                 .Tall => 1.0 - smooth(down, 0.42, 0.97),
                 .Scene => smooth(across, 0.02, 0.72) * smooth(1.0 - down, 0.05, 0.55),
-                .Poster | .Wide | .Glow | .Square | .Cover | .Small | .Whole | .Logo => 1.0f32,
+                .Poster | .Wide | .Glow | .Square | .Cover | .Small | .Whole | .Logo | .Words => 1.0f32,
             }
             for c in 0..3u64 {
                 let sum: u64 = 0
@@ -582,6 +593,10 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
                 return .Some(.Picture { key: key.clone(), width, height, pixels })
             }
             let .Some((w, h, rgb)) = decode_picture(data) else { return .Some(.Picture { key: key.clone(), width: 0, height: 0, pixels: [] }) }
+            if shape is .Words {
+                let clear: Option<Vec<u8>> = try png.decode_alpha(data, MAX_PIXELS)
+                return .Some(.Picture { key: key.clone(), width: w, height: h, pixels: make_words(rgb, clear ?? []) })
+            }
             let (width, height, pixels) = make_pixels(rgb, w, h, shape)
             .Some(.Picture { key: key.clone(), width, height, pixels })
         },
@@ -603,13 +618,20 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             }
             let subtitles: Vec<Track> = []
             for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? {
-                subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: track_name(t.language, t.title, "Subtitles ${subtitles.len() + 1}") })
+                subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: track_name(t.language, t.title, "Subtitles ${subtitles.len() + 1}"), pictures: t.pictures })
             }
             // The player limits the size, thus only smaller sizes are a choice.
             let qualities: Vec<Quality> = [q for q in stream.qualities if q.height < stream.height]
             .Some(.Tracks { id, sounds, subtitles, qualities })
         },
-        .Cues { id, track } => {
+        .Cues { id, track, pictures } => {
+            if pictures {
+                let all = get(to, "/api/items/$id/captions/$track")?.json<Vec<Caption>>()?
+                let cues: Vec<Cue> = [Cue { from: c.from_ms.to_f64() / 1000.0, to: c.to_ms.to_f64() / 1000.0, lines: [], cut: .Some(Cut {
+                    key: "/media/$id/captions/$track/${c.name}", x: c.x.to_f32(), y: c.y.to_f32(), w: c.w.to_f32(), h: c.h.to_f32(), screen_w: c.screen_w.to_f32(), screen_h: c.screen_h.to_f32(),
+                }) } for c in all]
+                return .Some(.Cues { id, track: track.clone(), cues })
+            }
             let text = get(to, "/media/$id/subtitles/$track")?.text()?
             .Some(.Cues { id, track: track.clone(), cues: read_cues(text) })
         },
@@ -679,6 +701,13 @@ priv fn programs_with(to: Server, words: str) -> Vec<TvProgram> needs { http.Cli
 pub const LOGO_W: u64 = 256
 pub const LOGO_H: u64 = 160
 priv const LOGO_EDGE: u64 = 26
+
+/// Puts the colours and the clear parts of a picture together.
+priv fn make_words(rgb: [u8], clear: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(rgb.len() / 3 * 4)
+    for n in 0..rgb.len() / 3 { out.push_bytes([rgb[n * 3], rgb[n * 3 + 1], rgb[n * 3 + 2], if n < clear.len() { clear[n] } else { 255 }]) }
+    out
+}
 
 /// Puts the sign of a channel on a tile. A dark sign gets a light tile.
 @overflow(wrap)

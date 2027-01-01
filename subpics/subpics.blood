@@ -1,0 +1,137 @@
+/// Draws the subtitles that are pictures. A file has them in packets. A packet can show a picture, change it or remove it,
+/// and it can use parts of the packets before it.
+///
+/// Limits: the slow changes of a DVD picture (karaoke), and the parts of TV subtitles that are text and not pictures.
+namespace subpics
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// PGS, of a Blu-ray disc.
+    Disc
+    /// The sub-pictures of a DVD.
+    Dvd
+    /// EN 300 743, of European TV.
+    Tv
+}
+
+/// A picture, and its place on a screen of `screen_w` and `screen_h`. `pixels` has red, green, blue and alpha.
+@derive(Eq, Show)
+pub struct Picture {
+    pub screen_w: u64
+    pub screen_h: u64
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+    pub pixels: Vec<u8>
+}
+
+/// What is on the screen from `after_ms` after the time of the packet on. No picture means that the screen is empty.
+pub struct Change { pub after_ms: i64, pub picture: Option<Picture> }
+
+/// The largest screen, and the most pixels that the pictures of one screen can have.
+priv const MAX_SIDE: u64 = 4096
+priv const MAX_PIXELS: u64 = 8_847_360
+
+/// A part of a picture that other packets can use again. `dots` has one number of a colour for each pixel.
+priv struct Piece { id: u64, w: u64 = 0, h: u64 = 0, raw: Vec<u8> = [], dots: Vec<u8> = [] }
+
+priv struct Colours { id: u64, rgba: Vec<u32> }
+
+pub struct Decoder {
+    priv kind: Kind
+    /// False when only the times and the places are necessary. Then the pictures have no pixels.
+    priv draws: bool
+    priv pieces: Vec<Piece>
+    priv tables: Vec<Colours>
+    priv regions: Vec<Region>
+    priv screen_w: u64
+    priv screen_h: u64
+    /// The pages of TV that count. None means all of them.
+    priv pages: Vec<u64>
+    /// The start of a DVD picture that is not complete.
+    priv held: Vec<u8>
+    priv has_colours: bool
+}
+
+/// `setup` is the text of the `.idx` file for a DVD, and the numbers of the two pages for TV. It can be empty.
+pub fn Decoder.new(kind: Kind, setup: [u8], draws: bool) -> Decoder {
+    let t = Decoder { kind, draws, pieces: [], tables: [], regions: [], screen_w: 720, screen_h: 576, pages: if kind is .Tv && setup.len() >= 4 { [be(setup, 0, 2), be(setup, 2, 2)] } else { [] }, held: [], has_colours: false }
+    if kind is .Dvd { t.read_setup(std.text.from_utf8_lossy(setup)) }
+    t
+}
+
+/// The result is true when a decoder can start with this packet.
+pub fn is_start(kind: Kind, d: [u8]) -> bool {
+    match kind {
+        .Dvd => true,
+        .Disc => d.len() > 10 && d[0] == 0x16 && d[10] & 0xC0 != 0,
+        .Tv => is_tv_start(d),
+    }
+}
+
+/// Reads one packet. The result can be empty.
+pub fn Decoder.take(mut t: Decoder, d: [u8]) -> Vec<Change> {
+    match t.kind { .Disc => t.take_disc(d), .Dvd => t.take_dvd(d), .Tv => t.take_tv(d) }
+}
+
+/// A number of `count` bytes. Past the end come zeros.
+@inline
+priv fn be(d: [u8], at: u64, count: u64) -> u64 {
+    let v: u64 = 0
+    for n in 0..count { v = v << 8 | (if at + n < d.len() { d[at + n].to_u64() } else { 0 }) }
+    v
+}
+
+priv fn rgba(r: i64, g: i64, b: i64, a: u64) -> u32 {
+    byte(r) << 24 | byte(g) << 16 | byte(b) << 8 | a.to_u32()
+}
+
+priv fn byte(v: i64) -> u32 { std.num.clamp(v, 0, 255).to_u32() }
+
+/// Changes a colour of video to one of a screen. `is_hd` selects the numbers of BT.709.
+priv fn from_video(y: u64, cb: u64, cr: u64, a: u64, is_hd: bool) -> u32 {
+    let (l, u, v) = ((y.to_i64() - 16) * 1192, cb.to_i64() - 128, cr.to_i64() - 128)
+    let (rv, gu, gv, bu): (i64, i64, i64, i64) = if is_hd { (1836, 218, 546, 2163) } else { (1634, 401, 832, 2066) }
+    rgba((l + rv * v + 512) >> 10, (l - gu * u - gv * v + 512) >> 10, (l + bu * u + 512) >> 10, a)
+}
+
+/// The place for the pictures of one screen. It is as large as all of them together.
+priv struct Sheet { x: u64, y: u64, w: u64, h: u64, pixels: Vec<u8> }
+
+priv fn open_sheet(boxes: [(u64, u64, u64, u64)], draws: bool) -> Option<Sheet> {
+    let (x0, y0, x1, y1) = (MAX_SIDE, MAX_SIDE, 0u64, 0u64)
+    for (x, y, w, h) in boxes {
+        x0 = std.num.min(x0, x)
+        y0 = std.num.min(y0, y)
+        x1 = std.num.max(x1, x + w)
+        y1 = std.num.max(y1, y + h)
+    }
+    if x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) > MAX_PIXELS { return .None }
+    let (w, h) = (x1 - x0, y1 - y0)
+    .Some(Sheet { x: x0, y: y0, w, h, pixels: if draws { Vec.filled(w * h * 4, 0u8) } else { [] } })
+}
+
+@inline
+fn Sheet.dot(mut s: Sheet, x: u64, y: u64, colour: u32) {
+    if colour & 255 == 0 || x < s.x || y < s.y || x >= s.x + s.w || y >= s.y + s.h { return }
+    let at = ((y - s.y) * s.w + x - s.x) * 4
+    for n in 0u64..4 { s.pixels[at + n] = (colour >> (24 - n.to_u32() * 8) & 255).to_u8() }
+}
+
+fn Decoder.picture(t: Decoder, move s: Sheet) -> Picture {
+    Picture { screen_w: t.screen_w, screen_h: t.screen_h, x: s.x, y: s.y, w: s.w, h: s.h, pixels: s.pixels }
+}
+
+/// Keeps the newest thing with each number.
+fn Decoder.piece(mut t: Decoder, id: u64) -> u64 {
+    if t.pieces.find_index({ p => p.id == id }) is .Some(n) { return n }
+    t.pieces.push(Piece { id })
+    t.pieces.len() - 1
+}
+
+fn Decoder.table(mut t: Decoder, id: u64, size: u64) -> u64 {
+    if t.tables.find_index({ p => p.id == id }) is .Some(n) { return n }
+    t.tables.push(Colours { id, rgba: Vec.filled(size, 0u32) })
+    t.tables.len() - 1
+}

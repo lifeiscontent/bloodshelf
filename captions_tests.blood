@@ -1,0 +1,40 @@
+namespace bloodshelf
+
+priv fn sup_part(ms: u32, kind: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("PG")
+    for v in [ms * 90, 0u32] { for n in [24u32, 16, 8, 0] { out.push((v >> n & 255).to_u8()) } }
+    out.push_bytes([kind, 0, body.len().to_u8()])
+    out.push_bytes(body)
+    out
+}
+
+/// One picture of 4 by 2 pixels from 2 to 5 seconds.
+priv fn small_sup() -> Vec<u8> {
+    let d = sup_part(2000, 0x16, [7, 128, 4, 56, 16, 0, 1, 0x80, 0, 0, 1, 0, 9, 0, 0, 0, 100, 3, 192])
+    d.push_bytes(sup_part(2000, 0x14, [0, 0, 1, 63, 240, 102, 255]))
+    d.push_bytes(sup_part(2000, 0x15, [0, 9, 0, 0xC0, 0, 0, 13, 0, 4, 0, 2, 1, 0, 3, 0, 0, 0, 0x84, 1, 0, 0]))
+    d.push_bytes(sup_part(2000, 0x80, []))
+    d.push_bytes(sup_part(5000, 0x16, [7, 128, 4, 56, 16, 0, 2, 0, 0, 0, 0]))
+    d.push_bytes(sup_part(5000, 0x80, []))
+    d
+}
+
+test "a SUP file next to a video gives a list and pictures" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Harbour.mp4", [])?
+        std.sys.Fs.write("/v/Harbour.de.sup", small_sup())?
+        let .Some(list) = list_captions("/v/Harbour.mp4", "f0")? else { assert false; return }
+        assert list == [Caption { name: "2000_2000_0", from_ms: 2000, to_ms: 5000, x: 100, y: 960, w: 4, h: 2, screen_w: 1920, screen_h: 1080 }]
+        let .Some(image) = read_caption("/v/Harbour.mp4", "f0", "2000_2000_0")? else { assert false; return }
+        assert png.decode(image, 100)?.rgb[0..3] == [255u8, 1, 0][0..]
+        for bad in ["2000_2001_0", "2000_2000_1", "x", "1_2"] { assert read_caption("/v/Harbour.mp4", "f0", bad)?.is_none() }
+        assert list_captions("/v/Harbour.mp4", "f1")?.is_none()
+    }
+}
+
+test "an IDX file has the pictures of each language" {
+    let all = read_idx("# VobSub index file, v7\nsize: 720x480\nid: en, index: 0\ntimestamp: 00:02:12:499, filepos: 000000000\ntimestamp: 01:00:00:000, filepos: 000001800\nid: fr, index: 1\ntimestamp: 00:00:01:000, filepos: 00000a000\n")
+    assert all == [("en", [(132_499i64, 0u64), (3_600_000, 0x1800)]), ("fr", [(1000, 0xa000)])]
+}

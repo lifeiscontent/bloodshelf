@@ -9,13 +9,13 @@
 #import <MediaPlayer/MediaPlayer.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords };
 // The times between two reports of the position, in seconds.
 static const double kReportEvery = 5, kTickEvery = 0.25;
 // The time after which the person heard a song. A short song needs only its half.
 static const double kHeardAfter = 15;
 
-@class Player, Jukebox;
+@class Player, Jukebox, Cuts;
 
 @interface PagesController : UIViewController <AVPlayerViewControllerDelegate>
 @property(nonatomic) BloodSurface *surface;
@@ -26,13 +26,14 @@ static const double kHeardAfter = 15;
 @property(nonatomic) Jukebox *music;
 @property(nonatomic) BOOL small;
 @property(nonatomic) UILabel *note;
+@property(nonatomic) Cuts *cuts;
 - (void)closed;
 - (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text;
 @end
 
 @interface Player : AVPlayerViewController
 @property(nonatomic, weak) PagesController *pages;
-@property(nonatomic) id timer;
+@property(nonatomic) id timer, quick;
 @end
 
 @implementation Player
@@ -306,6 +307,134 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     return ui_metal_register_face(s.renderer, (uint32_t)face, name, length, (uint32_t)MIN(weight, 3u));
 }
 
+// One subtitle that is a picture.
+@interface Cut : NSObject
+@property(nonatomic) NSString *key;
+@property(nonatomic) int32_t from, to;
+@property(nonatomic) CGRect place;
+@property(nonatomic) CGSize screen;
+@end
+@implementation Cut
+@end
+
+// Shows the subtitles that are pictures above the film, and finds the subtitles that the person chose.
+@interface Cuts : NSObject
+@property(nonatomic, weak) PagesController *pages;
+@property(nonatomic) NSArray<Cut *> *all;
+@property(nonatomic) NSString *server, *cookie;
+@property(nonatomic) NSCache<NSString *, UIImage *> *pictures;
+@property(nonatomic) NSMutableSet<NSString *> *asked;
+@property(nonatomic) UIImageView *view;
+@property(nonatomic) NSInteger chosen;
+@property(nonatomic, weak) AVPlayerItem *item;
+@property(nonatomic) AVMediaSelectionGroup *group;
+@end
+
+@implementation Cuts
+- (instancetype)init {
+    self = [super init];
+    _pictures = [NSCache new];
+    _pictures.countLimit = 12;
+    _asked = [NSMutableSet new];
+    _chosen = -1;
+    return self;
+}
+
+// The list of the server has the subtitles in the same order as the app.
+- (void)look {
+    AVPlayerItem *item = _pages.player.player.currentItem;
+    if (item != _item) {
+        _item = item;
+        _group = nil;
+        _chosen = -1;
+        __weak typeof(self) me = self;
+        [item.asset loadMediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicLegible completionHandler:^(AVMediaSelectionGroup *g, NSError *e) {
+            (void)e;
+            dispatch_async(dispatch_get_main_queue(), ^{ if (me.item == item) me.group = g; });
+        }];
+    }
+    if (!_group) return;
+    AVMediaSelectionOption *option = [item.currentMediaSelection selectedMediaOptionInMediaSelectionGroup:_group];
+    NSUInteger n = option ? [_group.options indexOfObject:option] : NSNotFound;
+    NSInteger now = n == NSNotFound ? -1 : (NSInteger)n;
+    if (now == _chosen) return;
+    _chosen = now;
+    [_pages tell:PhoneWords at:(int32_t)now text:nil];
+}
+
+- (void)take:(NSString *)lines server:(NSString *)server cookie:(NSString *)cookie {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSString *line in [lines componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
+        if (p.count != 9) continue;
+        Cut *c = [Cut new];
+        c.key = p[0];
+        c.from = p[1].intValue;
+        c.to = p[2].intValue;
+        c.place = CGRectMake(p[3].doubleValue, p[4].doubleValue, p[5].doubleValue, p[6].doubleValue);
+        c.screen = CGSizeMake(MAX(p[7].doubleValue, 1), MAX(p[8].doubleValue, 1));
+        [all addObject:c];
+    }
+    _all = all;
+    _server = server;
+    _cookie = cookie;
+    [_asked removeAllObjects];
+    [self show];
+}
+
+- (void)fetch:(Cut *)c {
+    if ([_asked containsObject:c.key]) return;
+    [_asked addObject:c.key];
+    NSURL *address = [NSURL URLWithString:[_server stringByAppendingString:c.key]];
+    if (!address) return;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:address];
+    if (_cookie.length) [r setValue:_cookie forHTTPHeaderField:@"Cookie"];
+    __weak typeof(self) me = self;
+    [[network() dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *head, NSError *e) {
+        UIImage *picture = !e && ((NSHTTPURLResponse *)head).statusCode == 200 ? [UIImage imageWithData:data] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // After a failure, the app asks again when it needs the picture.
+            [me.asked removeObject:c.key];
+            if (picture) [me.pictures setObject:picture forKey:c.key];
+        });
+    }] resume];
+}
+
+// The place on the screen. `cut_place` of the other apps has the same rules.
+- (CGRect)placeOf:(Cut *)c in:(CGRect)film screen:(CGRect)screen {
+    double across = film.size.width / c.screen.width;
+    double down = c.screen.width > 720 ? across : film.size.height / c.screen.height;
+    CGRect r = CGRectMake(film.origin.x + c.place.origin.x * across, CGRectGetMidY(film) + (c.place.origin.y - c.screen.height / 2) * down,
+                          c.place.size.width * across, c.place.size.height * down);
+    if (r.size.height < screen.size.height / 2) r.origin.y = MAX(MIN(r.origin.y, CGRectGetMaxY(screen) - r.size.height - 8), 8);
+    return r;
+}
+
+- (void)show {
+    Player *p = _pages.player;
+    UIView *over = p.contentOverlayView;
+    int32_t at = milliseconds(p.player.currentTime);
+    Cut *now = nil;
+    int ahead = 0;
+    for (Cut *c in _all) {
+        if (c.to <= at) continue;
+        if (c.from <= at) now = c;
+        if (![_pictures objectForKey:c.key]) [self fetch:c];
+        if (++ahead == 3) break;
+    }
+    UIImage *picture = now ? [_pictures objectForKey:now.key] : nil;
+    if (!picture || !over) { _view.hidden = YES; return; }
+    if (_view.superview != over) {
+        [_view removeFromSuperview];
+        _view = [UIImageView new];
+        [over addSubview:_view];
+    }
+    _view.image = picture;
+    _view.frame = [self placeOf:now in:[over convertRect:p.videoBounds fromView:p.view] screen:over.bounds];
+    _view.hidden = NO;
+}
+@end
+
 @implementation PagesController
 
 - (void)viewDidLoad {
@@ -372,6 +501,7 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     if (item.status == AVPlayerItemStatusReadyToPlay && item.playbackLikelyToKeepUp) about |= 1 << 16;
     if (p.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) about |= 1 << 17;
     [_surface send:PhoneTick mods:0 a:milliseconds(p.currentTime) b:about text:nil];
+    [_cuts look];
 }
 
 - (void)steer:(float)rate to:(int64_t)ms {
@@ -432,6 +562,8 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
 
 - (void)play:(NSURL *)address cookie:(NSString *)cookie title:(NSString *)title from:(int64_t)ms go:(BOOL)go {
     [_music stop];
+    // The field of the search can still have the keyboard.
+    [self.view endEditing:YES];
     [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
     [AVAudioSession.sharedInstance setActive:YES error:nil];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset_at(address, cookie)];
@@ -463,6 +595,9 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
                                                 usingBlock:^(CMTime t) {
         if (milliseconds(t) > 0) [me tell:PhoneMoved at:milliseconds(t) text:nil];
     }];
+    _cuts = [Cuts new];
+    _cuts.pages = self;
+    p.quick = [p.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 20) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) { (void)t; [me.cuts show]; }];
     [self presentViewController:p animated:YES completion:^{ if (go) [p.player play]; }];
 }
 
@@ -482,6 +617,8 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     _player = nil;
     int32_t at = milliseconds(p.player.currentTime);
     [p.player removeTimeObserver:p.timer];
+    [p.player removeTimeObserver:p.quick];
+    _cuts = nil;
     [p.player pause];
     [self tell:PhoneClosed at:at text:nil];
     if (!_music.songs.count) [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -561,6 +698,11 @@ bool media_phone_is_tablet(void) { return UIDevice.currentDevice.userInterfaceId
 void media_phone_note(const uint8_t *words, size_t length) {
     NSString *note = text(words, length);
     dispatch_async(dispatch_get_main_queue(), ^{ [shown show:note]; });
+}
+
+void media_phone_cuts(const uint8_t *lines, size_t lines_length, const uint8_t *server, size_t server_length, const uint8_t *cookie, size_t cookie_length) {
+    NSString *all = text(lines, lines_length), *where = text(server, server_length), *proof = text(cookie, cookie_length);
+    dispatch_async(dispatch_get_main_queue(), ^{ [shown.cuts take:all server:where cookie:proof]; });
 }
 
 // An answer of the server. network.blood reads it, then drops it.

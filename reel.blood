@@ -37,6 +37,8 @@ priv struct Strip {
     /// Where the bytes of the track are, if the file mixes the tracks in small packets. The runs then count inside it.
     flow: Option<Flow> = .None,
     language: str = "",
+    /// The track has subtitles.
+    is_words: bool = false,
 }
 
 /// `starts` tells where each strip starts.
@@ -185,7 +187,7 @@ priv fn track_box(s: Strip, number: u64, start: u64) -> Vec<u8> {
     let head: Vec<u8> = words([7, 0, 0, number, 0, played])
     head.push_bytes(words([0, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000, s.width << 16, s.height << 16]))
     let handler = words([0, 0])
-    handler.push_str(if s.is_video { "vide" } else { "soun" })
+    handler.push_str(if s.is_video { "vide" } else if s.is_words { "subp" } else { "soun" })
     handler.push_bytes(words([0, 0, 0, 0]))
     mp4_box("trak", [
         mp4_box("tkhd", [head]),
