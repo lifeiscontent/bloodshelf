@@ -70,7 +70,7 @@ To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues where you stopped, and plays the next episode.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
-- It plays music: MP3, AAC, ALAC and FLAC, always with the original sound. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
+- It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.

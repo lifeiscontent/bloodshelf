@@ -167,7 +167,7 @@ priv fn store_reel(path: str, stamp: str, strips: [Strip], reason: str) needs { 
 
 /// Removes the indexes of films that the library does not have any more. A refused file is never in the library.
 priv fn drop_lost_reels() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM reels WHERE reason = '' AND path NOT IN (SELECT path FROM items)".exec()?
+    let _ = sql"DELETE FROM reels WHERE reason = '' AND path NOT IN (SELECT path FROM items UNION ALL SELECT path FROM songs)".exec()?
 }
 
 /// Keeps the indexes of the films that people watch now.

@@ -110,7 +110,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Reels, Fi
             let last = if req.route_id() == 14 { req.param(1) } else { req.param(2) }
             if last == .Some("list.m3u8") {
                 let info = Segments.info(path)?
-                return playlist(stream_list(if req.route_id() == 25 { info.pieces } else { info.segments }))
+                return playlist(stream_list(if req.route_id() == 25 { info.pieces } else { info.segments }, ""))
             }
             let .Some(part) = part_of(last ?? "") else { return not_found() }
             let track: Option<u64> = try std.num.parse_u64(req.param(1) ?? "")
@@ -161,7 +161,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Reels, Fi
         UPLOAD_ROUTE | PIECE_ROUTE => answer_upload(req, v)?,
         REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
-        MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE => answer_music(req, v)?,
+        MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE => answer_music(req, v)?,
         ALBUMS_ROUTE | ALBUM_ROUTE | PHOTO_ROUTE | SMALL_PHOTO_ROUTE | LARGE_PHOTO_ROUTE => answer_photos(req, v)?,
         VIEWINGS_ROUTE | JOIN_VIEWING_ROUTE | SAY_ROUTE => answer_together(req, v)?,
         _ => answer_account(req, v)?,

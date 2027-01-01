@@ -5,12 +5,12 @@ namespace bloodshelf
 pub const PLAYLIST_TYPE: str = "application/vnd.apple.mpegurl"
 
 /// The list of the segments of one stream. The addresses are relative to the list. Some players
-/// refuse a part whose name has no known ending.
-pub fn stream_list(parts: [SegmentTime]) -> str {
+/// refuse a part whose name has no known ending. `at` is the directory of the parts.
+pub fn stream_list(parts: [SegmentTime], at: str) -> str {
     let longest: f64 = 1.0
     for s in parts { longest = longest.max(s.duration) }
-    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${longest.ceil().to_u64()}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n"
-    for n in 0..parts.len() { out.push("#EXTINF:${std.text.fmt_f64_fixed(parts[n].duration, 6)},\n$n.m4s\n") }
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:${longest.ceil().to_u64()}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"${at}init.mp4\"\n"
+    for n in 0..parts.len() { out.push("#EXTINF:${std.text.fmt_f64_fixed(parts[n].duration, 6)},\n$at$n.m4s\n") }
     out.push("#EXT-X-ENDLIST\n")
     out
 }

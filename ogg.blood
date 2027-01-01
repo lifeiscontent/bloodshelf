@@ -1,0 +1,203 @@
+/// Reads Ogg files with Opus or Vorbis sound. Many players cannot play them, thus the server changes the sound to AAC.
+namespace bloodshelf
+
+/// A page is a piece of the file. `table` has the sizes of its parts: a part with less than 255 bytes ends a packet.
+priv struct OggPage { body: u64, next: u64, granule: i64, serial: u64, table: Vec<u8> }
+
+/// The sound of an Ogg file. `first` has the first two bytes of each packet, which tell its length.
+priv struct OggSound {
+    is_opus: bool = false,
+    /// The packets before the sound: the kind of the sound, the tags, and the tables of Vorbis.
+    heads: Vec<Vec<u8>> = [],
+    runs: Vec<Run> = [],
+    clips: Vec<Clip> = [],
+    first: Vec<Vec<u8>> = [],
+    size: u64 = 0,
+    serial: u64 = 0,
+}
+
+priv const OGG_HEAD: u64 = 27
+/// Where a damaged file can go on.
+priv const OGG_LOST: u64 = 262_144
+
+pub fn is_ogg(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    n.ends_with(".ogg") || n.ends_with(".oga") || n.ends_with(".opus")
+}
+
+/// Reads the page at `from`, or the next one after damaged bytes.
+priv fn ogg_page(mut t: Tape, from: u64) -> Option<OggPage> needs { remux.Source } fails { BadMedia } {
+    let at = from
+    while at + OGG_HEAD <= t.size && at < from + OGG_LOST {
+        let here = t.reach(at, OGG_HEAD)?
+        if four(t.window, here) != "OGGS" { at += 1; continue }
+        let parts = t.window[here + 26].to_u64()
+        if at + OGG_HEAD + parts > t.size { return .None }
+        let d = t.bytes(at, OGG_HEAD + parts)?
+        let table = d[OGG_HEAD..].to_vec()
+        let size: u64 = 0
+        for n in table { size += n.to_u64() }
+        let body = at + OGG_HEAD + parts
+        if body + size > t.size { return .None }
+        let granule = (le(d, 10, 4) << 32 | le(d, 6, 4)).to_i64()
+        return .Some(OggPage { body, next: body + size, granule, serial: le(d, 14, 4), table })
+    }
+    .None
+}
+
+/// Takes the file apart. With `only_heads`, it stops before the sound.
+priv fn read_ogg(mut t: Tape, only_heads: bool) -> OggSound needs { remux.Source } fails { BadMedia } {
+    let s = OggSound {}
+    let at: u64 = 0
+    // The packet that is not complete yet.
+    let (from, size): (u64, u64) = (0, 0)
+    let start: Vec<u8> = []
+    let wanted: u64 = 1
+    while ogg_page(mut t, at)? is .Some(p) {
+        at = p.next
+        if s.heads.is_empty() && size == 0 { s.serial = p.serial }
+        if p.serial != s.serial { continue }
+        s.runs.push(Run { from: s.size, at: p.body })
+        let place = p.body
+        for part in p.table {
+            let len = part.to_u64()
+            let keep = if s.heads.len() < wanted { len } else { std.num.min(len, 2 - std.num.min(start.len(), 2)) }
+            if start.len() + keep > MAX_TAG { fail bad_reel("the tags are too large") }
+            if keep > 0 { start.push_bytes(t.bytes(place, keep)?) }
+            place += len
+            size += len
+            s.size += len
+            if part == 255 { continue }
+            if s.heads.len() < wanted {
+                if s.heads.is_empty() {
+                    let name = std.text.from_utf8_lossy(start[0..std.num.min(start.len(), 8)])
+                    s.is_opus = name == "OpusHead"
+                    if !s.is_opus && !(name.starts_with("\u{1}vorbis") && start.len() >= 30) { fail bad_reel("the sound is not Opus or Vorbis") }
+                    wanted = if s.is_opus { 2 } else { 3 }
+                }
+                s.heads.push(std.mem.take(mut start))
+                if only_heads && s.heads.len() == wanted { return s }
+            } else if size > 0 {
+                if s.clips.len() >= MAX_CLIPS { fail bad_reel("the file is too long") }
+                s.clips.push(Clip { from, size, at: 0, key: true })
+                s.first.push(std.mem.take(mut start))
+            }
+            from = s.size
+            size = 0
+        }
+    }
+    if s.heads.len() < wanted || wanted == 1 { fail bad_reel("the start of the file is damaged") }
+    s
+}
+
+/// The samples of an Opus packet. RFC 6716, section 3.1.
+priv fn opus_samples(d: [u8]) -> i64 {
+    if d.is_empty() { return 0 }
+    let kind = (d[0] >> 3).to_u64()
+    let one: i64 = if kind < 12 { [480i64, 960, 1920, 2880][kind & 3] } else if kind < 16 { [480i64, 960][kind & 1] } else { [120i64, 240, 480, 960][kind & 3] }
+    one * match d[0] & 3 { 0 => 1i64, 3 => if d.len() > 1 { (d[1] & 63).to_i64() } else { 0 }, _ => 2 }
+}
+
+/// Makes the track of an Ogg file.
+priv fn index_ogg(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let s = read_ogg(mut t, false)?
+    let now: i64 = 0
+    let (rate, channels): (u64, u64) = (48_000, 2)
+    let codec: Vec<u8> = []
+    let head = s.heads[0].clone()
+    if s.is_opus {
+        if head.len() < 19 { fail bad_reel("the header of Opus is too short") }
+        channels = head[9].to_u64()
+        for n in 0..s.clips.len() { s.clips[n].at = now; now += opus_samples(s.first[n]) }
+        // The numbers of an MP4 file have the other order.
+        let own: Vec<u8> = [0, head[9], head[11], head[10], head[15], head[14], head[13], head[12], head[17], head[16]]
+        own.push_bytes(head[18..])
+        codec = sound_entry("Opus", channels, 16, rate, [mp4_box("dOps", [own])])
+    } else {
+        let info = vorbis.read_info(head) catch { vorbis.Error { reason } => fail bad_reel(reason) }
+        rate = info.rate
+        channels = info.channels
+        let good: Vec<Clip> = []
+        let first: Vec<Vec<u8>> = []
+        for n in 0..s.clips.len() { if s.first[n][0] & 1 == 0 { good.push(s.clips[n]); first.push(s.first[n].clone()) } }
+        let long = vorbis.pcopy_durations(head, s.heads[2], first) catch { vorbis.Error { reason } => fail bad_reel(reason) }
+        // The first packet has no sound of its own.
+        for n in 0..good.len() { good[n].at = now; if n > 0 { now += long[n].to_i64() } }
+        s.clips = move good
+        // The three packets, one after the other, with the sizes of the first two.
+        let all: Vec<u8> = [2]
+        for n in 0..2u64 {
+            for _ in 0..s.heads[n].len() / 255 { all.push(255) }
+            all.push((s.heads[n].len() % 255).to_u8())
+        }
+        for h in s.heads { all.push_bytes(h) }
+        codec = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0xDD, false, all)])
+    }
+    if s.clips.is_empty() { fail bad_reel("the file has no sound") }
+    [Strip { is_video: false, entry: codec, rate: rate.to_i64(), last: 960, size: s.size, runs: s.runs.clone(), clips: s.clips.clone() }]
+}
+
+/// Reads the tags and the length of an Ogg file, without its sound.
+priv fn ogg_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let s = read_ogg(mut t, true)?
+    let out = Tags { codec: if s.is_opus { "opus" } else { "vorbis" } }
+    let skip: u64 = if s.is_opus { 8 } else { 7 }
+    // A song with damaged tags still plays.
+    let _: Option<()> = try read_comments(s.heads[1][std.num.min(skip, s.heads[1].len())..], mut out)
+    let (rate, early): (u64, u64) = if s.is_opus && s.heads[0].len() >= 12 { (48_000, le(s.heads[0], 10, 2)) } else { (le(s.heads[0], 12, 4), 0) }
+    // The last page tells the number of samples in the file.
+    let at = t.size.saturating_sub(65_536 * 2)
+    let end: i64 = 0
+    while ogg_page(mut t, at)? is .Some(p) {
+        at = p.next
+        if p.serial == s.serial { end = std.num.max(end, p.granule) }
+    }
+    if rate > 0 { out.duration_ms = (end.to_u64().saturating_sub(early).to_f64() * 1000.0 / rate.to_f64()).to_i64() }
+    out
+}
+
+/// The length of one part of a converted song, in seconds.
+priv const SONG_PART: f64 = 6.0
+
+priv fn song_parts(seconds: f64) -> Vec<SegmentTime> {
+    let out: Vec<SegmentTime> = []
+    let at: f64 = 0.0
+    while at < seconds { out.push(SegmentTime { start: at, duration: std.f64.min(SONG_PART, seconds - at) }); at += SONG_PART }
+    out
+}
+
+/// The sound at the start of an Opus file that nobody must hear, in nanoseconds. RFC 7845, section 4.2.
+priv fn opus_early(t: remux.Track) -> i64 {
+    if t.codec is .Opus && t.codec_private.len() > 11 { le(t.codec_private, 10, 2).to_i64() * 1_000_000_000 / 48_000 } else { 0 }
+}
+
+priv fn song_length(media: remux.Media) -> f64 { (media.duration ?? 0.0) - (if media.tracks.is_empty() { 0.0 } else { opus_early(media.tracks[0]).to_f64() / 1_000_000_000.0 }) }
+
+/// The list of the parts of the song `id`. The addresses are relative to the address of the song.
+priv fn song_list(path: str, id: i64) -> str needs { Reels, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { Film(path) } {
+        let media = remux.open() catch { e => fail bad(e) }
+        stream_list(song_parts(song_length(media)), "$id/aac/")
+    }
+}
+
+/// Makes one part of a song as AAC. The result is `None` when the song does not have it.
+priv fn song_part(path: str, part: StreamPart) -> Option<Vec<u8>> needs { Reels, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { Film(path) } {
+        try {
+            let media = remux.open()?
+            let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && can_convert(t) }) else { return .None }
+            match part {
+                .Header => .Some(aac_init(media, track)?),
+                .Segment { index } => {
+                    let parts = song_parts(song_length(media))
+                    if index >= parts.len() { return .None }
+                    .Some(aac_segment(media, track, opus_early(media.tracks[track]), remux.Segment { start: parts[index].start, duration: parts[index].duration }, index)?)
+                },
+            }
+        } catch {
+            BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+            e => fail bad(e),
+        }
+    }
+}

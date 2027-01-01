@@ -1,4 +1,5 @@
-/// Reads the tags of a song: its title, its album, its length and its cover. It knows MP3 (ID3v2), M4A and FLAC.
+/// Reads the tags of a song: its title, its album, its length and its cover. It knows MP3 (ID3v2), M4A, FLAC,
+/// WAV, AIFF, AAC and Ogg.
 ///
 /// Files are untrusted: each load is bounds-checked, because a trap stops the server.
 namespace bloodshelf
@@ -23,7 +24,7 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
@@ -31,6 +32,10 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if n.ends_with(".mp3") { return .Some(.Mp3) }
     if n.ends_with(".m4a") { return .Some(.M4a) }
     if n.ends_with(".flac") { return .Some(.Flac) }
+    if n.ends_with(".wav") { return .Some(.Wav) }
+    if n.ends_with(".aif") || n.ends_with(".aiff") || n.ends_with(".aifc") { return .Some(.Aiff) }
+    if n.ends_with(".aac") { return .Some(.Aac) }
+    if is_ogg(n) { return .Some(.Ogg) }
     .None
 }
 
@@ -226,6 +231,10 @@ pub fn read_comments(data: [u8], mut t: Tags) fails { BadMedia } {
             "tracknumber" => t.track = first_number(text) ?? 0,
             "discnumber" => t.disc = first_number(text) ?? 0,
             "date" | "year" => t.year = tag_year(text),
+            "metadata_block_picture" => if t.cover.is_empty() {
+                let picture: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Lenient)
+                if picture is .Some(p) { t.cover = flac_picture(p) }
+            },
             _ => {},
         }
     }
@@ -322,6 +331,119 @@ priv fn read_m4a(fd: std.os.Fd, size: u64) -> Tags needs { std.sys.Fs } fails { 
     t
 }
 
+/// A text of a WAV or AIFF file. Old programs do not use UTF-8.
+priv fn chunk_text(d: [u8]) -> str {
+    let plain: Option<str> = try std.text.from_utf8(d.to_vec())
+    id3_text(if plain.is_some() { 3 } else { 0 }, d)
+}
+
+/// Reads an ID3 tag with its header. The result is `None` when `d` does not start with one.
+priv fn whole_id3(d: [u8]) -> Option<Tags> {
+    if d.len() < 10 || d[0] != 'I' || d[1] != 'D' || d[2] != '3' || d[3] < 2 || d[3] > 4 { return .None }
+    .Some(read_id3(d[3], d[5], d[10..std.num.min(d.len(), 10 + load_soft_u32(d, 6))]))
+}
+
+/// Reads a WAV or AIFF file. Both are a list of pieces with a name and a size, but their numbers have a different order.
+priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails { BadMedia } {
+    if t.size < 12 { fail bad_tag() }
+    let head = t.bytes(0, 12)?
+    let kind = four(head, 8)
+    if if big { four(head, 0) != "FORM" || kind != "AIFF" && kind != "AIFC" } else { four(head, 0) != "RIFF" && four(head, 0) != "RF64" || kind != "WAVE" } {
+        fail BadMedia { reason: "not a ${if big { "AIFF" } else { "WAV" }} file" }
+    }
+    let out = Tags { codec: "pcm" }
+    let better: Option<Tags> = .None
+    let bytes_in_second: u64 = 0
+    let length: Option<i64> = .None
+    let at: u64 = 12
+    while at + 8 <= t.size {
+        let b = t.bytes(at, 8)?
+        let (name, said) = (four(b, 0), if big { std.bytes.load_u32_be(b, 4).to_u64() } else { le(b, 4, 4) })
+        at += 8
+        // A program that did not end correctly leaves a wrong size. A file with more than 4 GB has one too.
+        let size = std.num.min(said, t.size - at)
+        let body: Vec<u8> = if size <= MAX_TAG && name != "DATA" && name != "SSND" { t.bytes(at, size)? } else { [] }
+        match name {
+            "FMT." => {
+                if size < 16 { fail bad_tag() }
+                if !(le(body, 0, 2) is 1 | 3 | 0xFFFE) { fail BadMedia { reason: "the server does not know the sound of this WAV file" } }
+                bytes_in_second = le(body, 8, 4)
+            },
+            "DATA" => {
+                if said == 0 || said == 0xffff_ffff { size = t.size - at }
+                if bytes_in_second > 0 { length = .Some((size.to_f64() * 1000.0 / bytes_in_second.to_f64()).to_i64()) }
+            },
+            "COMM" => {
+                if size < 18 { fail bad_tag() }
+                // The rate is a number with 80 bits.
+                let power = ((body[8] & 127).to_u64() << 8 | body[9].to_u64()).to_i64() - 16383
+                let rate = if power >= 0 && power < 32 { std.bytes.load_u32_be(body, 10).to_u64() >> (31 - power).to_u64() } else { 0 }
+                if rate > 0 { length = .Some((std.bytes.load_u32_be(body, 2).to_u64() * 1000 / rate).to_i64()) }
+            },
+            "LIST" => if size >= 4 && four(body, 0) == "INFO" {
+                let n: u64 = 4
+                while n + 8 <= size {
+                    let (key, len) = (four(body, n), le(body, n + 4, 4))
+                    n += 8
+                    if len > size - n { break }
+                    let text = chunk_text(body[n..n + len])
+                    match key {
+                        "INAM" => out.title = text,
+                        "IART" => out.artist = text,
+                        "IPRD" => out.album = text,
+                        "ICRD" => out.year = tag_year(text),
+                        "ITRK" | "IPRT" => out.track = first_number(text) ?? 0,
+                        _ => {},
+                    }
+                    n += len + (len & 1)
+                }
+            },
+            "NAME" => out.title = chunk_text(body),
+            "AUTH" => out.artist = chunk_text(body),
+            "ID3." => better = whole_id3(body),
+            _ => {},
+        }
+        at += size + (size & 1)
+    }
+    let .Some(ms) = length else { fail BadMedia { reason: "no sound" } }
+    // An ID3 tag says more than the pieces of the format.
+    if better is .Some(b) && (b.title.len() > 0 || b.album.len() > 0) { out = b.clone() }
+    out.codec = "pcm"
+    out.duration_ms = ms
+    out
+}
+
+priv const ADTS_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+/// Reads an AAC file without a container. It does not tell its length, thus the server counts the packets.
+priv fn read_aac(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let out = Tags {}
+    let at: u64 = 0
+    if t.size >= 10 {
+        let head = t.bytes(0, 10)?
+        if four(head, 0).starts_with("ID3") {
+            let len = std.num.min(10 + load_soft_u32(head, 6), t.size)
+            if len <= MAX_TAG { out = whole_id3(t.bytes(0, len)?) ?? Tags {} }
+            at = len
+        }
+    }
+    let (samples, rate): (u64, u64) = (0, 0)
+    while at + 7 <= t.size {
+        let here = t.reach(at, 7)?
+        let d = t.window[here..here + 7]
+        let size = (d[3] & 3).to_u64() << 11 | d[4].to_u64() << 3 | d[5].to_u64() >> 5
+        let speed = (d[2] >> 2 & 15).to_u64()
+        if d[0] != 255 || d[1] & 0xF6 != 0xF0 || size < 7 || speed > 12 { if samples == 0 { fail BadMedia { reason: "no AAC sound" } } else { break } }
+        rate = ADTS_RATES[speed]
+        samples += 1024 * ((d[6] & 3).to_u64() + 1)
+        at += size
+    }
+    if rate == 0 { fail BadMedia { reason: "no AAC sound" } }
+    out.codec = "aac"
+    out.duration_ms = (samples * 1000 / rate).to_i64()
+    out
+}
+
 pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -330,5 +452,9 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
         .Mp3 => read_mp3(fd, size)?,
         .M4a => read_m4a(fd, size)?,
         .Flac => read_flac(fd, size)?,
+        _ => provide { remux.file.OnDisk(path) } {
+            let tape = Tape.open()?
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, _ => ogg_tags(mut tape)? }
+        },
     }
 }

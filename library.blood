@@ -228,7 +228,7 @@ priv fn find_known(known: [KnownFile], path: str) -> Option<u64> {
 
 priv const MOST_PROBLEMS: u64 = 20
 
-priv fn ScanReport.note(mut r: ScanReport, path: str, reason: str) {
+fn ScanReport.note(mut r: ScanReport, path: str, reason: str) {
     if r.problems.len() < MOST_PROBLEMS { r.problems.push("$path: $reason") }
 }
 
