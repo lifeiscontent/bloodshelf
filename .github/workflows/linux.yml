@@ -1,0 +1,38 @@
+name: Linux
+
+# Tests and builds the server. No environment, no secrets and no id-token.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check-linux:
+    name: Linux x64 (tests, server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Clang and LLD
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Install the pinned Blood
+        run: bash scripts/install-toolchain.sh
+      - name: Test
+        run: sh scripts/check.sh
+      - name: Build the server and get its page
+        run: |
+          sh scripts/build.sh out
+          sh scripts/smoke-server.sh out

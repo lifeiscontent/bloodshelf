@@ -12,10 +12,10 @@ There is no download yet. To build the app, see [The apps](#the-apps).
 
 ## Start the server without the app
 
-You need Blood 0.0.29 on macOS or Linux. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
+You need Blood 0.0.29 on macOS or Linux. `scripts/install-toolchain.sh` puts that version in `.toolchain/`. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
 
 ```
-sh build.sh
+sh scripts/build.sh
 ./bootleg ~/Movies
 ```
 
@@ -45,11 +45,11 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 ## The apps
 
 ```
-sh mac/bundle.sh DIRECTORY      makes Bootleg.app for the Mac
-sh ios/bundle.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
+sh scripts/bundle-mac.sh DIRECTORY      makes Bootleg.app for the Mac
+sh scripts/bundle-ios.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
 ```
 
-`mac/release.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
+`scripts/release-mac.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
 
 The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity.
 
@@ -64,7 +64,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 ## Tests
 
 ```
-blood test
+sh scripts/check.sh
 sh e2e/run.sh
 ```
 

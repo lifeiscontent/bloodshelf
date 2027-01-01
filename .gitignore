@@ -11,6 +11,6 @@
 /*.db-*
 /e2e/shots/
 .env
-/mac/*.app/
 /bootleg.wasm
-/mac/*.dmg
+/.toolchain/
+/out/

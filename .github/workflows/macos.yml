@@ -1,0 +1,36 @@
+name: macOS
+
+# Checks the code and builds the app without a certificate. No environment, no secrets and no id-token.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check-macos:
+    name: macOS arm64 (lint, tests, unsigned app)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood
+        run: bash scripts/install-toolchain.sh
+      - name: Install LLVM, because Apple's Clang cannot make WebAssembly
+        run: brew install llvm lld
+      - name: Lint, check and test
+        run: sh scripts/check.sh
+      - name: Build the unsigned app
+        run: sh scripts/bundle-mac.sh out

@@ -1,15 +1,15 @@
 #!/bin/sh
-# Makes the app "Bootleg.app". Usage: `sh bundle.sh [DIRECTORY]`. The default is this directory.
-# Set SIGN_AS to the name of a Developer ID certificate to make an app for other computers.
-# Without it, the app has a signature that is only good on this computer.
+# Makes the app "Bootleg.app". Usage: `sh scripts/bundle-mac.sh DIRECTORY`.
+# The signature of this app is only good on this computer. See scripts/release-mac.sh for a different one.
 set -eu
-to=$(cd "${1:-$(dirname "$0")}" && pwd)
-cd "$(dirname "$0")"
+to=$(mkdir -p "$1" && cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+version=${BOOTLEG_VERSION:-$(cat VERSION)}
 app="$to/Bootleg.app"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 blood build bootleg_mac.main -o "$work/bootleg"
-sh ../build.sh "$work/server"
+sh scripts/build.sh "$work/server"
 blood build bootleg_mac.icon.main -o "$work/icon"
 "$work/icon" "$work/icon.png"
 mkdir "$work/icon.iconset"
@@ -26,7 +26,7 @@ cp "$work/server/bootleg" "$app/Contents/Helpers/bootleg-server"
 cp "$work/server/bootleg.wasm" "$app/Contents/Resources/bootleg.wasm"
 # The server in the home has no TLS, and macOS does not let an app use such a server without the
 # permission `NSAllowsArbitraryLoads`.
-cat >"$app/Contents/Info.plist" <<'PLIST'
+cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -35,8 +35,8 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>bootleg</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>${BOOTLEG_BUILD_NUMBER:-1}</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -45,11 +45,6 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 # The signature of the app contains the signature of the server, thus the server comes first.
-for part in "$app/Contents/Helpers/bootleg-server" "$app"; do
-    if [ -n "${SIGN_AS:-}" ]; then
-        codesign --force --sign "$SIGN_AS" --options runtime --timestamp "$part"
-    else
-        codesign --force --sign - "$part" 2>/dev/null
-    fi
-done
+codesign --force --sign - "$app/Contents/Helpers/bootleg-server" 2>/dev/null
+codesign --force --sign - "$app" 2>/dev/null
 echo "ok: $app"

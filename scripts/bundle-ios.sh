@@ -1,11 +1,11 @@
 #!/bin/sh
-# Makes the app for the iPhone simulator. Usage: `sh bundle.sh DIRECTORY`.
-# For a real iPhone: `sh bundle.sh DIRECTORY phone`. That app has no signature.
+# Makes the app for the iPhone simulator. Usage: `sh scripts/bundle-ios.sh DIRECTORY`.
+# For a real iPhone: `sh scripts/bundle-ios.sh DIRECTORY phone`. That app has no signature.
 set -eu
 mkdir -p "$1"
 to=$(cd "$1" && pwd)
 kind=${2:-simulator}
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../ios"
 app="$to/Bootleg.app"
 ui=${BLOOD_UI:-$HOME/GitHub/anomalyco/blood/pkg/ui}
 work=$(mktemp -d)
