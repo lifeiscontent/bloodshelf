@@ -69,7 +69,8 @@ main() {
     rm -rf "${top:?}/$version"
     install -d -m 755 "$top/$version"
     tar -xzf "$work/bootleg.tar.gz" -C "$top/$version" --strip-components=1 --no-same-owner
-    if [ -n "$name" ]; then get_certificate; fi
+    # certbot renews the certificate itself, thus an update does not need it.
+    if [ -n "$name" ] && [ -z "$update" ]; then get_certificate; fi
     write_units
     ln -sfn "$version" "$top/now"
     systemctl daemon-reload
