@@ -1,16 +1,16 @@
-/// Browser tests. This is a separate package because Bloodwright needs Blood 0.0.23, and because
-/// the server must not get the capabilities of the test tools.
+/// Browser tests. This is a separate package because Bloodwright needs many capabilities, which
+/// the server must not have.
 Package {
     name: "bootleg_e2e"
-    toolchain: "0.0.23"
+    toolchain: "0.0.29"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "bloodwright", source: .Git { url: "https://github.com/collective-sw/bloodwright.git", tag: "v0.1.1", path: "bloodwright" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloodwright", source: .Git { url: "https://github.com/collective-sw/bloodwright.git", tag: "v0.1.2", path: "bloodwright" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["bloodwright", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["bloodwright", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["bloodwright", "http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["bloodwright", "tls"], caps: [.Fs] }
+        Grant { via: ["bloodwright", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["bloodwright", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["bloodwright", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["bloodwright", "tls"], source: .Blood, caps: [.Fs] }
     ]
 }

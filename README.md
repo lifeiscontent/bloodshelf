@@ -6,7 +6,7 @@ It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use
 
 ## Start the server
 
-You need Blood 0.0.28 and macOS.
+You need Blood 0.0.29 and macOS.
 
 ```
 blood build -o ./bootleg

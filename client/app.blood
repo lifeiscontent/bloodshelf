@@ -338,7 +338,7 @@ pub fn ids_with(h: Home, id: i64) -> Vec<i64> {
 
 /// The page went away, or it has its new details.
 pub fn leave_fixing(mut s: State) {
-    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { let _: Option<Page> = try s.pages.pop() }
+    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { s.pages.truncate(s.pages.len() - 1) }
     s.fixing = Fixing {}
 }
 
@@ -417,7 +417,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let last: Option<Page> = try s.pages.pop()
             if last is .Some(.Player) { s.orders.push(.Close) }
             if last is .Some(.Wall { .. }) {
-                let _: Option<Wall> = try s.walls.pop()
+                if s.walls.len() > 0 { s.walls.truncate(s.walls.len() - 1) }
                 s.wall_at = 0.0
                 fill_wall(mut s)
             }

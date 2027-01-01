@@ -110,7 +110,7 @@ priv fn carry(mut a: App, album: bootleg_client.Album) -> bool needs { ui.Window
                 if o is .Open { id, from_ms } {
                     // The player of the phone is above the page, and it can also be a small picture that
                     // stays there. Thus the person can use the pages.
-                    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { let _: Option<bootleg_client.Page> = try a.s.pages.pop() }
+                    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
                     let name = if a.s.film.len() > 0 { bootleg_client.name_of(a.s.film[0].item) } else { "" }
                     Phone.play(std.bytes.of_str("${a.line.to.address}/media/$id/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms)
                 }

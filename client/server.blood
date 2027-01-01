@@ -37,7 +37,7 @@ priv struct Details { plot: str, actors: Vec<Actor>, makers: str, from_tmdb: boo
 @derive(Eq, Show)
 pub struct About { pub plot: str = "", pub actors: Vec<str> = [], pub makers: str = "", pub from_tmdb: bool = false }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Position { position_ms: i64 }
 
 @derive(std.Json, Eq, Show)
@@ -105,7 +105,7 @@ pub struct Cue { pub from: f64, pub to: f64, pub lines: Vec<str> }
 @derive(std.Json, Eq, Show)
 pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Chosen { id: i64 }
 
 @derive(std.Json)
@@ -331,7 +331,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } 
         },
         .About { id } => {
             let d = get(to, "/api/items/$id/details")?.json<Details>()?
-            .Some(.About { id, about: About { plot: d.plot.clone(), actors: [a.name.clone() for a in d.actors], makers: d.makers.clone(), from_tmdb: d.from_tmdb } })
+            .Some(.About { id, about: About { plot: d.plot.clone(), actors: [actor.name.clone() for actor in d.actors], makers: d.makers.clone(), from_tmdb: d.from_tmdb } })
         },
         .Cast { name } => {
             let path = "/api/actors/"

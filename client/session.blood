@@ -80,7 +80,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Devices { devices } => { s.account.devices = move devices },
         .Done { deed, code } => {
             s.form = Form {}
-            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { let _: Option<Page> = try s.pages.pop() }
+            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
             s.account.note = note_of(deed)
             s.account.code = move code
             if deed is .Invite { guest, id } {

@@ -218,11 +218,4 @@ unset MEDIA_COOKIE
 "$work/client" put "$url/api/items/$id/position" '{"position_ms":30000}'
 stop
 start
-# Bloodwright does not compile on a newer Blood. Blood refuses an old pin unless we name it here. An old
-# Blood cannot read the workspace file above this directory, thus the tests run from a copy.
-mkdir -p "$work/pages/shots"
-cp package.blood package.lock ./*_tests.blood "$work/pages"
-result=0
-(cd "$work/pages" && BLOOD_TOOLCHAIN=0.0.23 blood test) || result=$?
-cp "$work"/pages/shots/* shots/
-exit "$result"
+blood test
