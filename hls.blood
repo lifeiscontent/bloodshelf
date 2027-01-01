@@ -30,44 +30,68 @@ priv fn codecs_of(mime: str) -> str {
 /// A playlist cannot hold quotes or new lines in a name.
 priv fn quoted(name: str) -> str { name.replace("\"", "'").replace("\n", " ").replace("\r", " ") }
 
-priv fn media_line(kind: str, name: str, language: str, first: bool, address: str) -> str {
-    let tongue = if language.len() > 0 { ",LANGUAGE=\"${quoted(language)}\"" } else { "" }
-    let start = if kind == "AUDIO" { ",DEFAULT=${if first { "YES" } else { "NO" }}" } else { ",DEFAULT=NO" }
-    "#EXT-X-MEDIA:TYPE=$kind,GROUP-ID=\"$kind\",NAME=\"${quoted(name)}\"$tongue$start,AUTOSELECT=YES,URI=\"$address\"\n"
+/// Sound that only some players can play. It is the best sound, thus those players must get it.
+priv fn is_dolby(s: SoundTrack) -> bool { s.codec == "ac3" || s.codec == "eac3" }
+
+priv fn sound_line(s: SoundTrack, name: str, group: str, first: bool, as_aac: bool) -> str {
+    let tongue = if s.language.len() > 0 { ",LANGUAGE=\"${quoted(s.language)}\"" } else { "" }
+    let channels = if as_aac { 2 } else { s.channels }
+    let size = if channels > 0 { ",CHANNELS=\"$channels\"" } else { "" }
+    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"$group\",NAME=\"${quoted(name)}\"$tongue,DEFAULT=${if first { "YES" } else { "NO" }},AUTOSELECT=YES$size,URI=\"${if as_aac { "aac" } else { "sound" }}/${s.id}/list.m3u8\"\n"
+}
+
+priv fn subtitle_line(s: Subtitle, name: str) -> str {
+    let tongue = if s.language.len() > 0 { ",LANGUAGE=\"${quoted(s.language)}\"" } else { "" }
+    "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"SUBTITLES\",NAME=\"${quoted(name)}\"$tongue,DEFAULT=NO,AUTOSELECT=YES,URI=\"subtitles/${s.id}/list.m3u8\"\n"
 }
 
 priv const SOUND_BITRATE: u64 = 192_000
 
-priv fn picture_line(speed: u64, codec: str, sounds: Vec<str>, width: u64, height: u64, has_sound: bool, has_text: bool, address: str) -> str {
-    let codecs = if sounds.len() > 0 { "$codec,${std.text.join(sounds, ",")}" } else { codec.clone() }
-    let groups = "${if has_sound { ",AUDIO=\"AUDIO\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
-    "#EXT-X-STREAM-INF:BANDWIDTH=$speed,CODECS=\"$codecs\",RESOLUTION=${width}x$height$groups\n$address\n"
+/// A set of the sounds of a film, and their codecs.
+priv struct SoundGroup { id: str, codecs: Vec<str> }
+
+/// The names of the pictures in each quality, with one set of the sounds.
+priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: bool) -> str {
+    let out = ""
+    let sounds = if group is .Some(g) { ",${std.text.join(g.codecs, ",")}" } else { "" }
+    let groups = "${if group is .Some(g) { ",AUDIO=\"${g.id}\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
+    out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height}$groups\npicture/list.m3u8\n")
+    for q in info.qualities {
+        out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + SOUND_BITRATE},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height}$groups\nconverted/${q.lines}/list.m3u8\n")
+    }
+    out
 }
 
 /// The first list that a player reads. It names the pictures, each sound and each subtitle track.
 /// Then it names the smaller qualities, and the player takes one that the network is fast enough for.
+///
+/// A film with Dolby sound has each sound two times: as the file has it, and as AAC. The player ignores
+/// what it cannot play, thus each one gets the best sound that it can play.
 pub fn film_list(info: StreamInfo, subtitles: [Subtitle]) -> str {
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
-    let codecs: Vec<str> = []
-    let count: u64 = 0
-    for s in info.sounds {
-        if s.mime.len() == 0 && !s.converts { continue }
-        count += 1
-        // Two tracks can have the same language and title, but each name must be different.
-        let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
-        let address = if s.mime.len() > 0 { "sound/${s.id}/list.m3u8" } else { "aac/${s.id}/list.m3u8" }
-        out.push(media_line("AUDIO", "$count. $title", s.language, count == 1, address))
-        let codec = if s.mime.len() > 0 { codecs_of(s.mime) } else { "mp4a.40.2" }
-        if !codecs.contains(codec) { codecs.push(codec) }
+    let groups: Vec<SoundGroup> = []
+    for everywhere in [false, true] {
+        if everywhere && !info.sounds.any({ s => is_dolby(s) && s.mime.len() > 0 && s.converts }) { continue }
+        let group = SoundGroup { id: if everywhere { "AAC" } else { "AUDIO" }, codecs: [] }
+        let count: u64 = 0
+        for s in info.sounds {
+            if s.mime.len() == 0 && !s.converts { continue }
+            count += 1
+            // Two tracks can have the same language and title, but each name must be different.
+            let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
+            let as_aac = s.mime.len() == 0 || everywhere && is_dolby(s) && s.converts
+            out.push(sound_line(s, "$count. $title", group.id, count == 1, as_aac))
+            let codec = if as_aac { "mp4a.40.2" } else { codecs_of(s.mime) }
+            if !group.codecs.contains(codec) { group.codecs.push(codec) }
+        }
+        if count > 0 { groups.push(move group) }
     }
     for n in 0..subtitles.len() {
         let s = subtitles[n]
         let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
-        out.push(media_line("SUBTITLES", "${n + 1}. $title", s.language, false, "subtitles/${s.id}/list.m3u8"))
+        out.push(subtitle_line(s, "${n + 1}. $title"))
     }
-    out.push(picture_line(info.bitrate, codecs_of(info.mime), codecs, info.width, info.height, count > 0, subtitles.len() > 0, "picture/list.m3u8"))
-    for q in info.qualities {
-        out.push(picture_line(q.bitrate + SOUND_BITRATE, codecs_of(q.mime), codecs, q.width, q.height, count > 0, subtitles.len() > 0, "converted/${q.lines}/list.m3u8"))
-    }
+    if groups.is_empty() { out.push(picture_lines(info, .None, subtitles.len() > 0)) }
+    for g in move groups { out.push(picture_lines(info, .Some(move g), subtitles.len() > 0)) }
     out
 }

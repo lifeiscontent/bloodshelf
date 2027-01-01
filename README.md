@@ -45,6 +45,8 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 ## What it does
 
 - It plays MP4 and MKV files with H.264 or HEVC pictures. It changes the pictures or the sound when a device cannot play them.
+- The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
+- A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It continues a film where you stopped, and plays the next episode.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.

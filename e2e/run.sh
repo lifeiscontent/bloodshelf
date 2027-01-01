@@ -105,7 +105,10 @@ echo "ok: the server converts AC-3 sound"
 # Players that are not a web page read this list. Each address in it must work.
 get "/media/$tongues/film.m3u8" >"$work/film.m3u8"
 grep -q 'LANGUAGE="eng",DEFAULT=YES' "$work/film.m3u8"
-for list in picture/list.m3u8 sound/1/list.m3u8 sound/2/list.m3u8; do
+# A player without Dolby takes the set of sounds that has none.
+grep -q 'CODECS="[^"]*ac-3[^"]*".*AUDIO="AUDIO"' "$work/film.m3u8"
+grep 'AUDIO="AAC"' "$work/film.m3u8" | grep -vq 'ac-3'
+for list in picture/list.m3u8 sound/1/list.m3u8 sound/2/list.m3u8 aac/1/list.m3u8; do
     grep -q "$list" "$work/film.m3u8"
     get "/media/$tongues/$list" >"$work/list.m3u8"
     for part in $(grep -v '^#' "$work/list.m3u8") init.mp4; do

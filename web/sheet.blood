@@ -125,10 +125,11 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
             v.attr("autoplay", "")
             v.attr("playsinline", "")
             v.attr("poster", "/media/$id/scene")
-            // The browser starts at this second. The first address is for a browser that plays HLS.
+            // The browser starts at this second. HLS is first, because its quality follows the speed of the
+            // network. A browser that cannot play HLS takes the file.
             let start = if i.resume_ms > 0 { "#t=${i.resume_ms / 1000}" } else { "" }
-            if !i.segmented { v.el("source") { v => v.attr("src", "/media/$id$start"); v.attr("type", "video/mp4") } }
             v.el("source") { v => v.attr("src", "/media/$id/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl") }
+            if !i.segmented { v.el("source") { v => v.attr("src", "/media/$id$start"); v.attr("type", "video/mp4") } }
             for t in s.subtitles {
                 v.el("track", key: t.id) { v =>
                     v.attr("kind", "subtitles")
