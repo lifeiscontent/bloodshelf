@@ -1,5 +1,5 @@
 /// What each message changes, and what the page asks the server.
-namespace bootleg_web
+namespace bloodshelf_web
 
 pub enum Msg {
     Go(Route)
@@ -97,7 +97,7 @@ priv struct NewSecond { secret: str, address: str, picture: Vec<str> }
 @derive(std.Json)
 priv struct Recovery { codes: Vec<str> }
 
-pub fn app() -> web.App<State, Msg, Props> { web.App.from("bootleg", init, draw, on).on_mount(on_mount).listen(listen) }
+pub fn app() -> web.App<State, Msg, Props> { web.App.from("bloodshelf", init, draw, on).on_mount(on_mount).listen(listen) }
 
 pub fn init(move p: Props) -> State {
     State {

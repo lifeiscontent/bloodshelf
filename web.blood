@@ -1,8 +1,8 @@
-/// Sends the web app. The app is in the package `bootleg_web`.
-namespace bootleg
+/// Sends the web app. The app is in the package `bloodshelf_web`.
+namespace bloodshelf
 
 /// The file with the compiled app. It is next to the program.
-priv const APP_FILE: str = "bootleg.wasm"
+priv const APP_FILE: str = "bloodshelf.wasm"
 /// The same as the policy of blood-web, and the page can also play media from this server.
 priv const PAGE_POLICY: str = "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 priv const ICON: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#111012'/><g fill='#f5f3f4'><rect x='6' y='9' width='4.4' height='16' rx='1.2'/><rect x='12' y='6.5' width='4.4' height='18.5' rx='1.2'/></g><rect x='20.4' y='8.2' width='4.8' height='17' rx='1.2' fill='#ff5c7f' transform='rotate(-14 22.8 25)'/></svg>"
@@ -63,21 +63,21 @@ pub fn device_name(agent: str) -> str {
     if system.is_empty() { name } else { "$name on $system" }
 }
 
-priv fn style_name() -> str { "style.${short_hash(std.bytes.of_str(bootleg_web.STYLE))}.css" }
+priv fn style_name() -> str { "style.${short_hash(std.bytes.of_str(bloodshelf_web.STYLE))}.css" }
 
 /// The address of the page tells the app what to draw. `state` is the same as in `Me`.
 priv fn page(req: http.Request, state: str) -> http.Response needs { WebApp } {
-    let app_url = "/assets/bootleg.${WebApp.version()}.wasm"
+    let app_url = "/assets/bloodshelf.${WebApp.version()}.wasm"
     let query = std.text.from_utf8_lossy(req.query())
     let place = std.text.from_utf8_lossy(req.path())
     let path = if query.is_empty() { place } else { "$place?$query" }
-    let props = bootleg_web.Props { path, state: state.clone(), device: device_name(req.header("user-agent") ?? "") }
+    let props = bloodshelf_web.Props { path, state: state.clone(), device: device_name(req.header("user-agent") ?? "") }
     let head = web.Head {
-        title: "Bootleg", icon: "/assets/icon.svg", color_scheme: "dark", theme_color: "#111012", noindex: true
+        title: "Bloodshelf", icon: "/assets/icon.svg", color_scheme: "dark", theme_color: "#111012", noindex: true
         styles: ["/assets/${style_name()}"], preload: app_url
         more: [web.Head.Tag.script(web.runtime.boot_url())]
     }
-    let html = web.page(head) { v => v.mount(web.App.with(bootleg_web.app(), props.clone()), src: app_url, build_id: WebApp.version()) }
+    let html = web.page(head) { v => v.mount(web.App.with(bloodshelf_web.app(), props.clone()), src: app_url, build_id: WebApp.version()) }
     http.Response.text(200, html).with_content_type("text/html; charset=utf-8")
         .with_header("Content-Security-Policy", PAGE_POLICY)
         .with_header("Referrer-Policy", "no-referrer")
@@ -87,11 +87,11 @@ priv fn page(req: http.Request, state: str) -> http.Response needs { WebApp } {
 priv fn asset(req: http.Request) -> http.Response needs { WebApp } {
     let name = req.param(0) ?? ""
     let forever = "public, max-age=31536000, immutable"
-    if name == "bootleg.${WebApp.version()}.wasm" {
+    if name == "bloodshelf.${WebApp.version()}.wasm" {
         // Each browser that runs WebAssembly reads gzip.
         return http.Response.bytes(200, WebApp.packed()).with_content_type("application/wasm").with_header("Content-Encoding", "gzip").with_header("Cache-Control", forever)
     }
-    if name == style_name() { return http.Response.text(200, bootleg_web.STYLE.clone()).with_content_type("text/css; charset=utf-8").with_header("Cache-Control", forever) }
+    if name == style_name() { return http.Response.text(200, bloodshelf_web.STYLE.clone()).with_content_type("text/css; charset=utf-8").with_header("Cache-Control", forever) }
     if name == FONT_FILE && WebApp.font().len() > 0 { return http.Response.bytes(200, WebApp.font()).with_content_type("font/woff2").with_header("Cache-Control", "max-age=2592000") }
     if name == "icon.svg" { return http.Response.text(200, ICON.clone()).with_content_type("image/svg+xml").with_header("Cache-Control", "max-age=86400") }
     let .Some(m) = web.runtime.lookup(name) else { return not_found() }

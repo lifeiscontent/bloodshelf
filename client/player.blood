@@ -1,5 +1,5 @@
 /// The player of the Mac: the film, its controls and its subtitles.
-namespace bootleg_client
+namespace bloodshelf_client
 
 priv const PLAYER_SIDE: f32 = 32.0
 

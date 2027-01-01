@@ -1,6 +1,6 @@
 name: Release
 
-# Builds, signs, notarizes and publishes Bootleg from one commit of main. The jobs are split as in
+# Builds, signs, notarizes and publishes Bloodshelf from one commit of main. The jobs are split as in
 # Switchblade:
 #
 # - build-macos, build-linux and verify-macos run the code of the repository. They have no environment
@@ -38,7 +38,7 @@ defaults:
     shell: bash
 
 env:
-  BOOTLEG_TEAM_ID: RBNBVK3YH4
+  BLOODSHELF_TEAM_ID: RBNBVK3YH4
 
 jobs:
   plan:
@@ -65,8 +65,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     env:
-      BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
-      BOOTLEG_BUILD_NUMBER: ${{ needs.plan.outputs.build-number }}
+      BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
+      BLOODSHELF_BUILD_NUMBER: ${{ needs.plan.outputs.build-number }}
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
@@ -77,11 +77,11 @@ jobs:
         run: bash scripts/install-toolchain.sh
       - name: Install LLVM, because Apple's Clang cannot make WebAssembly
         run: brew install llvm lld
-      - name: Build Bootleg.app
+      - name: Build Bloodshelf.app
         run: |
           sh scripts/bundle-mac.sh "$RUNNER_TEMP/app"
           mkdir "$RUNNER_TEMP/macos"
-          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/app/Bootleg.app" "$RUNNER_TEMP/macos/Bootleg.app.zip"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/app/Bloodshelf.app" "$RUNNER_TEMP/macos/Bloodshelf.app.zip"
       - id: upload
         uses: ./.github/release/upload
         with:
@@ -98,7 +98,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
-      BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
+      BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
     # Each of the two jobs sets its own output.
     outputs:
       digest-x64: ${{ steps.digest.outputs.digest-x64 }}
@@ -114,7 +114,7 @@ jobs:
       - name: Package the server, then install it from the package
         run: |
           sh scripts/package-linux.sh "$RUNNER_TEMP/linux"
-          sh scripts/smoke-install.sh "$RUNNER_TEMP/linux/bootleg-$BOOTLEG_VERSION-linux-${{ matrix.cpu }}.tar.gz"
+          sh scripts/smoke-install.sh "$RUNNER_TEMP/linux/bloodshelf-$BLOODSHELF_VERSION-linux-${{ matrix.cpu }}.tar.gz"
       - id: upload
         uses: ./.github/release/upload
         with:
@@ -129,7 +129,7 @@ jobs:
     timeout-minutes: 90
     environment: release
     env:
-      BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
+      BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
@@ -150,9 +150,9 @@ jobs:
         run: bash .github/release/macos-credentials.sh "$RUNNER_TEMP/credentials"
       - name: Sign, notarize and staple
         env:
-          BOOTLEG_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
-          BOOTLEG_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
-        run: bash .github/release/sign-macos.sh "$RUNNER_TEMP/in/build-macos-arm64/Bootleg.app.zip" "$RUNNER_TEMP/out"
+          BLOODSHELF_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          BLOODSHELF_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash .github/release/sign-macos.sh "$RUNNER_TEMP/in/build-macos-arm64/Bloodshelf.app.zip" "$RUNNER_TEMP/out"
       - name: Remove the credentials
         if: always()
         run: |
@@ -179,7 +179,7 @@ jobs:
           digests: sign-macos=${{ needs.sign-macos.outputs.digest }}
       - run: bash scripts/verify-mac.sh "$RUNNER_TEMP/in/sign-macos"
         env:
-          BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
+          BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
 
   github:
     name: Tag and GitHub release
@@ -190,8 +190,8 @@ jobs:
       contents: write
     env:
       SHA: ${{ github.sha }}
-      BOOTLEG_VERSION: ${{ needs.plan.outputs.version }}
-      BOOTLEG_RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
+      BLOODSHELF_RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       # The credentials stay, because this job pushes the tag. It runs only .github/release/.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,7 +209,7 @@ jobs:
             build-linux-arm64=${{ needs.build-linux.outputs.digest-arm64 }}
       - name: Tag
         env:
-          BOOTLEG_RELEASE_TAG_TEST: ${{ inputs.channel == 'check' && '1' || '' }}
+          BLOODSHELF_RELEASE_TAG_TEST: ${{ inputs.channel == 'check' && '1' || '' }}
         run: bash .github/release/tag-release.sh
       - name: GitHub release
         if: inputs.channel == 'stable'

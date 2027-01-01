@@ -1,6 +1,6 @@
 /// Removes films. The files go to a directory that the scan does not see, and stay there for some time. Thus
 /// the owner can put them back. The catalogue keeps the item, and with it the watch history.
-namespace bootleg
+namespace bloodshelf
 
 priv const REMOVE_ROUTE: u32 = 76
 priv const REMOVED_ROUTE: u32 = 77
@@ -8,7 +8,7 @@ priv const PUT_BACK_ROUTE: u32 = 78
 priv const DROP_ROUTE: u32 = 79
 
 /// The name of a removal is its time and the first item. It has one directory for each item.
-priv const REMOVED_DIR: str = ".bootleg-removed"
+priv const REMOVED_DIR: str = ".bloodshelf-removed"
 priv const KEEP_SECONDS: i64 = 30 * 24 * 3600
 
 /// A removal that the owner can take back. `season` is 0 when there are many, and `episodes` is 0 for a film.

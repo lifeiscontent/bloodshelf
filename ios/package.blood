@@ -1,10 +1,10 @@
-/// The Bootleg app for the iPhone and the iPad. Blood draws the pages and talks to the server. `phone.m` holds
+/// The Bloodshelf app for the iPhone and the iPad. Blood draws the pages and talks to the server. `phone.m` holds
 /// them in a window of UIKit, and plays the films with the player of Apple.
 Package {
-    name: "bootleg_ios"
-    entry: "bootleg_ios.main"
+    name: "bloodshelf_ios"
+    entry: "bloodshelf_ios.main"
     deps: [
-        Dep { name: "bootleg_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloodshelf_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

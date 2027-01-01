@@ -1,5 +1,5 @@
 /// The server inside the app. The app starts it for the directory that the person chose.
-namespace bootleg_mac
+namespace bloodshelf_mac
 
 /// The address of the server inside the app. Other devices keep it, thus the port does not change.
 pub const OWN_ADDRESS: str = "http://localhost:8666"
@@ -18,7 +18,7 @@ pub fn find_fonts() -> str needs { std.sys.Process, std.sys.Env } {
     let found: Option<str> = try std.sys.Process.self_path()
     let path = found ?? ""
     let place: Option<u64> = try path.find("/Contents/MacOS/")
-    if place is .Some(end) { "${path[0..end]}/Contents/Resources" } else { std.sys.Env.var("BOOTLEG_FONTS") ?? "fonts" }
+    if place is .Some(end) { "${path[0..end]}/Contents/Resources" } else { std.sys.Env.var("BLOODSHELF_FONTS") ?? "fonts" }
 }
 
 /// Finds the server inside the app. A program that is not in an app has none.
@@ -28,7 +28,7 @@ pub fn find_parts() -> Option<Parts> needs { std.sys.Process, std.sys.Fs } {
     let place: Option<u64> = try path.find("/Contents/MacOS/")
     let .Some(end) = place else { return .None }
     let inside = path[0..end].clone()
-    let parts = Parts { server: "$inside/Contents/Helpers/bootleg-server", web: "$inside/Contents/Resources/bootleg.wasm" }
+    let parts = Parts { server: "$inside/Contents/Helpers/bloodshelf-server", web: "$inside/Contents/Resources/bloodshelf.wasm" }
     if std.sys.Fs.exists(parts.server) ?? false { .Some(parts) } else { .None }
 }
 
@@ -41,7 +41,7 @@ pub linear struct OwnServer {
 }
 
 /// Starts the server for `folder`. It keeps its catalogue in the directory `data`.
-pub fn OwnServer.start(parts: Parts, data: str, own: bootleg_client.Own, now: f64) -> OwnServer needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn OwnServer.start(parts: Parts, data: str, own: bloodshelf_client.Own, now: f64) -> OwnServer needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command(parts.server)
     for a in ["--database", "$data/library.db", "--web", parts.web.clone(), "--with", "${std.sys.Process.pid()}"][0..] { std.sys.arg(mut c, a) }
     if own.shared { std.sys.arg(mut c, "--lan") }

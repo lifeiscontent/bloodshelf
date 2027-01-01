@@ -1,12 +1,12 @@
 /// The program: connects the window, the server and the player.
-namespace bootleg_mac
+namespace bloodshelf_mac
 
 priv const SAVE_EVERY: f64 = 5.0
 
 /// One step of a script. The tests use a script in place of a person.
 pub struct Step {
     pub seconds: f64,
-    pub msg: Option<bootleg_client.Msg> = .None,
+    pub msg: Option<bloodshelf_client.Msg> = .None,
     pub shot: str = "",
     /// Text that goes to the field with the keyboard focus.
     pub text: str = "",
@@ -37,7 +37,7 @@ pub struct Start {
     pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
 }
 
-/// Usage: `bootleg [ADDRESS]`. The address is that of the media server. Without it, the app uses
+/// Usage: `bloodshelf [ADDRESS]`. The address is that of the media server. Without it, the app uses
 /// the server of the last time. At the first start, the app asks for the directory with the videos.
 pub fn main() -> u8 {
     provide {
@@ -47,7 +47,7 @@ pub fn main() -> u8 {
     } {
         let args = std.os.args()
         let home = std.sys.Env.var("HOME") ?? ""
-        let data = if home.len() > 0 { "$home/Library/Application Support/Bootleg" } else { "" }
+        let data = if home.len() > 0 { "$home/Library/Application Support/Bloodshelf" } else { "" }
         run(Start {
             address: if args.len() > 0 { args[0].clone() } else { "" },
             settings: if data.len() > 0 { "$data/settings.json" } else { "" },
@@ -58,18 +58,18 @@ pub fn main() -> u8 {
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bootleg_client.Files } {
-    let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
-    let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
+pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bloodshelf_client.Files } {
+    let asks: std.sync.Channel<bloodshelf_client.Asked> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<bloodshelf_client.Answered> = std.sync.Channel.new(0)
     let looks: std.sync.Channel<Look> = std.sync.Channel.new(0)
     let news: std.sync.Channel<News> = std.sync.Channel.new(0)
     let code: u8 = 0
     scope {
         // These threads load the pictures and the texts.
-        let first = fork { bootleg_client.work(asks, answers) }
-        let second = fork { bootleg_client.work(asks, answers) }
-        let third = fork { bootleg_client.work(asks, answers) }
-        let fourth = fork { bootleg_client.work(asks, answers) }
+        let first = fork { bloodshelf_client.work(asks, answers) }
+        let second = fork { bloodshelf_client.work(asks, answers) }
+        let third = fork { bloodshelf_client.work(asks, answers) }
+        let fourth = fork { bloodshelf_client.work(asks, answers) }
         let updater = fork { keep_up_to_date(looks, news) }
         code = window(start, asks, answers, looks, news)
         std.sync.Channel.close(asks)
@@ -90,33 +90,33 @@ pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsaf
 /// `fonts` is the directory with the faces.
 priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
-    let sh = ui.Window.open(size.w, size.h, "Bootleg", ui.tokens.Theme.Dark, mode)
+    let sh = ui.Window.open(size.w, size.h, "Bloodshelf", ui.tokens.Theme.Dark, mode)
     if sh.is_open() {
-        for f in bootleg_client.FACES { let _ = sh.font(f.0, "$fonts/${f.1}.ttf", f.2) }
+        for f in bloodshelf_client.FACES { let _ = sh.font(f.0, "$fonts/${f.1}.ttf", f.2) }
     }
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
+priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, answers: std.sync.Channel<bloodshelf_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size, find_fonts())
     if !sh.is_open() { return 2 }
-    let album = bootleg_client.Album { host: sh.core.host_handle() }
-    let s = bootleg_client.State {}
+    let album = bloodshelf_client.Album { host: sh.core.host_handle() }
+    let s = bloodshelf_client.State {}
     let kept = read_settings(start.settings)
-    let given = bootleg_client.full_address(start.address)
+    let given = bloodshelf_client.full_address(start.address)
     // The proof of one server must not go to a different one.
-    if given.len() > 0 && given != kept.address { kept = bootleg_client.Settings { address: given } }
+    if given.len() > 0 && given != kept.address { kept = bloodshelf_client.Settings { address: given } }
     let first = kept.address.is_empty()
     if first { kept.address = OWN_ADDRESS }
     s.me = kept.person
     s.sign.address = kept.address.clone()
-    s.own = bootleg_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
+    s.own = bloodshelf_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
     s.can_add = true
     let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
-    let l = bootleg_client.Line { to: bootleg_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
-    let w = ui.Scene.open<bootleg_client.Msg>(256, start.size.w, start.size.h)
+    let l = bloodshelf_client.Line { to: bloodshelf_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
+    let w = ui.Scene.open<bloodshelf_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
@@ -140,17 +140,17 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, bootleg_client.draw, bootleg_client.on)
+            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, bloodshelf_client.draw, bloodshelf_client.on)
         }
         if !open { break }
         s.now = host_now()
         if hidden {
             run_player_events()
             // A display moves the animations. Without a window there is no display.
-            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, bootleg_client.draw, bootleg_client.on)
+            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, bloodshelf_client.draw, bloodshelf_client.on)
         }
         loop {
-            let got: Option<bootleg_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+            let got: Option<bloodshelf_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
             let .Some(a) = move got else { break }
             if a.turn != l.to.turn { continue }
             // A server that starts does not answer yet.
@@ -159,7 +159,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 own[0].is_ready()
             }
             let was_closed = s.sign.closed
-            if bootleg_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, bootleg_client.settings_of(s, l)) }
+            if bloodshelf_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, bloodshelf_client.settings_of(s, l)) }
             // The keyboard goes to the field that the person must fill in.
             if s.sign.closed && !was_closed { to_field = true }
             w.invalidate()
@@ -169,15 +169,15 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 let last: Option<OwnServer> = try own.pop_linear()
                 if move last is .Some(o) {
                     let words = o.last_words()
-                    bootleg_client.restart(mut s, album, mut l)
-                    s.sign = bootleg_client.Sign { open: true, address: l.to.address.clone(), note: if words.is_empty() { "The server stopped." } else { words } }
+                    bloodshelf_client.restart(mut s, album, mut l)
+                    s.sign = bloodshelf_client.Sign { open: true, address: l.to.address.clone(), note: if words.is_empty() { "The server stopped." } else { words } }
                 }
                 w.invalidate()
             } else if own[0].wants_question(s.now) { l.ask(.Home) }
         }
         if updates.turn(looks, news, mut s, s.now) { w.invalidate() }
-        bootleg_client.look(mut s, mut w)
-        bootleg_client.ask_missing(mut s, album, mut l)
+        bloodshelf_client.look(mut s, mut w)
+        bloodshelf_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
@@ -201,15 +201,15 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
                     if film.len() > 0 { film[0].pause() }
-                    bootleg_client.save(s, mut l)
+                    bloodshelf_client.save(s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
-                    bootleg_client.save(s, mut l)
-                    bootleg_client.part(mut s, mut l)
+                    bloodshelf_client.save(s, mut l)
+                    bloodshelf_client.part(mut s, mut l)
                     close_all(mut film)
-                    sh.clear_external(bootleg_client.FILM)
+                    sh.clear_external(bloodshelf_client.FILM)
                     s.film.clear()
                 },
                 .Folder => {
@@ -217,27 +217,27 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                         if folder != s.own.folder { s.pages.clear() }
                         s.own.folder = folder
                         l.to.address = OWN_ADDRESS
-                        bootleg_client.restart(mut s, album, mut l)
+                        bloodshelf_client.restart(mut s, album, mut l)
                         start_own(start, mut s, mut own)
-                        write_settings(start.settings, bootleg_client.settings_of(s, l))
+                        write_settings(start.settings, bloodshelf_client.settings_of(s, l))
                     }
                 },
                 .Restart => { again = true },
-                .AddFilms => bootleg_client.add_sends(mut s, mut l, choose_films(start.films)),
+                .AddFilms => bloodshelf_client.add_sends(mut s, mut l, choose_films(start.films)),
                 .Share => {
                     s.own.shared = !s.own.shared
                     start_own(start, mut s, mut own)
-                    write_settings(start.settings, bootleg_client.settings_of(s, l))
+                    write_settings(start.settings, bloodshelf_client.settings_of(s, l))
                 },
-                .Connect if s.own.elsewhere && bootleg_client.full_address(s.sign.address) != OWN_ADDRESS => {
+                .Connect if s.own.elsewhere && bloodshelf_client.full_address(s.sign.address) != OWN_ADDRESS => {
                     // The app needs only one server.
                     stop_own(mut own)
                     s.own.folder = ""
-                    let _ = bootleg_client.obey(mut s, album, mut l, o)
+                    let _ = bloodshelf_client.obey(mut s, album, mut l, o)
                 },
                 .Connect if own.is_empty() && s.own.folder.len() > 0 => { start_own(start, mut s, mut own) },
-                _ => match bootleg_client.obey(mut s, album, mut l, o) {
-                    .KeepSettings => write_settings(start.settings, bootleg_client.settings_of(s, l)),
+                _ => match bloodshelf_client.obey(mut s, album, mut l, o) {
+                    .KeepSettings => write_settings(start.settings, bloodshelf_client.settings_of(s, l)),
                     .FocusField => { to_field = true },
                     .Nothing | .Player => {},
                 },
@@ -245,7 +245,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
         }
         if film.len() > 0 && s.film.len() > 0 {
             if film[0].picture() is .Some(p) {
-                if sh.bind_external(bootleg_client.FILM, .PixelBuffer, p.address(), false) {
+                if sh.bind_external(bloodshelf_client.FILM, .PixelBuffer, p.address(), false) {
                     let size = p.size()
                     s.film[0].ready = true
                     s.film[0].width = size.0
@@ -264,56 +264,56 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                 s.film[0].trouble = "The player cannot play this video."
                 w.invalidate()
             }
-            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > bootleg_client.QUIET_AFTER {
+            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > bloodshelf_client.QUIET_AFTER {
                 s.film[0].quiet = true
                 w.invalidate()
             }
             if s.film[0].playing && s.now - saved > SAVE_EVERY {
-                bootleg_client.save(s, mut l)
+                bloodshelf_client.save(s, mut l)
                 saved = s.now
             }
             if s.film[0].ready && s.film[0].playing && s.film[0].length > 0.0 && film[0].position() >= s.film[0].length - 0.05 {
                 s.film[0].playing = false
                 s.film[0].position = s.film[0].length
-                bootleg_client.save(s, mut l)
+                bloodshelf_client.save(s, mut l)
                 if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
                 w.invalidate()
             }
         }
-        let screen: Option<bootleg_client.Screen> = if film.is_empty() { .None } else { .Some(bootleg_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
-        if bootleg_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
+        let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
+        if bloodshelf_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
             if steer.seek is .Some(to) { film[0].seek(to) }
             film[0].set_rate(steer.rate)
         }
         if start.trace && film.len() > 0 && s.now - traced > 0.1 {
             traced = s.now
-            std.sys.Stdio.eprintln("at ${host_now()} ${film[0].position()} ${film[0].rate()} ${bootleg_client.trace_of(s)}")
+            std.sys.Stdio.eprintln("at ${host_now()} ${film[0].position()} ${film[0].rate()} ${bloodshelf_client.trace_of(s)}")
         }
         // A message about the other people comes and goes also while the film stands.
-        let note = bootleg_client.together_note(s)
+        let note = bloodshelf_client.together_note(s)
         if note != shown_note {
             shown_note = note
             w.invalidate()
         }
         l.send(asks)
         if again { break }
-        let kind = w.step_host_with(s, mut sh, bootleg_client.draw)
+        let kind = w.step_host_with(s, mut sh, bloodshelf_client.draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
         }
         // The keyboard can go only to a field that is on the screen.
         if to_field && !(kind is ui.engine.FrameKind.Idle) {
             to_field = false
-            w.input_with(mut s, .Focus { id: bootleg_client.first_field(s) }, bootleg_client.draw, bootleg_client.on)
+            w.input_with(mut s, .Focus { id: bloodshelf_client.first_field(s) }, bloodshelf_client.draw, bloodshelf_client.on)
             w.invalidate()
         }
         if step < script.len() && s.now - step_at > script[step].seconds {
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
-            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, bootleg_client.draw, bootleg_client.on) }
-            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, bootleg_client.draw, bootleg_client.on) }
-            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, bootleg_client.draw, bootleg_client.on) }
+            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, bloodshelf_client.draw, bloodshelf_client.on) }
+            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, bloodshelf_client.draw, bloodshelf_client.on) }
+            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, bloodshelf_client.draw, bloodshelf_client.on) }
             if script[step].msg is .Some(m) {
-                let _ = bootleg_client.on(mut s, m.clone(), ui.Cmds.new<bootleg_client.Msg>())
+                let _ = bloodshelf_client.on(mut s, m.clone(), ui.Cmds.new<bloodshelf_client.Msg>())
                 w.invalidate()
             }
             step += 1
@@ -321,8 +321,8 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
             if step == script.len() { break }
         }
     }
-    bootleg_client.save(s, mut l)
-    bootleg_client.part(mut s, mut l)
+    bloodshelf_client.save(s, mut l)
+    bloodshelf_client.part(mut s, mut l)
     l.send(asks)
     Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }
@@ -349,12 +349,12 @@ priv fn choose_folder(given: str, now: str) -> Option<str> needs { ui.desktop.Ho
 }
 
 /// Asks the person for films and for directories with films. `given` is the answer of a script.
-priv fn choose_films(given: str) -> Vec<bootleg_client.Sending> needs { ui.desktop.Host, std.sys.Fs } {
+priv fn choose_films(given: str) -> Vec<bloodshelf_client.Sending> needs { ui.desktop.Host, std.sys.Fs } {
     let paths: Vec<str> = if given.len() > 0 { [given.clone()] } else {
         let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose files, or folders with media"), prompt: .Some("Add"), can_choose_directories: true, allows_multiple: true })
         (asked ?? .None) ?? []
     }
-    let out: Vec<bootleg_client.Sending> = []
+    let out: Vec<bloodshelf_client.Sending> = []
     while paths.len() > 0 {
         let path = paths.pop() ?? ""
         let name = std.path.file_name(path) ?? ""
@@ -364,14 +364,14 @@ priv fn choose_films(given: str) -> Vec<bootleg_client.Sending> needs { ui.deskt
         if stat.kind == .Dir {
             let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
             for e in entries ?? [] { if e.kind == .Dir || e.kind == .File { paths.push(std.path.join(path, e.name)) } }
-        } else if stat.kind == .File && bootleg_client.can_send(name) { out.push(bootleg_client.Sending { path, name, size: stat.len }) }
+        } else if stat.kind == .File && bloodshelf_client.can_send(name) { out.push(bloodshelf_client.Sending { path, name, size: stat.len }) }
     }
     out.sort_by({ a, b => std.text.cmp(a.name, b.name) })
     out
 }
 
 /// The films on this Mac.
-pub layer MacFiles: bootleg_client.Files needs { std.sys.Fs } {
+pub layer MacFiles: bloodshelf_client.Files needs { std.sys.Fs } {
     fn part(path: str, at: u64, size: u64) -> Vec<u8> {
         let got: Option<Vec<u8>> = try read_part(path, at, size)
         got ?? []
@@ -387,14 +387,14 @@ priv fn read_part(path: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs }
 }
 
 /// Starts the server inside the app for the directory in `s`. It replaces the one that runs.
-priv fn start_own(start: Start, mut s: bootleg_client.State, mut own: Vec<OwnServer>) needs { std.sys.Process, std.sys.Fs, Av } {
+priv fn start_own(start: Start, mut s: bloodshelf_client.State, mut own: Vec<OwnServer>) needs { std.sys.Process, std.sys.Fs, Av } {
     stop_own(mut own)
     let .Some(parts) = start.parts else { return }
-    s.sign = bootleg_client.Sign { open: !s.loaded, busy: true, address: OWN_ADDRESS }
+    s.sign = bloodshelf_client.Sign { open: !s.loaded, busy: true, address: OWN_ADDRESS }
     let made: Option<OwnServer> = if make_private(start.data) { try OwnServer.start(parts, start.data, s.own, host_now()) } else { .None }
     match move made {
         .Some(o) => own.push_linear(move o),
-        .None => { s.sign = bootleg_client.Sign { open: true, address: OWN_ADDRESS, note: "The app cannot start its server. Install Bootleg again." } },
+        .None => { s.sign = bloodshelf_client.Sign { open: true, address: OWN_ADDRESS, note: "The app cannot start its server. Install Bloodshelf again." } },
     }
 }
 

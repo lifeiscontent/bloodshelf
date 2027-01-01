@@ -3,7 +3,7 @@ import XCTest
 /// Uses the app as a person does, and keeps a picture of each page. The app starts without settings.
 /// The server at localhost:8666 must have a show and a film.
 final class Walk: XCTestCase {
-    let app = XCUIApplication(bundleIdentifier: "app.bootleg.phone")
+    let app = XCUIApplication(bundleIdentifier: "com.seriouslyseriousllc.bloodshelf")
 
     func picture(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())

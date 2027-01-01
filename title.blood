@@ -1,5 +1,5 @@
 /// Gets a title, a year and an episode number from a release file name.
-namespace bootleg
+namespace bloodshelf
 
 @derive(Eq, Show)
 pub struct ParsedName {

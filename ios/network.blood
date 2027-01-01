@@ -1,6 +1,6 @@
 /// Talks to the server with the network code of the iPhone. It has HTTPS, trusts what the phone trusts,
 /// and follows the network of the phone, for example a VPN.
-namespace bootleg_ios
+namespace bloodshelf_ios
 
 /// The questions in `phone.m`. Each one that `ask` opens must go to `drop`.
 shareable extern service Network {

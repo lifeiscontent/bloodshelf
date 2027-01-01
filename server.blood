@@ -1,5 +1,5 @@
 /// The HTTP API and the media stream.
-namespace bootleg
+namespace bloodshelf
 
 /// The largest body of one `206` response.
 ///

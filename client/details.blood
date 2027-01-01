@@ -1,5 +1,5 @@
 /// The page of a film or a show, and the page that corrects a wrong title.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// Each film has its own place, thus a new page starts at the top.
 pub fn details_place(s: State, id: i64) -> ui.Id { ui.key("root").child(details_key(s, id)) }
@@ -175,7 +175,7 @@ priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.scroll("match", ui.Box.fill()) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 32.0, side, 14.0) }) { mut v =>
             write(mut v, "title", "What is “${f.title}”?", ui.Font { line_height: 34.0, ..face(BOLD, 28.0) }, INK)
-            prose(mut v, "help", "Choose the correct title. Bootleg then gets its picture, plot and actors from TMDB. Your file does not change.", 15.0, QUIET)
+            prose(mut v, "help", "Choose the correct title. Bloodshelf then gets its picture, plot and actors from TMDB. Your file does not change.", 15.0, QUIET)
             v.row("form", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.field("name", "Title", f.text, ui.FieldSpec { w: .Fixed { pt: wide - 92.0 }, h: .Fixed { pt: 44.0 }, style: v.style(field_style(f.text)) }, { move text => .FixName { text } })
                 v.on_key(.Enter, ui.Mods {}, .FindMatches)

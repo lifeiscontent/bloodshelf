@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 /// The 8-bit light of a grey with this many nits, in a PQ film.
 priv fn grey(nits: f64) -> u8 {

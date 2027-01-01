@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 /// Makes the smallest file that the scanner accepts, then adds `extra` bytes of media data.
 priv fn tiny_mp4(extra: u64) -> Vec<u8> {

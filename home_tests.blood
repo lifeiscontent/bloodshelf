@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 priv fn sample(id: i64, title: str, episode: Option<i64>, resume_ms: i64, finished: bool, watched_at: i64) -> Item {
     Item {

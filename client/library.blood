@@ -1,5 +1,5 @@
 /// The library: each film and show, with a search, a genre and an order.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// The place of the page that moves up and down.
 pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }

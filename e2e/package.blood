@@ -1,7 +1,7 @@
 /// Browser tests. This is a separate package because Bloodwright needs many capabilities, which
 /// the server must not have.
 Package {
-    name: "bootleg_e2e"
+    name: "bloodshelf_e2e"
     toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [

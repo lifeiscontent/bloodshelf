@@ -4,7 +4,7 @@
 /// such pictures grey and weak. The curve is that of ITU-R BT.2390: dark and middle light stay as they are, and
 /// bright light gets less space. White paper in an HDR film has 203 nits (BT.2408), and that becomes the white
 /// of the screen.
-namespace bootleg
+namespace bloodshelf
 
 priv const PQ: u16 = 16
 priv const HLG: u16 = 18

@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "the poster of the video comes before the poster of the directory" {
     assert poster_name(["Poster.JPG", "Film-poster.png", "Film.mp4"], "Film.mp4") == .Some("Film-poster.png")

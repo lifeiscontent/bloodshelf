@@ -1,6 +1,6 @@
 /// Takes films from the apps. A film comes in pieces, and the part that is on the disk tells where to
 /// continue after the connection was gone.
-namespace bootleg
+namespace bloodshelf
 
 priv const UPLOAD_ROUTE: u32 = 60
 priv const PIECE_ROUTE: u32 = 61
@@ -9,7 +9,7 @@ priv const MAX_FILE_NAME: u64 = 200
 /// A film that is not complete goes away when nobody sent a piece for this time.
 priv const OLD_PART_NS: i64 = 7 * 24 * 3600 * 1_000_000_000
 /// The scan does not look at names that start with a dot.
-priv const PART_START: str = ".bootleg-part-"
+priv const PART_START: str = ".bloodshelf-part-"
 
 /// The directory of the library, and if an app put something in it.
 pub shareable service Shelf {
@@ -46,7 +46,7 @@ pub fn name_problem(name: str) -> str {
     if lower.ends_with(".srt") || lower.ends_with(".nfo") { return "" }
     match classify(name) {
         .Direct | .Segmented => "",
-        .Unsupported | .Other => "Bootleg plays MP4, M4V, MOV, MKV and WebM files. It also uses SRT and NFO files.",
+        .Unsupported | .Other => "Bloodshelf plays MP4, M4V, MOV, MKV and WebM files. It also uses SRT and NFO files.",
     }
 }
 
@@ -86,7 +86,7 @@ pub fn put_piece(name: str, size: u64, at: u64, piece: [u8]) -> Put needs { Shel
     let is_video = match classify(name) { .Direct | .Segmented => true, .Unsupported | .Other => false }
     if is_video && sql"SELECT COUNT(*) FROM items WHERE path = $to AND missing = 0".scalar_opt<i64>()? == .Some(0) {
         std.sys.Fs.remove(to)?
-        return .Refused { reason: "Bootleg cannot play this file. It needs H.264 or HEVC pictures." }
+        return .Refused { reason: "Bloodshelf cannot play this file. It needs H.264 or HEVC pictures." }
     }
     Shelf.put()
     .Next { progress: Progress { at: size, done: true } }

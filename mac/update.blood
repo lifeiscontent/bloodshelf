@@ -3,10 +3,10 @@
 ///
 /// The signature decides, and not the place that the files come from: a new app must have the signature of
 /// Seriously Serious LLC and a higher version. Thus an app that somebody built does not update itself.
-namespace bootleg_mac
+namespace bloodshelf_mac
 
-priv const FEED: str = "https://api.github.com/repos/lifeiscontent/bootleg/releases/latest"
-priv const SIGNER: str = "=anchor apple generic and identifier \"app.bootleg.mac\" and certificate leaf[subject.OU] = \"RBNBVK3YH4\""
+priv const FEED: str = "https://api.github.com/repos/lifeiscontent/bloodshelf/releases/latest"
+priv const SIGNER: str = "=anchor apple generic and identifier \"com.seriouslyseriousllc.bloodshelf.mac\" and certificate leaf[subject.OU] = \"RBNBVK3YH4\""
 /// The app can stop between two pieces. A slow line gets a piece in this time.
 priv const PIECE: u64 = 1_000_000
 priv const PIECE_MS: u64 = 120_000
@@ -27,19 +27,19 @@ priv struct Release { tag_name: str, assets: Vec<Asset> = [] }
 pub struct Look { pub folder: str, pub feed: str }
 
 /// What the thread found. `staged` is the path of an app that can take the place of this one.
-pub struct News { pub update: bootleg_client.Update, pub staged: str = "" }
+pub struct News { pub update: bloodshelf_client.Update, pub staged: str = "" }
 
 /// The updates as the window sees them.
 pub struct Updates { folder: str, feed: str, look_at: f64 = 0.0, staged: str = "" }
 
 /// `folder` is empty when this program is not in an app.
-/// The variable `BOOTLEG_FEED` has a different feed, for a test.
+/// The variable `BLOODSHELF_FEED` has a different feed, for a test.
 pub fn Updates.new(data: str) -> Updates needs { std.sys.Process, std.sys.Env } {
-    Updates { feed: std.sys.Env.var("BOOTLEG_FEED") ?? FEED, folder: if data.is_empty() || own_app().is_none() { "" } else { "$data/update" } }
+    Updates { feed: std.sys.Env.var("BLOODSHELF_FEED") ?? FEED, folder: if data.is_empty() || own_app().is_none() { "" } else { "$data/update" } }
 }
 
 /// Asks the thread when it is time, and takes its news. The result is true when the pages change.
-pub fn Updates.turn(mut u: Updates, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>, mut s: bootleg_client.State, now: f64) -> bool {
+pub fn Updates.turn(mut u: Updates, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>, mut s: bloodshelf_client.State, now: f64) -> bool {
     if u.folder.is_empty() { return false }
     if u.look_at == 0.0 { u.look_at = now + FIRST_LOOK }
     if now > u.look_at && u.staged.is_empty() {
@@ -82,7 +82,7 @@ priv fn own_app() -> Option<str> needs { std.sys.Process } {
 /// The two apps change places in one step, thus there is always an app. The staged one can be on a different
 /// disk, and this copies it first.
 priv fn put_in_place(staged: str, app: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, NotFound } {
-    let near = "${std.path.parent(app)?}/.Bootleg-update.app"
+    let near = "${std.path.parent(app)?}/.Bloodshelf-update.app"
     if std.sys.Fs.exists(near)? { std.sys.Fs.remove_tree(near)? }
     if run_tool("/usr/bin/ditto", [staged.clone(), near.clone()]).is_some() && is_ours(near) { std.sys.Fs.exchange(near, app)? }
     std.sys.Fs.remove_tree(near)?
@@ -96,13 +96,13 @@ pub fn keep_up_to_date(looks: std.sync.Channel<Look>, news: std.sync.Channel<New
         let .Some(look) = move next else { return }
         let .Some(app) = own_app() else { continue }
         let version = version_of(app)
-        let note = if app.contains("/AppTranslocation/") || app.starts_with("/Volumes/") { "Move Bootleg to your Applications folder to get updates." }
+        let note = if app.contains("/AppTranslocation/") || app.starts_with("/Volumes/") { "Move Bloodshelf to your Applications folder to get updates." }
             else if !is_ours(app) { "Somebody built this app from the source, thus it does not update itself." } else { "" }
-        let found = News { update: bootleg_client.Update { version: version.clone(), note: note.clone() } }
+        let found = News { update: bloodshelf_client.Update { version: version.clone(), note: note.clone() } }
         if note.is_empty() {
             // Without a network, the app looks again later.
             let newer: Option<str> = try load_newer(looks, version, look)
-            if (newer ?? "").len() > 0 { found = News { update: bootleg_client.Update { version, next: version_of(newer ?? "") }, staged: newer ?? "" } }
+            if (newer ?? "").len() > 0 { found = News { update: bloodshelf_client.Update { version, next: version_of(newer ?? "") }, staged: newer ?? "" } }
         }
         let _ = news.try_send(found)
     }
@@ -111,10 +111,10 @@ pub fn keep_up_to_date(looks: std.sync.Channel<Look>, news: std.sync.Channel<New
 /// Loads a release that is newer than `version`. The result is the path of its app, or nothing.
 priv fn load_newer(looks: std.sync.Channel<Look>, version: str, look: Look) -> str needs { http.Client, std.sys.Fs, std.sys.Process } fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
     let folder = look.folder.clone()
-    let release = http.Client.execute(http.ClientRequest.get(look.feed).with_header("User-Agent", "Bootleg")?)?.filter_status_ok()?.json<Release>()?
+    let release = http.Client.execute(http.ClientRequest.get(look.feed).with_header("User-Agent", "Bloodshelf")?)?.filter_status_ok()?.json<Release>()?
     let new = if release.tag_name.starts_with("v") { release.tag_name[1..].clone() } else { release.tag_name.clone() }
     if !is_newer(new, version) { return "" }
-    let name = "Bootleg-$new-macos-arm64.zip"
+    let name = "Bloodshelf-$new-macos-arm64.zip"
     for a in release.assets {
         if a.name != name || a.size == 0 || a.size > MOST { continue }
         if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
@@ -126,7 +126,7 @@ priv fn load_newer(looks: std.sync.Channel<Look>, version: str, look: Look) -> s
         }
         let unpacked = run_tool("/usr/bin/ditto", ["-x", "-k", zip.clone(), "$folder/new"]).is_some()
         std.sys.Fs.remove(zip)?
-        let app = "$folder/new/Bootleg.app"
+        let app = "$folder/new/Bloodshelf.app"
         // The name of a release is only a claim. The version in the signed app is the real one.
         if unpacked && is_ours(app) && is_newer(version_of(app), version) { return app }
         std.sys.Fs.remove_tree(folder)?
@@ -144,7 +144,7 @@ priv fn load_file(looks: std.sync.Channel<Look>, a: Asset, path: str) -> bool ne
     while at < a.size {
         if looks.is_closed() { return false }
         let end = std.num.min(at + PIECE, a.size)
-        let ask = http.ClientRequest.get(a.browser_download_url).with_header("User-Agent", "Bootleg")?.with_header("Range", "bytes=$at-${end - 1}")?.with_timeout(http.ClientTimeout { total_ms: PIECE_MS })
+        let ask = http.ClientRequest.get(a.browser_download_url).with_header("User-Agent", "Bloodshelf")?.with_header("Range", "bytes=$at-${end - 1}")?.with_timeout(http.ClientTimeout { total_ms: PIECE_MS })
         let res = http.execute_with_redirects(ask, http.RedirectConfig {})?
         if res.status != 206 || res.bytes().len() != end - at { return false }
         sum.update(res.bytes())
@@ -154,7 +154,7 @@ priv fn load_file(looks: std.sync.Channel<Look>, a: Asset, path: str) -> bool ne
     a.digest == "sha256:${std.enc.hex_32(sum.finish())}"
 }
 
-/// True when the app has a good signature of the company that makes Bootleg.
+/// True when the app has a good signature of the company that makes Bloodshelf.
 priv fn is_ours(app: str) -> bool needs { std.sys.Process } { run_tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", SIGNER.clone(), app.clone()]).is_some() }
 
 priv fn version_of(app: str) -> str needs { std.sys.Process } {

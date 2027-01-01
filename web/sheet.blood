@@ -1,5 +1,5 @@
 /// The page of a film or a show, the page that corrects a wrong TMDB work, and the player.
-namespace bootleg_web
+namespace bloodshelf_web
 
 pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
     if s.route is .Fix(_) { draw_fix(s, i, mut v); return }
@@ -104,7 +104,7 @@ priv fn draw_episodes(x: Series, mut v: web.View<Msg>) {
 priv fn draw_fix(s: State, i: Item, mut v: web.View<Msg>) {
     v.section(key: "fix", class: "sheet") { v =>
         v.h1 { v => v.text("What is “${i.title}”?") }
-        v.p { v => v.text("Choose the correct title. Bootleg then gets its picture, plot and actors from TMDB.") }
+        v.p { v => v.text("Choose the correct title. Bloodshelf then gets its picture, plot and actors from TMDB.") }
         v.form("fix-form", "/", { move f => .FindMatch(move f) }) { v =>
             v.class("line")
             v.input("name", "Name", value: i.title, required: true)
@@ -166,6 +166,6 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
                 }
             }
         }
-        if i.segmented { v.p(class: "note") { v => v.text("If it does not start, this browser cannot play it. Use Chrome, Safari or the Bootleg app.") } }
+        if i.segmented { v.p(class: "note") { v => v.text("If it does not start, this browser cannot play it. Use Chrome, Safari or the Bloodshelf app.") } }
     }
 }

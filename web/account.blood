@@ -1,5 +1,5 @@
 /// The sign-in pages, the account page and its dialog.
-namespace bootleg_web
+namespace bloodshelf_web
 
 const NEW_PASSWORD_HINT: str = "Use 8 or more letters."
 
@@ -331,7 +331,7 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                 },
                 .Invite { code } => {
                     v.h2 { v => v.text("The invitation") }
-                    v.p { v => v.text("Open Bootleg on the other device, and enter this code. It works one time.") }
+                    v.p { v => v.text("Open Bloodshelf on the other device, and enter this code. It works one time.") }
                     v.p(class: "code") { v => v.text(code) }
                     "Done"
                 },
@@ -409,7 +409,7 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                 },
                 .AddDevice => {
                     v.h2 { v => v.text("Add a device") }
-                    v.p { v => v.text("Open Bootleg on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.") }
+                    v.p { v => v.text("Open Bloodshelf on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.") }
                     v.input("code", "Code on the new device", placeholder: "K7QF-29XM", autocomplete: "off", required: true, autofocus: true)
                     "Continue"
                 },
@@ -421,7 +421,7 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                 },
                 .Recovery { codes } => {
                     v.h2 { v => v.text("Keep these codes") }
-                    v.p { v => v.text("Each one opens your account one time without your phone. Bootleg does not show them again.") }
+                    v.p { v => v.text("Each one opens your account one time without your phone. Bloodshelf does not show them again.") }
                     v.ul(class: "codes") { v => for code in codes { v.li(key: code) { v => v.text(code) } } }
                     "I have them"
                 },

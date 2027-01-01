@@ -1,9 +1,9 @@
 Package {
-    name: "bootleg"
+    name: "bloodshelf"
     version: "0.1.0"
-    entry: "bootleg.main"
+    entry: "bloodshelf.main"
     deps: [
-        Dep { name: "bootleg_web" }
+        Dep { name: "bloodshelf_web" }
         Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web" }, caps: [] }
         // The JavaScript that starts the web app.
         Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web/runtime" }, caps: [] }

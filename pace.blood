@@ -1,7 +1,7 @@
 /// How fast this computer changes pictures. A slow processor cannot change a large film while it plays,
 /// and then the player must not get that choice. The speed comes from real pieces of the films: a test
 /// with invented pictures tells little about a film.
-namespace bootleg
+namespace bloodshelf
 
 /// The time for one pixel, in nanoseconds. `decode` is for the film, `encode` is for the new pictures.
 @derive(Copy, Show)

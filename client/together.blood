@@ -1,6 +1,6 @@
 /// Watches a film together with people in other places. The server knows where the film is. This part asks it
 /// again and again, and tells the player what to do.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// The last thing that a person did. `count` is different for each.
 @derive(std.Json, Eq, Show)

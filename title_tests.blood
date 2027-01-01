@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "a movie name gives a title and a year" {
     let p = parse_name("The.Matrix.1999.1080p.BluRay")

@@ -1,6 +1,6 @@
 /// The first page. One film fills the stage, and the shelf below it has more films. The case of the
 /// film on the stage is open. This page does not move up or down.
-namespace bootleg_client
+namespace bloodshelf_client
 
 priv const SPINE: f32 = 42.0
 priv const SPINE_GAP: f32 = 5.0

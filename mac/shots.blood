@@ -20,7 +20,7 @@
 /// with `watch` it joins and then only watches. Each app writes where its film is.
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
-namespace bootleg_mac.shots
+namespace bloodshelf_mac.shots
 
 priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoots } {
     fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
@@ -31,9 +31,9 @@ priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoo
 pub fn main() -> u8 {
     let root = provide { std.sys.Host } { std.sys.Env.var("SHOTS_ROOT") ?? "" }
     provide {
-        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bootleg_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodshelf_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, bootleg_mac.MacFiles,
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles,
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -41,220 +41,220 @@ pub fn main() -> u8 {
         let film: Option<i64> = try std.num.parse_i64(args[3])
         let dir = args[1].clone()
         let password = std.sys.Env.var("SHOTS_PASSWORD") ?? ""
-        let script: Vec<bootleg_mac.Step> = []
+        let script: Vec<bloodshelf_mac.Step> = []
         let folder = std.sys.Env.var("SHOTS_FOLDER") ?? ""
         if folder.len() > 0 {
             for step in [
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/own-first.png", msg: .Some(.Folder) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/own-busy.png" },
-                bootleg_mac.Step { seconds: 8.0, shot: "$dir/own-home.png", msg: .Some(.People) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/own-people.png", msg: .Some(.Share) },
-                bootleg_mac.Step { seconds: 0.5, text: "Ada" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 0.4, shot: "$dir/own-account.png", text: "correct-horse" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 3.0, msg: .Some(.People) },
-                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Share) },
-                bootleg_mac.Step { seconds: 6.0, shot: "$dir/own-shared.png" },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/own-first.png", msg: .Some(.Folder) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/own-busy.png" },
+                bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/own-home.png", msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/own-people.png", msg: .Some(.Share) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "Ada" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 0.4, shot: "$dir/own-account.png", text: "correct-horse" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Share) },
+                bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/own-shared.png" },
             ][0..] { script.push(step.clone()) }
         } else if password.len() > 0 {
-            script.push(bootleg_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
-            script.push(bootleg_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
-            script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
-            script.push(bootleg_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
+            script.push(bloodshelf_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
+            script.push(bloodshelf_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
             if std.sys.Env.var("SHOTS_TOKEN") is .Some(token) {
-                script.push(bootleg_mac.Step { seconds: 1.5, text: "000000", enter: true })
-                script.push(bootleg_mac.Step { seconds: 1.5, shot: "$dir/second.png", text: token.clone() })
-                script.push(bootleg_mac.Step { seconds: 0.3, enter: true })
+                script.push(bloodshelf_mac.Step { seconds: 1.5, text: "000000", enter: true })
+                script.push(bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/second.png", text: token.clone() })
+                script.push(bloodshelf_mac.Step { seconds: 0.3, enter: true })
             }
-            script.push(bootleg_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+            script.push(bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
         } else if std.sys.Env.var("SHOTS_CODE") is .Some(code) {
             for step in [
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/setup.png", text: code.clone() },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 0.4, text: "Ada" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 0.4, text: "short" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/setup-short.png", text: "correct-horse" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
-                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Account) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/account-new.png", msg: .Some(.Ask { ask: .MyPin }) },
-                bootleg_mac.Step { seconds: 0.5, text: "correct-horse" },
-                bootleg_mac.Step { seconds: 0.4, enter: true },
-                bootleg_mac.Step { seconds: 0.5, text: "2468" },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/account-pin.png", enter: true },
-                bootleg_mac.Step { seconds: 1.5, msg: .Some(.Ask { ask: .Add }) },
-                bootleg_mac.Step { seconds: 0.5, text: "Kid" },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/account-add.png", enter: true },
-                bootleg_mac.Step { seconds: 1.5, msg: .Some(.Do { order: .Invite { guest: false, id: 0 } }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/account.png" },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/setup.png", text: code.clone() },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 0.4, text: "Ada" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 0.4, text: "short" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/setup-short.png", text: "correct-horse" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/account-new.png", msg: .Some(.Ask { ask: .MyPin }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "correct-horse" },
+                bloodshelf_mac.Step { seconds: 0.4, enter: true },
+                bloodshelf_mac.Step { seconds: 0.5, text: "2468" },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/account-pin.png", enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Ask { ask: .Add }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "Kid" },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/account-add.png", enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Do { order: .Invite { guest: false, id: 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/account.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_SECOND") is .Some(secret) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },
-                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Ask { ask: .Second }) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/second-ask.png", text: secret.clone() },
-                bootleg_mac.Step { seconds: 0.5, enter: true },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/second-picture.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Ask { ask: .Second }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/second-ask.png", text: secret.clone() },
+                bloodshelf_mac.Step { seconds: 0.5, enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/second-picture.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_SHORT") is .Some(time) {
             let seconds: Option<f64> = try std.num.parse_f64(time)
             for step in [
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/short-sign.png", msg: .Some(.Way { way: .Device }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/short-code.png" },
-                bootleg_mac.Step { seconds: seconds ?? 60.0, shot: "$dir/short-in.png" },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/short-sign.png", msg: .Some(.Way { way: .Device }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/short-code.png" },
+                bloodshelf_mac.Step { seconds: seconds ?? 60.0, shot: "$dir/short-in.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ADD") is .Some(short) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },
-                bootleg_mac.Step { seconds: 1.0, wheel: 2000.0 },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-you.png", msg: .Some(.Ask { ask: .AddDevice }) },
-                bootleg_mac.Step { seconds: 0.5, text: "0000", enter: true },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-wrong.png", text: short.clone(), enter: true },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/add-confirm.png", enter: true },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/add-done.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, wheel: 2000.0 },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/add-you.png", msg: .Some(.Ask { ask: .AddDevice }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "0000", enter: true },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/add-wrong.png", text: short.clone(), enter: true },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/add-confirm.png", enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/add-done.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_FILMS") is .Some(_) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/films-empty.png", msg: .Some(.AddFilms) },
-                bootleg_mac.Step { seconds: 3.5, shot: "$dir/films-go.png" },
-                bootleg_mac.Step { seconds: 5.0, shot: "$dir/films-away.png" },
-                bootleg_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
-                bootleg_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/films-empty.png", msg: .Some(.AddFilms) },
+                bloodshelf_mac.Step { seconds: 3.5, shot: "$dir/films-go.png" },
+                bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/films-away.png" },
+                bloodshelf_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-film.png", msg: .Some(.Ask { ask: .Discard { id: film ?? 0 } }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-ask.png", msg: .Some(.Submit) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/remove-gone.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-show.png", msg: .Some(.Ask { ask: .Discard { id: show ?? 0 } }) },
-                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Part { n: 2 }) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/remove-season.png", msg: .Some(.Submit) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/remove-left.png", msg: .Some(.Account) },
-                bootleg_mac.Step { seconds: 1.5, wheel: 400.0 },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-list.png", msg: .Some(.Do { order: .PutBack { n: 1 } }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-back.png", msg: .Some(.Ask { ask: .Drop { n: 0 } }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/remove-drop.png", msg: .Some(.Submit) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/remove-end.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/remove-film.png", msg: .Some(.Ask { ask: .Discard { id: film ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/remove-ask.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/remove-gone.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/remove-show.png", msg: .Some(.Ask { ask: .Discard { id: show ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Part { n: 2 }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/remove-season.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/remove-left.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.5, wheel: 400.0 },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/remove-list.png", msg: .Some(.Do { order: .PutBack { n: 1 } }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/remove-back.png", msg: .Some(.Ask { ask: .Drop { n: 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/remove-drop.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/remove-end.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_LIMITS") is .Some(_) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },
-                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .Invite { guest: true, id: 0 } }) },
-                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/limits-account.png", msg: .Some(.Do { order: .Limits { id: 2 } }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/limits.png", msg: .Some(.See { n: 1 }) },
-                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Age { age: 12 }) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/limits-new.png", msg: .Some(.Submit) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/limits-saved.png", wheel: 600.0 },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/limits-invites.png", msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/age-film.png", msg: .Some(.Ask { ask: .Age { id: film ?? 0 } }) },
-                bootleg_mac.Step { seconds: 0.2, msg: .Some(.Age { age: 9 }) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/age.png", msg: .Some(.Submit) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/age-saved.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .Invite { guest: true, id: 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/limits-account.png", msg: .Some(.Do { order: .Limits { id: 2 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/limits.png", msg: .Some(.See { n: 1 }) },
+                bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Age { age: 12 }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/limits-new.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/limits-saved.png", wheel: 600.0 },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/limits-invites.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/age-film.png", msg: .Some(.Ask { ask: .Age { id: film ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.Age { age: 9 }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/age.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/age-saved.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_TOGETHER") is .Some(part) {
             let first = part == "start"
             // Another device comes, and does all the rest.
             if part == "stay" {
-                script.push(bootleg_mac.Step { seconds: 2.0, msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) })
-                for n in 0u64..20 { script.push(bootleg_mac.Step { seconds: 5.0, shot: "$dir/stay-$n.png" }) }
+                script.push(bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) })
+                for n in 0u64..20 { script.push(bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/stay-$n.png" }) }
             }
-            let steps: Vec<bootleg_mac.Step> = if first { [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/together-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) },
-                bootleg_mac.Step { seconds: 4.0, shot: "$dir/together-alone.png" },
+            let steps: Vec<bloodshelf_mac.Step> = if first { [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/together-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 0 }) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/together-alone.png" },
                 // The second app comes, and makes the film stop and go to a different place.
-                bootleg_mac.Step { seconds: 21.0, shot: "$dir/together-paused.png" },
-                bootleg_mac.Step { seconds: 5.0, msg: .Some(.Jump { by: 30.0 }) },
-                bootleg_mac.Step { seconds: 8.0, msg: .Some(.Wake) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/together-with.png" },
-                bootleg_mac.Step { seconds: 12.0, shot: "$dir/together-left.png" },
+                bloodshelf_mac.Step { seconds: 21.0, shot: "$dir/together-paused.png" },
+                bloodshelf_mac.Step { seconds: 5.0, msg: .Some(.Jump { by: 30.0 }) },
+                bloodshelf_mac.Step { seconds: 8.0, msg: .Some(.Wake) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/together-with.png" },
+                bloodshelf_mac.Step { seconds: 12.0, shot: "$dir/together-left.png" },
             ] } else { [
-                bootleg_mac.Step { seconds: 12.0, shot: "$dir/join-home.png", msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/join-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) },
-                bootleg_mac.Step { seconds: 12.0, msg: .Some(.Toggle) },
-                bootleg_mac.Step { seconds: 4.0, msg: .Some(.Toggle) },
-                bootleg_mac.Step { seconds: 11.0, shot: "$dir/join-jump.png" },
-                bootleg_mac.Step { seconds: 4.0, msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 12.0, shot: "$dir/join-home.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/join-button.png", msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) },
+                bloodshelf_mac.Step { seconds: 12.0, msg: .Some(.Toggle) },
+                bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Toggle) },
+                bloodshelf_mac.Step { seconds: 11.0, shot: "$dir/join-jump.png" },
+                bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Back) },
             ] }
             // The second app only watches, for example while its network has a break.
             if part == "watch" {
-                script.push(bootleg_mac.Step { seconds: 12.0, msg: .Some(.Open { id: film ?? 0 }) })
-                script.push(bootleg_mac.Step { seconds: 1.0, msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) })
-                for n in 0u64..12 { script.push(bootleg_mac.Step { seconds: 5.0, shot: "$dir/watch-$n.png" }) }
+                script.push(bloodshelf_mac.Step { seconds: 12.0, msg: .Some(.Open { id: film ?? 0 }) })
+                script.push(bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Watch { id: film ?? 0, viewing: 2 }) })
+                for n in 0u64..12 { script.push(bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/watch-$n.png" }) }
             }
             if part == "start" || part == "join" { for step in steps { script.push(step.clone()) } }
         } else if std.sys.Env.var("SHOTS_UPDATE") is .Some(end) {
-            script.push(bootleg_mac.Step { seconds: 30.0, msg: .Some(.People) })
-            script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/update.png", msg: if end == "restart" { .Some(.Restart) } else { .None } })
-            script.push(bootleg_mac.Step { seconds: 1.0 })
+            script.push(bloodshelf_mac.Step { seconds: 30.0, msg: .Some(.People) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/update.png", msg: if end == "restart" { .Some(.Restart) } else { .None } })
+            script.push(bloodshelf_mac.Step { seconds: 1.0 })
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
-                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 2 }) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/child.png", msg: .Some(.People) },
-                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 1 }) },
-                bootleg_mac.Step { seconds: 0.5, text: "0000", enter: true },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/pin.png", text: pin.clone() },
-                bootleg_mac.Step { seconds: 0.3, enter: true },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/back.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 2 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/child.png", msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 0.5, text: "0000", enter: true },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/pin.png", text: pin.clone() },
+                bloodshelf_mac.Step { seconds: 0.3, enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/back.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_FIX") is .Some(work) {
             // Corrects the film: the first work with the name `work`.
             let right: Option<i64> = try std.num.parse_i64(std.sys.Env.var("SHOTS_WORK") ?? "")
             for step in [
-                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/fix-before.png", msg: .Some(.Fix { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/fix-open.png", text: " $work" },
-                bootleg_mac.Step { seconds: 0.2, msg: .Some(.FixName { text: work.clone() }) },
-                bootleg_mac.Step { seconds: 0.2, enter: true },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
-                bootleg_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/fix-before.png", msg: .Some(.Fix { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/fix-open.png", text: " $work" },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.FixName { text: work.clone() }) },
+                bloodshelf_mac.Step { seconds: 0.2, enter: true },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.
             for step in [
-                bootleg_mac.Step { seconds: 4.0, shot: "$dir/tonight.png", msg: .Some(.Down { by: 2 }) },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: bootleg_client.Wall { group: .Films } }) },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall.png", msg: .Some(.Menu { open: .Genre }) },
-                bootleg_mac.Step { seconds: 0.5, shot: "$dir/menu.png", msg: .Some(.Menu { open: .None }) },
-                bootleg_mac.Step { seconds: 0.2, wheel: 4000.0 },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
-                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
-                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/more.png", msg: .Some(.OpenWall { wall: bootleg_client.Wall { group: .Actor { name: actor.clone() } } }) },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
-                bootleg_mac.Step { seconds: 1.5, shot: "$dir/home-again.png", msg: .Some(.Find) },
-                bootleg_mac.Step { seconds: 1.0, text: "toy" },
-                bootleg_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
-                bootleg_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/tonight.png", msg: .Some(.Down { by: 2 }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: bloodshelf_client.Wall { group: .Films } }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/wall.png", msg: .Some(.Menu { open: .Genre }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/menu.png", msg: .Some(.Menu { open: .None }) },
+                bloodshelf_mac.Step { seconds: 0.2, wheel: 4000.0 },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
+                bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/more.png", msg: .Some(.OpenWall { wall: bloodshelf_client.Wall { group: .Actor { name: actor.clone() } } }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/home-again.png", msg: .Some(.Find) },
+                bloodshelf_mac.Step { seconds: 1.0, text: "toy" },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
             ][0..] { script.push(step.clone()) }
         } else { for step in [
-            bootleg_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/show.png", wheel: 400.0 },
-            bootleg_mac.Step { seconds: 1.0, shot: "$dir/show-down.png", msg: .Some(.Back) },
-            bootleg_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
-            bootleg_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Captions) },
-            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Sound { n: 1 }) },
-            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Quality { lines: 480 }) },
-            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Choices) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/choices.png", msg: .Some(.Choices) },
-            bootleg_mac.Step { seconds: 0.5, shot: "$dir/words.png", msg: .Some(.Jump { by: 30.0 }) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/jump.png", msg: .Some(.Back) },
-            bootleg_mac.Step { seconds: 1.0, shot: "$dir/after.png", msg: .Some(.Back) },
-            bootleg_mac.Step { seconds: 0.3, msg: .Some(.People) },
-            bootleg_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
-            bootleg_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
+            bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+            bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/show.png", wheel: 400.0 },
+            bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/show-down.png", msg: .Some(.Back) },
+            bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
+            bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+            bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Captions) },
+            bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Sound { n: 1 }) },
+            bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Quality { lines: 480 }) },
+            bloodshelf_mac.Step { seconds: 0.1, msg: .Some(.Choices) },
+            bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/choices.png", msg: .Some(.Choices) },
+            bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/words.png", msg: .Some(.Jump { by: 30.0 }) },
+            bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/jump.png", msg: .Some(.Back) },
+            bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/after.png", msg: .Some(.Back) },
+            bloodshelf_mac.Step { seconds: 0.3, msg: .Some(.People) },
+            bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
+            bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, trace: std.sys.Env.var("SHOTS_TOGETHER").is_some(), size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bloodshelf_mac.run(bloodshelf_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bloodshelf_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, trace: std.sys.Env.var("SHOTS_TOGETHER").is_some(), size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

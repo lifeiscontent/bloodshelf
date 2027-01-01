@@ -1,9 +1,9 @@
-/// Usage: `bootleg_client get URL`, `bootleg_client copy URL`, `bootleg_client put URL JSON` or
-/// `bootleg_client enter URL JSON`, which gives the cookie of a sign-in. The variable `MEDIA_COOKIE` is the
+/// Usage: `bloodshelf_client get URL`, `bloodshelf_client copy URL`, `bloodshelf_client put URL JSON` or
+/// `bloodshelf_client enter URL JSON`, which gives the cookie of a sign-in. The variable `MEDIA_COOKIE` is the
 /// cookie for the other requests.
 ///
 /// `copy` gets a video in windows, as a player does. The answer goes to the standard output.
-namespace bootleg_client
+namespace bloodshelf_client
 
 priv fn send(move req: http.ClientRequest) -> http.ClientResponse needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     http.Client.execute(req.with_header("Cookie", std.sys.Env.var("MEDIA_COOKIE") ?? "none=1")?)?.filter_status_ok()?
@@ -38,7 +38,7 @@ pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoErro
             let cookie = send(http.ClientRequest.post(args[1]).with_json_body(args[2]))?.header("Set-Cookie") ?? ""
             std.sys.Stdio.write_out(std.bytes.of_str(cookie.split(";")[0]))?
         } else {
-            std.sys.Stdio.eprintln("usage: bootleg_client get|copy URL, or bootleg_client put|enter URL JSON")
+            std.sys.Stdio.eprintln("usage: bloodshelf_client get|copy URL, or bloodshelf_client put|enter URL JSON")
             return 2
         }
         0

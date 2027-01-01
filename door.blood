@@ -1,5 +1,5 @@
 /// The part of the HTTP API that is for the accounts.
-namespace bootleg
+namespace bloodshelf
 
 priv const ME_ROUTE: u32 = 29
 priv const LOGIN_ROUTE: u32 = 30

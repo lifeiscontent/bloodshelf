@@ -1,5 +1,5 @@
 /// The second step of a sign-in: a code from an authenticator app, as RFC 6238 tells, or a recovery code.
-namespace bootleg
+namespace bloodshelf
 
 /// The times of a code, in seconds. All authenticator apps use these numbers.
 priv const STEP: i64 = 30
@@ -79,7 +79,7 @@ priv fn start_second(v: Visitor) -> NewSecond needs { sql.Db, std.sys.Random } f
     let _ = sql"UPDATE people SET second_wait = ${std.enc.hex_str(bytes)} WHERE id = ${v.person}".exec()?
     let name = sql"SELECT name FROM people WHERE id = ${v.person}".scalar_opt<str>()? ?? ""
     let secret = std.enc.base32_str(bytes, .StandardNoPad)
-    let address = "otpauth://totp/Bootleg:${std.enc.percent_encode(name, .Component)}?secret=$secret&issuer=Bootleg"
+    let address = "otpauth://totp/Bloodshelf:${std.enc.percent_encode(name, .Component)}?secret=$secret&issuer=Bloodshelf"
     NewSecond { secret, address: address.clone(), picture: qr_rows(address) }
 }
 

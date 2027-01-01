@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 priv fn atom(kind: u32, body: [u8]) -> Vec<u8> {
     let b = std.bytes.Bytes.new()

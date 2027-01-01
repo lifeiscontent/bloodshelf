@@ -1,6 +1,6 @@
 /// Plays a film with Apple's AVPlayer. The player gives each picture as a pixel buffer, thus the
 /// window can draw its own controls over the film.
-namespace bootleg_mac
+namespace bloodshelf_mac
 
 /// A time of Core Media.
 @repr(C) @derive(Copy)

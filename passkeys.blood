@@ -2,7 +2,7 @@
 ///
 /// The browser makes a key pair for the name of this server. The server keeps only the public key. blood-web
 /// does the checks of WebAuthn and keeps the keys in the catalogue.
-namespace bootleg
+namespace bloodshelf
 
 priv const ASK_PASSKEY_ROUTE: u32 = 67
 priv const USE_PASSKEY_ROUTE: u32 = 68
@@ -43,7 +43,7 @@ priv fn party_of(req: http.Request) -> Option<web.auth.RelyingParty> {
     let digits = true
     for n in 0..name.len() { if name.byte(n) != '.' && (name.byte(n) < '0' || name.byte(n) > '9') { digits = false } }
     if digits || name.starts_with("[") { return .None }
-    .Some(web.auth.RelyingParty { id: name, name: "Bootleg", origins: [origin.clone()] })
+    .Some(web.auth.RelyingParty { id: name, name: "Bloodshelf", origins: [origin.clone()] })
 }
 
 priv fn no_party() -> http.Response { http.Response.error_json(409, "refused", "Passkeys need HTTPS and a name for the server, such as films.example.com.") }

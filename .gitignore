@@ -6,12 +6,12 @@
 *.exp
 *.o
 *.obj
-/bootleg
+/bloodshelf
 /*.db
 /*.db-*
 /e2e/shots/
 .env
-/bootleg.wasm
+/bloodshelf.wasm
 /.toolchain/
 /out/
 /InstrumentSans.woff2

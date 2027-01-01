@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 priv fn put_video(path: str, title: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO items(path, title, duration_ms, width, height, video_codec, audio_codec, folder) VALUES($path, $title, 60000, 640, 360, 'h264', 'aac', ${folder_of("/v", path)})".exec()?

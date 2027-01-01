@@ -1,5 +1,5 @@
 /// Lets a person correct the work that TMDB found for a video.
-namespace bootleg
+namespace bloodshelf
 
 /// A work that a person can choose.
 @derive(std.Json, Eq, Show)

@@ -1,5 +1,5 @@
 /// Draws the icon of the app: two cases on a shelf, and one that leans against them. Usage: `icon FILE.png`.
-namespace bootleg_mac.icon
+namespace bloodshelf_mac.icon
 
 priv const SIZE: u64 = 1024
 /// The samples along each side of a pixel, for smooth edges.

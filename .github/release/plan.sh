@@ -41,4 +41,4 @@ esac
   echo "tag=$tag"
   echo "build-number=$GITHUB_RUN_NUMBER"
 } >> "$GITHUB_OUTPUT"
-echo "Bootleg $version ($CHANNEL), latest tag: ${latest:-none}." >> "$GITHUB_STEP_SUMMARY"
+echo "Bloodshelf $version ($CHANNEL), latest tag: ${latest:-none}." >> "$GITHUB_STEP_SUMMARY"

@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # publish-github-release.sh <dist>: puts every file in <dist> on the GitHub release of
-# BOOTLEG_RELEASE_TAG, with the notes from changelog/<version>.md, and checks each file there. It runs
+# BLOODSHELF_RELEASE_TAG, with the notes from changelog/<version>.md, and checks each file there. It runs
 # after tag-release.sh. A second run adds only what is missing.
 #
-# Environment: BOOTLEG_VERSION, BOOTLEG_RELEASE_TAG, SHA, GITHUB_REPOSITORY, GH_TOKEN.
+# Environment: BLOODSHELF_VERSION, BLOODSHELF_RELEASE_TAG, SHA, GITHUB_REPOSITORY, GH_TOKEN.
 . "$(dirname "$0")/lib.sh"
 
 dist=$1
-tag=$BOOTLEG_RELEASE_TAG
+tag=$BLOODSHELF_RELEASE_TAG
 repo=$GITHUB_REPOSITORY
-[ "$tag" = "v$BOOTLEG_VERSION" ] || die "The release tag is $tag, not v$BOOTLEG_VERSION."
+[ "$tag" = "v$BLOODSHELF_VERSION" ] || die "The release tag is $tag, not v$BLOODSHELF_VERSION."
 [ "$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)" = "$SHA" ] || die "Tag $tag does not name $SHA."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for name in macos-arm64.dmg macos-arm64.zip linux-{x64,arm64}.tar.gz{,.sha256}; do
-  ls "$dist"/*-"$BOOTLEG_VERSION-$name" > /dev/null || die "The release has no $name."
+  ls "$dist"/*-"$BLOODSHELF_VERSION-$name" > /dev/null || die "The release has no $name."
 done
-bash "$(dirname "$0")/release-notes.sh" "$BOOTLEG_VERSION" > "$work/notes.md"
+bash "$(dirname "$0")/release-notes.sh" "$BLOODSHELF_VERSION" > "$work/notes.md"
 gh release view "$tag" -R "$repo" > /dev/null 2>&1 ||
   gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$work/notes.md" --latest=true
 gh release view "$tag" -R "$repo" --json assets > "$work/release.json"

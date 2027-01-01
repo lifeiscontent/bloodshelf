@@ -1,5 +1,5 @@
 /// Copies films from this computer to the server, one after the other.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// The files of this computer. An app that cannot send files gives nothing.
 pub shareable service Files {

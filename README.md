@@ -1,6 +1,6 @@
-# Bootleg
+# Bloodshelf
 
-Bootleg is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films and shows now, music and photos later. Your accounts stay on your own server: no company takes part in a sign-in.
+Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films and shows now, music and photos later. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
@@ -17,13 +17,13 @@ There is no download yet. To build the app, see [The apps](#the-apps).
 You need a computer with Linux and systemd, and a name that has the address of that computer. This command installs the server, gets a certificate from Let's Encrypt, and starts the server with the computer. It needs the first release, which does not exist yet.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/lifeiscontent/bootleg/main/scripts/install.sh |
-    sudo sh -s -- --name films.example.com
+curl -fsSL https://raw.githubusercontent.com/lifeiscontent/bloodshelf/main/scripts/install.sh |
+    sudo sh -s -- --name media.example.com
 ```
 
-Open the link that it shows, and make your account. Then type `https://films.example.com` in the apps. The Mac app can copy your films to the server.
+Open the link that it shows, and make your account. Then type `https://media.example.com` in the apps. The Mac app can copy your media to the server.
 
-The server gets new versions each night. When a new version does not start, the old one runs again. The films are in `/srv/films`; `--films DIRECTORY` uses a different directory. At home, leave out `--name`: the server then uses port 8666, without HTTPS. To use TMDB, put `TMDB_TOKEN=...` in `/etc/bootleg/environment` and run `sudo systemctl restart bootleg`. `sudo sh /opt/bootleg/now/install.sh --remove` removes the server and keeps the films.
+The server gets new versions each night. When a new version does not start, the old one runs again. Your media is in `/srv/media`; `--media DIRECTORY` uses a different directory. At home, leave out `--name`: the server then uses port 8666, without HTTPS. To use TMDB, put `TMDB_TOKEN=...` in `/etc/bloodshelf/environment` and run `sudo systemctl restart bloodshelf`. `sudo sh /opt/bloodshelf/now/install.sh --remove` removes the server and keeps your media.
 
 ## Start the server without the app
 
@@ -31,7 +31,7 @@ You need Blood 0.0.30 on macOS or Linux. `scripts/install-toolchain.sh` puts tha
 
 ```
 sh scripts/build.sh
-./bootleg ~/Movies
+./bloodshelf ~/Movies
 ```
 
 Then open `http://localhost:8666`, or use the app for the Mac, the iPhone or the iPad.
@@ -39,13 +39,13 @@ Then open `http://localhost:8666`, or use the app for the Mac, the iPhone or the
 To use other devices, add `--lan`. The server then shows a setup code. Use the code to make your account, which owns the server. Without a certificate, the connection has no encryption. Then use it only on a network that you trust.
 
 ```
-./bootleg --lan ~/Movies
+./bloodshelf --lan ~/Movies
 ```
 
-To use the server from the internet, you need a name for it and a certificate for that name, for example from Let's Encrypt. Bootleg then uses HTTPS. It reads the two files again when they change, thus a renewed certificate does not need a restart.
+To use the server from the internet, you need a name for it and a certificate for that name, for example from Let's Encrypt. Bloodshelf then uses HTTPS. It reads the two files again when they change, thus a renewed certificate does not need a restart.
 
 ```
-./bootleg --lan --port 443 --address https://films.example.com \
+./bloodshelf --lan --port 443 --address https://media.example.com \
     --certificate fullchain.pem --key privkey.pem ~/Movies
 ```
 
@@ -55,23 +55,23 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 ## Names of files
 
-Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
+Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## What it does
 
 - It plays MP4 and MKV files with H.264 or HEVC pictures. It changes the pictures or the sound when a device cannot play them.
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
-- The server measures how fast its processor is, and offers only the qualities that it can make while the film plays. A server with one slow core sends the films as they are.
+- The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
-- It continues a film where you stopped, and plays the next episode.
-- In the apps for the Mac, the iPhone and the iPad, people in different places can watch a film together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
+- It continues where you stopped, and plays the next episode.
+- In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
-- The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.
+- The Mac app copies media to a server on a different computer. A copy continues after the connection was gone.
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
-- The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the films directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
+- The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the media directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
 - In a browser, a passkey signs you in with your fingerprint, your face or the lock of your device. The browser also offers it in the field for your name. Passkeys need HTTPS and a name for the server. To use them with an app, sign in to the app with a short code.
 - A new device can sign in without a password. It shows a short code, and you type the code on a device where you are signed in.
@@ -80,8 +80,8 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 ## The apps
 
 ```
-sh scripts/bundle-mac.sh DIRECTORY      makes Bootleg.app for the Mac
-sh scripts/bundle-ios.sh DIRECTORY      makes Bootleg.app for the simulators of iPhone and iPad
+sh scripts/bundle-mac.sh DIRECTORY      makes Bloodshelf.app for the Mac
+sh scripts/bundle-ios.sh DIRECTORY      makes Bloodshelf.app for the simulators of iPhone and iPad
 ```
 
 `scripts/release-mac.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
@@ -92,7 +92,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 - It has no music, photos or live TV.
 - It has no app for a TV, Android, Windows or Linux.
-- In the browser, a film does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bootleg/issues) tell what this waits for. The apps do all of this.
+- In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
 - It cannot play DTS and TrueHD sound, or AVI and TS files.
 

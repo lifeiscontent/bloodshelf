@@ -2,7 +2,7 @@
 ///
 /// The parser reads box headers and the `moov` box only. It does not read media data.
 /// Files are untrusted: each load is bounds-checked, because a trap stops the server.
-namespace bootleg
+namespace bloodshelf
 
 /// The largest `moov` box that the parser loads into memory.
 priv const MAX_MOOV: u64 = 67_108_864

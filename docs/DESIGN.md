@@ -1,12 +1,12 @@
 # Design
 
-Bootleg looks like a shelf of films at home. All apps use the same rules. The values are in `client/look.blood` for the Mac, the iPhone and the iPad, and in `web/style.blood` for the web.
+Bloodshelf looks like a shelf of media at home. All apps use the same rules. The values are in `client/look.blood` for the Mac, the iPhone and the iPad, and in `web/style.blood` for the web.
 
 ## Ideas
 
-- **The shelf.** Closed cases stand beside each other. The case of the film that you choose opens, and its picture fills the page. This is the one bold thing in the design. All other parts are quiet.
-- **The film gives the colour.** The frame is dark and has no colour. The colour behind a page comes from the picture of the film.
-- **Two places.** Tonight helps you choose one film. Library shows everything. Your account, the people and the server are on one page, behind your tile.
+- **The shelf.** Closed cases stand beside each other. The case of the title that you choose opens, and its picture fills the page. This is the one bold thing in the design. All other parts are quiet.
+- **The picture gives the colour.** The frame is dark and has no colour. The colour behind a page comes from the picture of the title.
+- **Two places.** Tonight helps you choose one thing. Library shows everything. Your account, the people and the server are on one page, behind your tile.
 - **One main action.** Each page has one white button. Other buttons are thin white over the picture.
 
 ## Colours
@@ -20,13 +20,13 @@ Bootleg looks like a shelf of films at home. All apps use the same rules. The va
 | Quiet | `#b8b2b6` | Facts |
 | Pink | `#ff5c7f` | Progress, the choice of now, and the mark |
 
-Pink is never the colour of a button or of a large area. A person, and a film without a picture, get a colour from their name. It is the same in each app.
+Pink is never the colour of a button or of a large area. A person, and a title without a picture, get a colour from their name. It is the same in each app.
 
 The apps blend colours in linear light, and a browser does not. Thus the thin white over a picture has a smaller opacity in `client/look.blood`.
 
 ## Type
 
-The typeface is Instrument Sans. Titles of films use its narrow width in bold, so that they can be large. All other text uses the normal width. Text has sentence case. Facts have space between them, and no dots or lines.
+The typeface is Instrument Sans. Titles use its narrow width in bold, so that they can be large. All other text uses the normal width. Text has sentence case. Facts have space between them, and no dots or lines.
 
 ## Motion
 

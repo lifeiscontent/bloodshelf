@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "a name from an app cannot leave the directory of the library" {
     for bad in ["", ".film.mp4", "../film.mp4", "a/b.mp4", "a\\b.mp4", "film.avi", "film", "a\nb.mkv"] { assert name_problem(bad).len() > 0 }

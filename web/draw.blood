@@ -1,5 +1,5 @@
 /// The frame around each page, the stage with its shelves, and the library.
-namespace bootleg_web
+namespace bloodshelf_web
 
 pub fn title_of(s: State) -> str {
     let item: Option<Item> = match s.route { .Film(id) | .Show(id) | .Watch(id) | .Fix(id) => if s.home is .Some(h) { find_item(h, id) } else { .None }, _ => .None }
@@ -14,7 +14,7 @@ pub fn title_of(s: State) -> str {
         .Film(_) | .Watch(_) | .Fix(_) => if item is .Some(i) { name_of(i) } else { "" },
         _ => "",
     }
-    if name.is_empty() { "Bootleg" } else { "$name - Bootleg" }
+    if name.is_empty() { "Bloodshelf" } else { "$name - Bloodshelf" }
 }
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
@@ -53,7 +53,7 @@ pub fn draw_icon(mut v: web.View<Msg>, path: str) {
 
 /// The mark is two cases on a shelf, and one that leans out.
 pub fn draw_brand(mut v: web.View<Msg>) {
-    v.link("/", class: "brand", label: "Bootleg") { v =>
+    v.link("/", class: "brand", label: "Bloodshelf") { v =>
         v.el("svg", decorative: true) { v =>
             v.attr("viewBox", "0 0 18 18")
             v.attr("width", "18")
@@ -61,7 +61,7 @@ pub fn draw_brand(mut v: web.View<Msg>) {
             v.el("path") { v => v.attr("d", "M1 4a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1zM5.3 2a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1z") }
             v.el("rect") { v => for a in [("x", "11.5"), ("y", "2.2"), ("width", "3.4"), ("height", "14"), ("rx", "1"), ("fill", "#ff5c7f"), ("transform", "rotate(-14 13 16)")] { v.attr(a.0, a.1) } }
         }
-        v.text("Bootleg")
+        v.text("Bloodshelf")
     }
 }
 
@@ -79,7 +79,7 @@ priv fn draw_bar(s: State, mut v: web.View<Msg>) {
     v.header(key: "bar", class: if over { "bar over" } else { "bar" }) { v =>
         draw_brand(mut v)
         let library = s.route is .Library || s.route is .Films || s.route is .Shows || s.route is .Genre(_) || s.route is .Search(_)
-        v.nav(class: "places", label: "Bootleg") { v =>
+        v.nav(class: "places", label: "Bloodshelf") { v =>
             for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library)] {
                 v.link(p.0) { v => if p.2 { v.aria(.Current("page")) }; v.text(p.1) }
             }

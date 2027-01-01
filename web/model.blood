@@ -1,5 +1,5 @@
 /// What the web app knows, and the addresses of its pages.
-namespace bootleg_web
+namespace bloodshelf_web
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Item {

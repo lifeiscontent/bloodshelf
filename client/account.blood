@@ -1,5 +1,5 @@
 /// The pages for the account of a person, for their devices, and for the other people of the server.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// What the page `Form` asks for.
 @derive(Copy, Eq, Show)
@@ -114,13 +114,13 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
         .Discard { .. } => Asks { title: "Remove $name?", lead: "It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.", button: "Remove", labels: [], hidden: false },
         .Drop { .. } => Asks { title: "Delete $name?", lead: "The server deletes the files now. Nobody can put them back.", button: "Delete", labels: [], hidden: false },
-        .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
+        .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bloodshelf, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
         .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
         .NoSecond => Asks { title: "Turn off the second step", lead: "", button: "Turn off", labels: ["Password"], hidden: true },
-        .AddDevice => Asks { title: "Add a device", lead: "Open Bootleg on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.", button: "Continue", labels: ["Code on the new device"], hidden: false },
+        .AddDevice => Asks { title: "Add a device", lead: "Open Bloodshelf on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.", button: "Continue", labels: ["Code on the new device"], hidden: false },
         .ConfirmDevice => Asks { title: "Is this your device?", lead: "${s.account.new.name}, with the code ${s.account.new.code}. It can watch as you, and it can change your account. If a different person gave you this code, cancel.", button: "Sign it in", labels: [], hidden: false },
-        .Recovery => Asks { title: "Keep these codes", lead: "Each one opens your account one time without your phone. Bootleg does not show them again.", button: "I have them", labels: [], hidden: false },
+        .Recovery => Asks { title: "Keep these codes", lead: "Each one opens your account one time without your phone. Bloodshelf does not show them again.", button: "I have them", labels: [], hidden: false },
     }
 }
 
@@ -486,9 +486,9 @@ priv fn faces(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
 /// The version of the app. A new version is at the top of the page, where the person sees it.
 priv fn about_app(mut v: ui.View<Msg>, u: Update, wide: f32, phone: bool) {
     if u.next.is_empty() {
-        panel(mut v, "App", [Row { name: "Bootleg ${u.version}", facts: if u.note.is_empty() { "The app updates itself." } else { u.note.clone() }, all: [] }], wide, phone)
+        panel(mut v, "App", [Row { name: "Bloodshelf ${u.version}", facts: if u.note.is_empty() { "The app updates itself." } else { u.note.clone() }, all: [] }], wide, phone)
     } else {
-        panel(mut v, "App", [Row { name: "Bootleg ${u.next} is ready", facts: "It starts the next time you open the app.", all: [Button { text: "Restart now", msg: .Restart }] }], wide, phone)
+        panel(mut v, "App", [Row { name: "Bloodshelf ${u.next} is ready", facts: "It starts the next time you open the app.", all: [Button { text: "Restart now", msg: .Restart }] }], wide, phone)
     }
 }
 

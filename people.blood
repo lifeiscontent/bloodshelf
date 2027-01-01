@@ -1,11 +1,11 @@
 /// The people who watch. Each person has their own watch positions.
-namespace bootleg
+namespace bloodshelf
 
 priv const MAX_PEOPLE: i64 = 20
 priv const MAX_NAME: u64 = 40
 /// The cookie that holds the id of the person on a server without an owner. It is a choice and not a
 /// sign-in.
-priv const PERSON_COOKIE: str = "bootleg_person"
+priv const PERSON_COOKIE: str = "bloodshelf_person"
 
 @derive(sql.Row, std.Json, Eq, Show)
 pub struct Person { pub id: i64, pub name: str }

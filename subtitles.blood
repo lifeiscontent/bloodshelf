@@ -1,6 +1,6 @@
 /// Finds the subtitles of a video and gives them as WebVTT, the only format that browsers show.
 /// They come from the text tracks in the video file and from `.srt` files next to it.
-namespace bootleg
+namespace bloodshelf
 
 priv const MAX_SRT_BYTES: u64 = 8_388_608
 /// How long a caption stays when the file does not say.

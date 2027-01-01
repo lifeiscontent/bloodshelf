@@ -4,7 +4,7 @@
 # BMPEG and BLOODWRIGHT_CHROME if they are not on the PATH.
 set -eu
 cd "$(dirname "$0")"
-server=$(cd .. && pwd)/bootleg
+server=$(cd .. && pwd)/bloodshelf
 bmpeg=${BMPEG:-bmpeg}
 url=http://127.0.0.1:8667
 private=http://127.0.0.1:8668
@@ -16,7 +16,7 @@ trap 'stop; [ -z "$private_pid" ] || kill "$private_pid"; rm -rf "$work"' EXIT
 (cd client && blood build -o "$work/client")
 # The Mac app builds while the videos are made.
 mac=
-[ "$(uname)" != Darwin ] || { (cd ../mac && blood build bootleg_mac.shots.main -o "$work/mac") & mac=$!; }
+[ "$(uname)" != Darwin ] || { (cd ../mac && blood build bloodshelf_mac.shots.main -o "$work/mac") & mac=$!; }
 get() { "$work/client" get "$url$1"; }
 start() {
     "$server" --port 8667 --database "$work/library.db" "$work/videos" &

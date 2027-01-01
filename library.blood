@@ -1,5 +1,5 @@
 /// The media catalogue: finds files, stores them in SQLite and keeps the watch positions.
-namespace bootleg
+namespace bloodshelf
 
 /// Version 1 of the catalogue. Do not change an applied version: add a new one in `open_library`.
 priv const SCHEMA: str = """

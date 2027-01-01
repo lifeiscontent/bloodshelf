@@ -3,7 +3,7 @@
 ///
 /// The server converts only the piece that the player asks for. A piece is short, thus the player does
 /// not wait long. The decoder stays open after a piece, and the next piece continues from there.
-namespace bootleg
+namespace bloodshelf
 
 /// A size that the player can ask for. The picture fits into `width` and `height`.
 @derive(Copy)

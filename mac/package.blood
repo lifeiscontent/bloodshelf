@@ -1,9 +1,9 @@
-/// The Bootleg app for the Mac. Apple's AVPlayer decodes the video, and Blood draws the window.
+/// The Bloodshelf app for the Mac. Apple's AVPlayer decodes the video, and Blood draws the window.
 Package {
-    name: "bootleg_mac"
-    entry: "bootleg_mac.main"
+    name: "bloodshelf_mac"
+    entry: "bloodshelf_mac.main"
     deps: [
-        Dep { name: "bootleg_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloodshelf_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         // The panel that asks for a directory.
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }

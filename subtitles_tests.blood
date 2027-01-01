@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "an SRT file becomes WebVTT" {
     let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,000 X1:10 X2:20\r\n{\\an8}<i>One</i>\r\nTwo --> three\r\n\r\n2\r\n01:02:03,004 --> 01:02:04,000\r\nLast"

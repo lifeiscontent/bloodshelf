@@ -1,5 +1,5 @@
 /// The page that asks for the server, and for a name and a password.
-namespace bootleg_client
+namespace bloodshelf_client
 
 priv fn sign_form() -> ui.Id { ui.key("root").child("sign").child("form") }
 priv fn password_place() -> ui.Id { sign_form().child("password").child("field") }
@@ -76,7 +76,7 @@ priv fn sign_title(s: State, here: bool) -> str {
 
 priv fn sign_lead(s: State, here: bool) -> str {
     if here {
-        if s.sign.busy { return "Bootleg looks at your videos. A large library can take some minutes." }
+        if s.sign.busy { return "Bloodshelf looks at your videos. A large library can take some minutes." }
         return if s.own.folder.is_empty() { "Choose the folder with your media. This Mac plays it, and your other devices can too." } else { s.own.folder.clone() }
     }
     if !s.sign.closed { return "Type the address that the server shows when it starts." }
@@ -107,7 +107,7 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.col("form", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
             if fits || !is_phone(size) { v.row("brand", ui.Box { align: .Center, gap: 9.0, pad: insets(0.0, 0.0, 0.0, 12.0) }) { mut v =>
                 mark(mut v, 18.0)
-                write(mut v, "name", "Bootleg", face(BOLD, 15.0), INK)
+                write(mut v, "name", "Bloodshelf", face(BOLD, 15.0), INK)
             } }
             title(mut v, sign_title(s, here), if s.sign.closed && s.sign.way == .SignIn { 56.0 } else { 46.0 }, wide)
             let lead = sign_lead(s, here)

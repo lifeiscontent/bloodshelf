@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 priv const KEY: [u8; 32] = [7u8; 32]
 priv const SITE: str = "https://films.example.com"

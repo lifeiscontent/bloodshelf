@@ -1,5 +1,5 @@
 /// The look of the web app. See `docs/DESIGN.md`. The films give the colour, and the frame stays neutral.
-namespace bootleg_web
+namespace bloodshelf_web
 
 pub const STYLE: str = r###"
 @font-face { font-family: "Instrument Sans"; src: url("/assets/InstrumentSans.woff2") format("woff2"); font-weight: 400 700; font-stretch: 75% 100%; font-display: swap; }

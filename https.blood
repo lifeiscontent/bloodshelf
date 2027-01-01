@@ -1,5 +1,5 @@
 /// HTTPS with the certificate of the owner.
-namespace bootleg
+namespace bloodshelf
 
 /// The time between two looks at the files of the certificate.
 priv const RENEW_PAUSE: std.time.Duration = std.time.Duration { ns: 60_000_000_000 }

@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "all episodes of a show share one lookup, and the files of the user come first" {
     provide {

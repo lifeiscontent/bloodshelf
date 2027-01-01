@@ -1,5 +1,5 @@
 /// What the app knows about its server: the questions that wait, and what each answer changes.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// The place for the pictures on the screen. `host` is the window of a Mac, or the surface of a phone.
 @derive(Copy)

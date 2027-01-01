@@ -6,7 +6,7 @@
 ///
 /// A person with a limit does not see what the server is not sure about: a film without an age, and a library
 /// that is new.
-namespace bootleg
+namespace bloodshelf
 
 priv const LIMITS_ROUTE: u32 = 62
 priv const NEW_LIMITS_ROUTE: u32 = 63

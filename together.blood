@@ -6,7 +6,7 @@
 /// answer needs time to get to each person. An app asks again two times each second.
 ///
 /// The server keeps this only in its memory. After a restart, a person starts a new viewing.
-namespace bootleg
+namespace bloodshelf
 
 priv const VIEWINGS_ROUTE: u32 = 73
 priv const JOIN_VIEWING_ROUTE: u32 = 74

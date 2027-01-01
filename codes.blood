@@ -1,6 +1,6 @@
 /// Signs in a new device with a short code. The new device shows the code, and a person who is signed in
 /// types it on a different device.
-namespace bootleg
+namespace bloodshelf
 
 /// A new device can wait for this time.
 priv const WAIT_SECONDS: i64 = 10 * 60

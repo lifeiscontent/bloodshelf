@@ -1,6 +1,6 @@
 /// The window: its pages, and what each message changes. It does not talk to the server or to the
 /// player. It leaves orders for them in the state, and `main.blood` carries them out.
-namespace bootleg_client
+namespace bloodshelf_client
 
 @derive(Copy, Eq, Show)
 pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question } }

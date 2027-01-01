@@ -1,6 +1,6 @@
 /// Plays MKV and WebM files in a browser. The server puts the compressed pictures and sound into
 /// MP4 segments and does not decode them. Each segment starts at a keyframe.
-namespace bootleg
+namespace bloodshelf
 
 /// The largest number of films whose plan stays in memory.
 priv const MAX_PLANS: u64 = 4

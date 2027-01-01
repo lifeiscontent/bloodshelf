@@ -2,7 +2,7 @@
 ///
 /// Many films name their colours only there, and not in the MKV or MP4 file. The colours come near the end,
 /// thus the reader must go through all the fields before them.
-namespace bootleg
+namespace bloodshelf
 
 priv const SEQUENCE_SET: u8 = 33
 /// The value of a colour number that the film does not name.

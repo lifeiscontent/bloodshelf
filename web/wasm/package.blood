@@ -1,10 +1,10 @@
 /// The entry of the web app in the browser.
 Package {
-    name: "bootleg_wasm"
+    name: "bloodshelf_wasm"
     caps: []
     ffi: Ffi { symbols: ["bw_call"] }
     deps: [
-        Dep { name: "bootleg_web" }
+        Dep { name: "bloodshelf_web" }
         Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web" }, caps: [] }
     ]
 }

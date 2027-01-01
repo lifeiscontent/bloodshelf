@@ -1,4 +1,4 @@
-namespace bootleg
+namespace bloodshelf
 
 test "each person has their own position, and an old catalogue gives its positions to the first person" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
@@ -13,11 +13,11 @@ test "each person has their own position, and an old catalogue gives its positio
         assert list_items(ada.id)?[0].position_ms == 0
         assert save_position(7, ada.id, 90_000)?
         assert list_items(first)?[0].position_ms == 60_000
-        assert person_of("bootleg_person=${ada.id}")? == ada.id
+        assert person_of("bloodshelf_person=${ada.id}")? == ada.id
         assert add_person("Ada")? is .None
 
         assert remove_person(ada.id)?
-        assert person_of("bootleg_person=${ada.id}")? == first
+        assert person_of("bloodshelf_person=${ada.id}")? == first
         assert !remove_person(first)?
     }
 }

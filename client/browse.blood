@@ -1,6 +1,6 @@
 /// The library by genre, collection and actor. This file decides what each shelf and each wall of
 /// posters shows.
-namespace bootleg_client
+namespace bloodshelf_client
 
 /// The works that a wall starts with.
 @derive(Eq, Show)
