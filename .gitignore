@@ -13,3 +13,4 @@
 .env
 /mac/*.app/
 /bootleg.wasm
+/mac/*.dmg

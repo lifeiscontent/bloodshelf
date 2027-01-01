@@ -32,6 +32,11 @@ pub enum Msg {
     Name { text: str }
     Password { text: str }
     Connect
+    /// Asks for the directory of the server inside the app.
+    Folder
+    /// Lets other devices use the server inside the app, or stops this.
+    Share
+    Elsewhere { yes: bool }
     /// Goes to the page that asks for a server.
     Change
     People
@@ -69,7 +74,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 } }
+pub enum Order { Folder, Share, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, SignOut { id: i64 } }
 
 @derive(Copy)
 pub struct Loaded { pub image: ui.ImageId }
@@ -132,8 +137,22 @@ pub struct Sign {
     pub note: str = "",
 }
 
+/// The server inside the app. Only the app for a computer has one.
+pub struct Own {
+    pub able: bool = false,
+    /// The directory with the videos. It is empty when the app uses a different server.
+    pub folder: str = "",
+    /// Other devices can use the server.
+    pub shared: bool = false,
+    /// The address of this computer for other devices.
+    pub name: str = "",
+    /// The person wants to type the address of a different server.
+    pub elsewhere: bool = false,
+}
+
 pub struct State {
     pub sign: Sign = Sign {},
+    pub own: Own = Own {},
     pub people: Vec<Person> = [],
     pub form: Form = Form {},
     pub account: Account = Account {},
@@ -493,6 +512,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         },
         .Change => s.orders.push(.Leave),
+        .Folder => { if !s.sign.busy { s.orders.push(.Folder) } },
+        .Share => {
+            // Without an account, each device in the home could change the library.
+            if s.account.state != "open" { s.orders.push(.Share) } else {
+                s.sign = Sign { open: true, closed: true, way: .Setup, address: s.sign.address.clone() }
+                s.orders.push(.Focus)
+            }
+        },
+        .Elsewhere { yes } => {
+            s.own.elsewhere = yes
+            s.sign.note = ""
+            if yes { s.orders.push(.Focus) }
+        },
         .People => s.pages.push(.People),
         .Person { id } => {
             let need = "nothing"
@@ -963,7 +995,12 @@ priv fn draw_people(mut v: ui.View<Msg>, s: State) {
         v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
             if has_account(s) { pill(mut v, "account", "Account", false, .Account) }
             pill(mut v, "change", "Use a different server", false, .Change)
+            if s.own.folder.len() > 0 {
+                pill(mut v, "folder", "Change folder", false, .Folder)
+                pill(mut v, "share", if s.own.shared { "Only this Mac" } else { "Let other devices watch" }, false, .Share)
+            }
         }
+        if s.own.folder.len() > 0 && s.own.shared { write(mut v, "where", "On your other devices, use the address ${s.own.name}", face(MEDIUM, 15.0), SOFT) }
     }
 }
 
@@ -1055,10 +1092,12 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
         if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
         v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 400.0) }, gap: 9.0 }) { mut v =>
+            let here = s.own.able && !s.own.elsewhere && !s.sign.closed
             write(mut v, "name", if s.sign.closed && s.sign.way == .Setup { "Make your account" } else if s.sign.way == .Join { "You are invited" } else { "Bootleg" }, face(HEAVY, if s.sign.way == .SignIn { 54.0 } else { 38.0 }), LABEL)
             if s.sign.way == .Setup { write(mut v, "lead", if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server." }, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
+            if here { write(mut v, "lead", if s.sign.busy { "Bootleg looks at your videos. A large library can take some minutes." } else if s.own.folder.is_empty() { "Choose the folder with your films and shows. This Mac plays them, and your other devices can too." } else { s.own.folder }, ui.Font { line_height: 23.0, ..face(MEDIUM, 16.0) }, SOFT) }
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
-            if !s.sign.closed {
+            if !s.sign.closed && !here {
                 write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
                 v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.address)) }, { move text => .Address { text } })
                 v.on_key(.Enter, ui.Mods {}, .Connect)
@@ -1077,12 +1116,18 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             }
             if s.sign.note.len() > 0 { write(mut v, "note", s.sign.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
             v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                pill(mut v, "connect", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, true, .Connect)
+                if here {
+                    let new = s.own.folder.is_empty()
+                    pill(mut v, "connect", if s.sign.busy { "Opening" } else if new { "Choose a folder" } else { "Open" }, true, if new { .Folder } else { .Connect })
+                    if !new && !s.sign.busy { pill(mut v, "folder", "Change folder", false, .Folder) }
+                } else { pill(mut v, "connect", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, true, .Connect) }
                 if s.sign.closed && s.sign.way == .SignIn { pill(mut v, "way", "I have an invitation", false, .Way { way: .Join }) }
                 if s.sign.closed && s.sign.way == .Join { pill(mut v, "way", "Sign in", false, .Way { way: .SignIn }) }
                 if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { pill(mut v, "way", "Cancel", false, .Stay) }
             }
             if s.sign.closed && (s.sign.way != .Setup || s.sign.coded) { pill(mut v, "other", "Use a different server", false, .Change) }
+            if here && !s.sign.busy { pill(mut v, "other", "Use a different server", false, .Elsewhere { yes: true }) }
+            if s.own.able && s.own.elsewhere && !s.sign.closed { pill(mut v, "other", "Use the library on this Mac", false, .Elsewhere { yes: false }) }
         }
     }
 }

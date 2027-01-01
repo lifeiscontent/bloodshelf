@@ -2,6 +2,10 @@ namespace bootleg
 
 /// The time between two looks at the video directory.
 priv const SCAN_PAUSE: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+/// The time between two looks at the app that has this server inside it.
+priv const APP_PAUSE: std.time.Duration = std.time.Duration { ns: 1_000_000_000 }
+/// The signal that asks a program to stop.
+priv const TERMINATE: i32 = 15
 priv const SCANS_IN_AN_HOUR: u64 = 120
 
 /// Serves the videos in a directory.
@@ -17,6 +21,8 @@ pub struct Args {
     recover: str,
     @cli.Command(help: "The file with the web app, when it is not next to the program", default: "")
     web: str,
+    @cli.Command(help: "Stop when the program with this process id stops", default: "0")
+    with: u64,
     @cli.Command(positional: true, help: "The directory that contains the videos")
     directory: str,
 }
@@ -37,8 +43,6 @@ pub fn main() -> u8 {
                 std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()),
             } {
                 open_library()?
-                let r = scan(args.directory)?
-                say("Found ${r.found} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
                 // Each device on the network can open the page. Thus the first owner needs a code.
                 let setup = if args.lan && !has_owner()? { new_code()? } else { "" }
                 let recover = if args.recover.is_empty() { "" } else {
@@ -51,6 +55,10 @@ pub fn main() -> u8 {
             }
             0
         } catch {
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EADDRINUSE => {
+                say("error: A different program uses port ${args.port}. Stop that program, then try again.")
+                1
+            },
             std.sys.IoError { kind, path } => fatal("cannot use the video directory, the catalogue file, the web app or port ${args.port}", "${std.text.show(kind)} $path"),
             http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => fatal("the route table is not correct", "this is a bug in bootleg"),
             std.os.Errno { .. } => fatal("cannot make a code", "the system gives no random numbers"),
@@ -77,13 +85,30 @@ priv fn keep_library(directory: str, token: str) needs { std.sys.Fs, std.sys.Std
     }
 }
 
+/// Stops this program when the program `pid` is gone, also when that one crashed. An app that has the
+/// server inside it uses this. The process id 0 is no program.
+priv fn stop_with(pid: u64) needs { std.sys.Process, std.tasks.Tasks } {
+    if pid == 0 { return }
+    loop {
+        std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        let there: Option<()> = try std.sys.Process.kill(pid, 0)
+        if there.is_none() {
+            let _: Option<()> = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), TERMINATE)
+            return
+        }
+    }
+}
+
 /// Serves the library until the user stops the program.
-priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Guard } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tasks, http.Client, sql.Db, Guard } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
     let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
     let (packed, version) = read_web_app(args.web)?
     provide { SegmentsLive, TmdbMatches(token), WebAppFile(packed, version), MediaServer } {
         let listener = http.listen_on(if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, args.port)?
         defer { std.sys.Net.close(move listener) ?? () }
+        // The scan can take minutes. Thus a port that is not free is found before it.
+        let r = scan(args.directory)?
+        say("Found ${r.found} videos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close() ?? ()
         let here = "http://localhost:${args.port}"
@@ -93,6 +118,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
         scope {
             let keeper = fork { keep_library(args.directory, token) }
             defer std.tasks.Task.cancel(move keeper)
+            let watcher = fork { stop_with(args.with) }
+            defer std.tasks.Task.cancel(move watcher)
             http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }
     }

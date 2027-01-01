@@ -23,3 +23,9 @@ priv fn write_private(path: str, text: str) needs { std.sys.Fs, Av } fails { std
     if !close_directory(directory) { return }
     std.sys.write_text(path, text)?
 }
+
+/// Makes the directory `path`, which no other person who uses this Mac can read.
+pub fn make_private(path: str) -> bool needs { std.sys.Fs, Av } {
+    let made: Option<()> = try std.sys.Fs.make_dir_all(path)
+    made.is_some() && close_directory(path)
+}

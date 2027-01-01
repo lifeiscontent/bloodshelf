@@ -5,6 +5,8 @@
 /// that one. With `SHOTS_PIN`, it changes to the person 2, and back to the person 1. With `SHOTS_CODE`, which
 /// is the setup code, it makes the owner, sets the PIN 2468, adds a child and makes an invitation. With the variable
 /// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
+/// With `SHOTS_FOLDER`, it chooses that directory for the server inside the app and makes the owner. The
+/// variable `SHOTS_DATA` is the directory for the catalogue, and the fifth word must be absent.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
 namespace bootleg_mac.shots
 
@@ -12,6 +14,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bootleg_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live,
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -20,7 +23,22 @@ pub fn main() -> u8 {
         let dir = args[1].clone()
         let password = std.sys.Env.var("SHOTS_PASSWORD") ?? ""
         let script: Vec<bootleg_mac.Step> = []
-        if password.len() > 0 {
+        let folder = std.sys.Env.var("SHOTS_FOLDER") ?? ""
+        if folder.len() > 0 {
+            for step in [
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/own-first.png", msg: .Some(.Folder) },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/own-busy.png" },
+                bootleg_mac.Step { seconds: 8.0, shot: "$dir/own-home.png", msg: .Some(.People) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/own-people.png", msg: .Some(.Share) },
+                bootleg_mac.Step { seconds: 0.5, text: "Ada" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 0.4, shot: "$dir/own-account.png", text: "correct-horse" },
+                bootleg_mac.Step { seconds: 0.4, enter: true },
+                bootleg_mac.Step { seconds: 3.0, msg: .Some(.People) },
+                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Share) },
+                bootleg_mac.Step { seconds: 6.0, shot: "$dir/own-shared.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if password.len() > 0 {
             script.push(bootleg_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
             script.push(bootleg_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
             script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
@@ -108,6 +126,6 @@ pub fn main() -> u8 {
             bootleg_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
             bootleg_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bootleg_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

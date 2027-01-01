@@ -22,6 +22,11 @@ pub struct Start {
     pub address: str = "",
     /// The file that keeps the server and the person. Without a file, the app does not keep them.
     pub settings: str = "",
+    /// The server inside the app, and the directory for its catalogue.
+    pub parts: Option<Parts> = .None,
+    pub data: str = "",
+    /// The directory that a script chooses in place of a person.
+    pub folder: str = "",
     pub script: Vec<Step> = [],
     /// Runs without a window.
     pub hidden: bool = false,
@@ -29,23 +34,27 @@ pub struct Start {
 }
 
 /// Usage: `bootleg [ADDRESS]`. The address is that of the media server. Without it, the app uses
-/// the server of the last time, or the one on this computer.
+/// the server of the last time. At the first start, the app asks for the directory with the videos.
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live,
     } {
         let args = std.os.args()
         let home = std.sys.Env.var("HOME") ?? ""
+        let data = if home.len() > 0 { "$home/Library/Application Support/Bootleg" } else { "" }
         run(Start {
             address: if args.len() > 0 { args[0].clone() } else { "" },
-            settings: if home.len() > 0 { "$home/Library/Application Support/Bootleg/settings.json" } else { "" },
+            settings: if data.len() > 0 { "$data/settings.json" } else { "" },
+            parts: if data.len() > 0 { find_parts() } else { .None },
+            data,
         })
     }
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, http.Client } {
+pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.Host, http.Client } {
     let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
@@ -78,7 +87,7 @@ priv fn open_window(hidden: bool, size: ui.Size) -> ui.Window needs { ui.WindowH
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
+priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.Host } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size)
@@ -89,9 +98,12 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     let given = bootleg_client.full_address(start.address)
     // The proof of one server must not go to a different one.
     if given.len() > 0 && given != kept.address { kept = bootleg_client.Settings { address: given } }
-    if kept.address.is_empty() { kept.address = "http://localhost:8666" }
+    let first = kept.address.is_empty()
+    if first { kept.address = OWN_ADDRESS }
     s.me = kept.person
     s.sign.address = kept.address.clone()
+    s.own = bootleg_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
+    let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
     let l = bootleg_client.Line { to: bootleg_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: "Mac app" }, asked: std.Set.new() }
     let w = ui.Scene.open<bootleg_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
@@ -103,7 +115,13 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     let sound: i64 = -1
     let step: u64 = 0
     let step_at = host_now()
-    l.ask(.Home)
+    if s.own.able && s.own.folder.len() > 0 {
+        start_own(start, mut s, mut own)
+    } else if s.own.able && first {
+        s.sign.open = true
+    } else {
+        l.ask(.Home)
+    }
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
@@ -120,11 +138,27 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
             let got: Option<bootleg_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
             let .Some(a) = move got else { break }
             if a.turn != l.to.turn { continue }
+            // A server that starts does not answer yet.
+            if own.len() > 0 && own[0].is_starting() {
+                if a.answer is .Trouble { .. } { continue }
+                own[0].is_ready()
+            }
             let was_closed = s.sign.closed
             if bootleg_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, bootleg_client.settings_of(s, l)) }
             // The keyboard goes to the field that the person must fill in.
             if s.sign.closed && !was_closed { to_field = true }
             w.invalidate()
+        }
+        if own.len() > 0 {
+            if own[0].is_gone() {
+                let last: Option<OwnServer> = try own.pop_linear()
+                if move last is .Some(o) {
+                    let words = o.last_words()
+                    bootleg_client.restart(mut s, album, mut l)
+                    s.sign = bootleg_client.Sign { open: true, address: l.to.address.clone(), note: if words.is_empty() { "The server stopped." } else { words } }
+                }
+                w.invalidate()
+            } else if own[0].wants_question(s.now) { l.ask(.Home) }
         }
         bootleg_client.look(mut s, mut w)
         bootleg_client.ask_missing(mut s, album, mut l)
@@ -161,6 +195,28 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
                     sh.clear_external(bootleg_client.FILM)
                     s.film.clear()
                 },
+                .Folder => {
+                    if choose_folder(start.folder, s.own.folder) is .Some(folder) {
+                        if folder != s.own.folder { s.pages.clear() }
+                        s.own.folder = folder
+                        l.to.address = OWN_ADDRESS
+                        bootleg_client.restart(mut s, album, mut l)
+                        start_own(start, mut s, mut own)
+                        write_settings(start.settings, bootleg_client.settings_of(s, l))
+                    }
+                },
+                .Share => {
+                    s.own.shared = !s.own.shared
+                    start_own(start, mut s, mut own)
+                    write_settings(start.settings, bootleg_client.settings_of(s, l))
+                },
+                .Connect if s.own.elsewhere && bootleg_client.full_address(s.sign.address) != OWN_ADDRESS => {
+                    // The app needs only one server.
+                    stop_own(mut own)
+                    s.own.folder = ""
+                    let _ = bootleg_client.obey(mut s, album, mut l, o)
+                },
+                .Connect if own.is_empty() && s.own.folder.len() > 0 => { start_own(start, mut s, mut own) },
                 _ => match bootleg_client.obey(mut s, album, mut l, o) {
                     .KeepSettings => write_settings(start.settings, bootleg_client.settings_of(s, l)),
                     .FocusField => { to_field = true },
@@ -232,6 +288,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answe
     }
     bootleg_client.save(s, mut l)
     l.send(asks)
+    Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }
     sh.close()
     0
@@ -241,5 +298,34 @@ priv fn close_all(mut film: Vec<Film>) needs { Av, objc.ObjcArc } {
     while film.len() > 0 {
         let last: Option<Film> = try film.pop_linear()
         if move last is .Some(f) { f.close() }
+    }
+}
+
+/// Asks the person for a directory. `given` is the answer of a script.
+priv fn choose_folder(given: str, now: str) -> Option<str> needs { ui.desktop.Host } {
+    if given.len() > 0 { return .Some(given.clone()) }
+    let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Choose the folder with your films and shows"), prompt: .Some("Choose"), can_choose_files: false, can_choose_directories: true,
+        directory: if now.is_empty() { .None } else { .Some(now.clone()) },
+    })
+    if (asked ?? .None) is .Some(paths) && paths.len() > 0 { .Some(paths[0].clone()) } else { .None }
+}
+
+/// Starts the server inside the app for the directory in `s`. It replaces the one that runs.
+priv fn start_own(start: Start, mut s: bootleg_client.State, mut own: Vec<OwnServer>) needs { std.sys.Process, std.sys.Fs, Av } {
+    stop_own(mut own)
+    let .Some(parts) = start.parts else { return }
+    s.sign = bootleg_client.Sign { open: !s.loaded, busy: true, address: OWN_ADDRESS }
+    let made: Option<OwnServer> = if make_private(start.data) { try OwnServer.start(parts, start.data, s.own, host_now()) } else { .None }
+    match move made {
+        .Some(o) => own.push_linear(move o),
+        .None => { s.sign = bootleg_client.Sign { open: true, address: OWN_ADDRESS, note: "The app cannot start its server. Install Bootleg again." } },
+    }
+}
+
+priv fn stop_own(mut own: Vec<OwnServer>) needs { std.sys.Process } {
+    while own.len() > 0 {
+        let last: Option<OwnServer> = try own.pop_linear()
+        if move last is .Some(o) { o.stop() }
     }
 }

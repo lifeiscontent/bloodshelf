@@ -4,7 +4,13 @@ Bootleg is a media server and its apps, written in [Blood](https://github.com/an
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
-## Start the server
+## Use the app for the Mac
+
+The app has the server inside it. Open the app and choose the directory with your films and shows. To use other devices, open the page of the people and choose "Let other devices watch". The app then shows the address for them. The server stops when you close the app.
+
+There is no download yet. To build the app, see [The apps](#the-apps).
+
+## Start the server without the app
 
 You need Blood 0.0.29 on macOS or Linux. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
 
@@ -42,6 +48,8 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 sh mac/bundle.sh DIRECTORY      makes Bootleg.app for the Mac
 sh ios/bundle.sh DIRECTORY      makes Bootleg.app for the iPhone simulator
 ```
+
+`mac/release.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
 
 The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone needs your own signing identity.
 
