@@ -3,7 +3,7 @@
 /// The server converts only the part that the player asks for. AAC packets overlap, thus each part
 /// starts some packets early on one grid of 1024 samples, and the extra packets are not sent. The
 /// parts then join without a click.
-namespace blood_media
+namespace bootleg
 
 priv const AAC_FRAME: i64 = 1024
 /// The packets that the encoder needs before the first packet that the server sends.

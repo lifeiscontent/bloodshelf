@@ -1,6 +1,6 @@
 /// The library by genre, collection and actor. This file decides what each rack and each wall of
 /// posters shows. `app.blood` draws them.
-namespace media_client
+namespace bootleg_client
 
 /// The works that a wall starts with.
 @derive(Eq, Show)

@@ -1,7 +1,7 @@
 /// Browser tests. This is a separate package because Bloodwright needs Blood 0.0.23, and because
 /// the server must not get the capabilities of the test tools.
 Package {
-    name: "blood_media_e2e"
+    name: "bootleg_e2e"
     toolchain: "0.0.23"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [

@@ -1,12 +1,12 @@
 /// The program: connects the window, the server and the player.
-namespace media_mac
+namespace bootleg_mac
 
 priv const SAVE_EVERY: f64 = 5.0
 
 /// One step of a script. The tests use a script in place of a person.
 pub struct Step {
     pub seconds: f64,
-    pub msg: Option<media_client.Msg> = .None,
+    pub msg: Option<bootleg_client.Msg> = .None,
     pub shot: str = "",
     /// Text that goes to the field with the keyboard focus.
     pub text: str = "",
@@ -28,7 +28,7 @@ pub struct Start {
     pub size: ui.Size = ui.Size { w: 1180.0, h: 760.0 },
 }
 
-/// Usage: `blood-media [ADDRESS]`. The address is that of the media server. Without it, the app uses
+/// Usage: `bootleg [ADDRESS]`. The address is that of the media server. Without it, the app uses
 /// the server of the last time, or the one on this computer.
 pub fn main() -> u8 {
     provide {
@@ -39,22 +39,22 @@ pub fn main() -> u8 {
         let home = std.sys.Env.var("HOME") ?? ""
         run(Start {
             address: if args.len() > 0 { args[0].clone() } else { "" },
-            settings: if home.len() > 0 { "$home/Library/Application Support/Blood Media/settings.json" } else { "" },
+            settings: if home.len() > 0 { "$home/Library/Application Support/Bootleg/settings.json" } else { "" },
         })
     }
 }
 
 /// Runs the app until the window closes, or until the script ends.
 pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, http.Client } {
-    let asks: std.sync.Channel<media_client.Asked> = std.sync.Channel.new(0)
-    let answers: std.sync.Channel<media_client.Answered> = std.sync.Channel.new(0)
+    let asks: std.sync.Channel<bootleg_client.Asked> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<bootleg_client.Answered> = std.sync.Channel.new(0)
     let code: u8 = 0
     scope {
         // These threads load the pictures and the texts.
-        let first = fork { media_client.work(asks, answers) }
-        let second = fork { media_client.work(asks, answers) }
-        let third = fork { media_client.work(asks, answers) }
-        let fourth = fork { media_client.work(asks, answers) }
+        let first = fork { bootleg_client.work(asks, answers) }
+        let second = fork { bootleg_client.work(asks, answers) }
+        let third = fork { bootleg_client.work(asks, answers) }
+        let fourth = fork { bootleg_client.work(asks, answers) }
         code = window(start, asks, answers)
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move first)
@@ -69,31 +69,31 @@ pub fn run(start: Start) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc
 
 priv fn open_window(hidden: bool, size: ui.Size) -> ui.Window needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if hidden { .Headless {} } else { .Standard { unified_toolbar: false, min_w_pt: 720.0, min_h_pt: 480.0 } }
-    let sh = ui.Window.open(size.w, size.h, "Blood Media", ui.tokens.Theme.Dark, mode)
+    let sh = ui.Window.open(size.w, size.h, "Bootleg", ui.tokens.Theme.Dark, mode)
     if sh.is_open() {
-        let _ = sh.font(media_client.HEAVY, "Avenir Next Heavy", 3u8)
-        let _ = sh.font(media_client.BOLD, "Avenir Next", 2u8)
-        let _ = sh.font(media_client.MEDIUM, "Avenir Next", 1u8)
+        let _ = sh.font(bootleg_client.HEAVY, "Avenir Next Heavy", 3u8)
+        let _ = sh.font(bootleg_client.BOLD, "Avenir Next", 2u8)
+        let _ = sh.font(bootleg_client.MEDIUM, "Avenir Next", 1u8)
     }
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers: std.sync.Channel<media_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
+priv fn window(start: Start, asks: std.sync.Channel<bootleg_client.Asked>, answers: std.sync.Channel<bootleg_client.Answered>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size)
     if !sh.is_open() { return 2 }
-    let album = media_client.Album { host: sh.core.host_handle() }
-    let s = media_client.State {}
+    let album = bootleg_client.Album { host: sh.core.host_handle() }
+    let s = bootleg_client.State {}
     let kept = read_settings(start.settings)
-    let given = media_client.full_address(start.address)
+    let given = bootleg_client.full_address(start.address)
     // The proof of one server must not go to a different one.
-    if given.len() > 0 && given != kept.address { kept = media_client.Settings { address: given } }
+    if given.len() > 0 && given != kept.address { kept = bootleg_client.Settings { address: given } }
     if kept.address.is_empty() { kept.address = "http://localhost:8666" }
     s.me = kept.person
     s.sign.address = kept.address.clone()
-    let l = media_client.Line { to: media_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: "Mac app" }, asked: std.Set.new() }
-    let w = ui.Scene.open<media_client.Msg>(256, start.size.w, start.size.h)
+    let l = bootleg_client.Line { to: bootleg_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: "Mac app" }, asked: std.Set.new() }
+    let w = ui.Scene.open<bootleg_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
@@ -107,27 +107,27 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, media_client.draw, media_client.on)
+            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, bootleg_client.draw, bootleg_client.on)
         }
         if !open { break }
         s.now = host_now()
         if hidden {
             run_player_events()
             // A display moves the animations. Without a window there is no display.
-            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, media_client.draw, media_client.on)
+            w.input_with(mut s, .Tick { now_ns: (s.now * 1_000_000_000.0).to_u64() }, bootleg_client.draw, bootleg_client.on)
         }
         loop {
-            let got: Option<media_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+            let got: Option<bootleg_client.Answered> = match answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
             let .Some(a) = move got else { break }
             if a.turn != l.to.turn { continue }
             let was_closed = s.sign.closed
-            if media_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, media_client.settings_of(s, l)) }
+            if bootleg_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, bootleg_client.settings_of(s, l)) }
             // The keyboard goes to the field that the person must fill in.
             if s.sign.closed && !was_closed { to_field = true }
             w.invalidate()
         }
-        media_client.look(mut s, mut w)
-        media_client.ask_missing(mut s, album, mut l)
+        bootleg_client.look(mut s, mut w)
+        bootleg_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
             match o {
@@ -151,18 +151,18 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
                 .Play => { if film.len() > 0 { film[0].play() } },
                 .Pause => {
                     if film.len() > 0 { film[0].pause() }
-                    media_client.save(s, mut l)
+                    bootleg_client.save(s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
-                    media_client.save(s, mut l)
+                    bootleg_client.save(s, mut l)
                     close_all(mut film)
-                    sh.clear_external(media_client.FILM)
+                    sh.clear_external(bootleg_client.FILM)
                     s.film.clear()
                 },
-                .Connect | .Person { .. } | .Leave | .Focus | .Matches | .Choose { .. } => match media_client.obey(mut s, album, mut l, o) {
-                    .KeepSettings => write_settings(start.settings, media_client.settings_of(s, l)),
+                .Connect | .Person { .. } | .Leave | .Focus | .Matches | .Choose { .. } => match bootleg_client.obey(mut s, album, mut l, o) {
+                    .KeepSettings => write_settings(start.settings, bootleg_client.settings_of(s, l)),
                     .FocusField => { to_field = true },
                     .Nothing | .Player => {},
                 },
@@ -170,7 +170,7 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
         }
         if film.len() > 0 && s.film.len() > 0 {
             if film[0].picture() is .Some(p) {
-                if sh.bind_external(media_client.FILM, .PixelBuffer, p.address(), false) {
+                if sh.bind_external(bootleg_client.FILM, .PixelBuffer, p.address(), false) {
                     let size = p.size()
                     s.film[0].ready = true
                     s.film[0].width = size.0
@@ -189,40 +189,40 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
                 s.film[0].trouble = "The player cannot play this video."
                 w.invalidate()
             }
-            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > media_client.QUIET_AFTER {
+            if s.film[0].playing && !s.film[0].quiet && !s.film[0].choices && s.now - s.film[0].woke > bootleg_client.QUIET_AFTER {
                 s.film[0].quiet = true
                 w.invalidate()
             }
             if s.film[0].playing && s.now - saved > SAVE_EVERY {
-                media_client.save(s, mut l)
+                bootleg_client.save(s, mut l)
                 saved = s.now
             }
             if s.film[0].ready && s.film[0].playing && s.film[0].length > 0.0 && film[0].position() >= s.film[0].length - 0.05 {
                 s.film[0].playing = false
                 s.film[0].position = s.film[0].length
-                media_client.save(s, mut l)
+                bootleg_client.save(s, mut l)
                 if s.film[0].item.season.is_some() { l.ask(.Next { id: s.film[0].item.id }) }
                 w.invalidate()
             }
         }
         l.send(asks)
-        let kind = w.step_host_with(s, mut sh, media_client.draw)
+        let kind = w.step_host_with(s, mut sh, bootleg_client.draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
         }
         // The keyboard can go only to a field that is on the screen.
         if to_field && !(kind is ui.engine.FrameKind.Idle) {
             to_field = false
-            w.input_with(mut s, .Focus { id: media_client.first_field(s) }, media_client.draw, media_client.on)
+            w.input_with(mut s, .Focus { id: bootleg_client.first_field(s) }, bootleg_client.draw, bootleg_client.on)
             w.invalidate()
         }
         if step < script.len() && s.now - step_at > script[step].seconds {
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
-            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, media_client.draw, media_client.on) }
-            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, media_client.draw, media_client.on) }
-            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, media_client.draw, media_client.on) }
+            if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, bootleg_client.draw, bootleg_client.on) }
+            if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, bootleg_client.draw, bootleg_client.on) }
+            if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, bootleg_client.draw, bootleg_client.on) }
             if script[step].msg is .Some(m) {
-                let _ = media_client.on(mut s, m.clone(), ui.Cmds.new<media_client.Msg>())
+                let _ = bootleg_client.on(mut s, m.clone(), ui.Cmds.new<bootleg_client.Msg>())
                 w.invalidate()
             }
             step += 1
@@ -230,7 +230,7 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
             if step == script.len() { break }
         }
     }
-    media_client.save(s, mut l)
+    bootleg_client.save(s, mut l)
     l.send(asks)
     Vec.drain_with(move film) { move f => f.close() }
     sh.close()

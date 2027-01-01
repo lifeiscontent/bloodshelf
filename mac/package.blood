@@ -1,9 +1,9 @@
-/// The Blood Media app for the Mac. Apple's AVPlayer decodes the video, and Blood draws the window.
+/// The Bootleg app for the Mac. Apple's AVPlayer decodes the video, and Blood draws the window.
 Package {
-    name: "media_mac"
-    entry: "media_mac.main"
+    name: "bootleg_mac"
+    entry: "bootleg_mac.main"
     deps: [
-        Dep { name: "media_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bootleg_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "objc", source: .Blood, allow_ffi: true }

@@ -1,5 +1,5 @@
 /// Draws the icon of the app: a vial of blood. Usage: `icon FILE.png`.
-namespace media_mac.icon
+namespace bootleg_mac.icon
 
 priv const SIZE: u64 = 1024
 /// The samples along each side of a pixel, for smooth edges.

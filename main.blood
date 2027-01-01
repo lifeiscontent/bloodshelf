@@ -1,4 +1,4 @@
-namespace blood_media
+namespace bootleg
 
 /// The time between two looks at the video directory.
 priv const SCAN_PAUSE: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
@@ -9,7 +9,7 @@ priv const SCANS_IN_AN_HOUR: u64 = 120
 pub struct Args {
     @cli.Command(short: "p", help: "The port to listen on", default: "8666")
     port: u16,
-    @cli.Command(short: "d", help: "The catalogue file", default: "blood-media.db")
+    @cli.Command(short: "d", help: "The catalogue file", default: "bootleg.db")
     database: str,
     @cli.Command(help: "Let other devices on the network connect")
     lan: bool,
@@ -50,7 +50,7 @@ pub fn main() -> u8 {
             0
         } catch {
             std.sys.IoError { kind, path } => fatal("cannot use the video directory, the catalogue file or port ${args.port}", "${std.text.show(kind)} $path"),
-            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => fatal("the route table is not correct", "this is a bug in blood_media"),
+            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => fatal("the route table is not correct", "this is a bug in bootleg"),
             std.os.Errno { .. } => fatal("cannot make a code", "the system gives no random numbers"),
             e => fatal("cannot use the catalogue file ${args.database}", std.text.show(e)),
         }

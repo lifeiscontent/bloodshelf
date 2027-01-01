@@ -1,4 +1,4 @@
-namespace blood_media
+namespace bootleg
 
 priv const MINUTE: i64 = 60_000
 

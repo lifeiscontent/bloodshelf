@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/blood_media
+/bootleg
 /*.db
 /*.db-*
 /e2e/shots/

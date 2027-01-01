@@ -1,4 +1,4 @@
-namespace blood_media
+namespace bootleg
 
 /// The web page. It loads no files from other servers.
 ///
@@ -9,7 +9,7 @@ priv const PAGE: str = r###"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blood Media</title>
+<title>Bootleg</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='%23eaf1f1'/%3E%3Cpath d='M9 13h14v9a7 7 0 0 1-14 0z' fill='%239c0720'/%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='none' stroke='%232b0a10' stroke-width='2.5'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme: dark; --night: #0f2429; --bench: #1a363c; --shelf: #2a4c53; --glass: #d5e4e4; --label: #fffdf5; --soft: #b4c8ca; --blood: #c8102e; --ink: #2b0a10; --side: clamp(1rem, 4vw, 4rem); --ease: cubic-bezier(.2, .8, .2, 1); }
@@ -238,7 +238,7 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 </style>
 </head>
 <body>
-<header><h1>Blood Media</h1><input id="find" type="search" autocomplete="off" aria-label="Find a video" placeholder="Find a video"><button id="who" type="button">Home</button></header>
+<header><h1>Bootleg</h1><input id="find" type="search" autocomplete="off" aria-label="Find a video" placeholder="Find a video"><button id="who" type="button">Home</button></header>
 <main><p id="note" role="status" hidden></p><section id="hero" class="scene" aria-labelledby="hero-name" hidden></section><div id="racks"></div></main>
 <dialog id="browse" aria-labelledby="browse-title"><div class="bar"><button id="browse-close" class="round" type="button">Close</button></div><h2 id="browse-title" tabindex="-1" autofocus></h2>
 <div id="browse-tools"><div id="genres" role="group" aria-label="Genre"></div><label>Order<select id="order"><option value="name">Name</option><option value="new">Added last</option><option value="year">Year</option><option value="rating">Rating</option></select></label></div><ul id="wall"></ul></dialog>
@@ -1279,7 +1279,7 @@ priv const LOGIN_PAGE: str = r###"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blood Media</title>
+<title>Bootleg</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='%23eaf1f1'/%3E%3Cpath d='M9 13h14v9a7 7 0 0 1-14 0z' fill='%239c0720'/%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='none' stroke='%232b0a10' stroke-width='2.5'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme: dark; --ease: cubic-bezier(.2, .8, .2, 1); }
@@ -1311,7 +1311,7 @@ p:empty { display: none; }
 </head>
 <body>
 <div id="vial" aria-hidden="true"></div>
-<main><h1 id="title">Blood Media</h1><p id="lead"></p>
+<main><h1 id="title">Bootleg</h1><p id="lead"></p>
 <form id="form" hidden><label id="code-row" hidden>Setup code<input id="code" autocomplete="off" spellcheck="false"></label>
 <label id="name-row">Name<input id="name" name="username" autocomplete="username" autocapitalize="words" maxlength="40" required></label>
 <label class="secret"><span id="secret-name">Password</span><input id="password" name="password" type="password" maxlength="200" required><button id="show" type="button" aria-pressed="false" aria-label="Show the password">Show</button></label>
@@ -1357,7 +1357,7 @@ async function start() {
     $("code").required = !$("code-row").hidden;
     show("Make your account", $("code-row").hidden ? "This account owns the server. It invites the other people." : "The server shows a setup code when it starts.", "Make account", true);
   } else if (me.state !== "closed") location.replace("/");
-  else show("Blood Media", "", "Sign in", false);
+  else show("Bootleg", "", "Sign in", false);
 }
 $("show").onclick = () => {
   const on = $("password").type === "password";

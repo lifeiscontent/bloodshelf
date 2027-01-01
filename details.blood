@@ -1,5 +1,5 @@
 /// Finds the poster and the description of a video in the files next to it.
-namespace blood_media
+namespace bootleg
 
 priv const MAX_POSTER_BYTES: u64 = 16_777_216
 priv const MAX_NFO_BYTES: u64 = 1_048_576

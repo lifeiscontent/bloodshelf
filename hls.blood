@@ -1,6 +1,6 @@
 /// Lists the streams of a video as HLS, for players that are not a web page: Apple devices, smart
 /// televisions and programs such as VLC. The parts are the same as those of the page.
-namespace blood_media
+namespace bootleg
 
 pub const PLAYLIST_TYPE: str = "application/vnd.apple.mpegurl"
 

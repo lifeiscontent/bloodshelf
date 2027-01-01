@@ -2,7 +2,7 @@
 ///
 /// A background task looks up each work one time and keeps the answer in the catalogue, thus a
 /// slow answer never makes the page or the video wait. TMDB receives the title and the year.
-namespace blood_media
+namespace bootleg
 
 priv const TMDB_API: str = "https://api.themoviedb.org/3"
 /// This host makes the pictures 500 pixels wide, or 1280 pixels for a backdrop.

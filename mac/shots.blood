@@ -5,11 +5,11 @@
 /// that one. With `SHOTS_PIN`, it changes to the person 2, and back to the person 1. With the variable
 /// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
-namespace media_mac.shots
+namespace bootleg_mac.shots
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, media_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+        std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bootleg_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
     } {
         let args = std.os.args()
@@ -18,72 +18,72 @@ pub fn main() -> u8 {
         let film: Option<i64> = try std.num.parse_i64(args[3])
         let dir = args[1].clone()
         let password = std.sys.Env.var("SHOTS_PASSWORD") ?? ""
-        let script: Vec<media_mac.Step> = []
+        let script: Vec<bootleg_mac.Step> = []
         if password.len() > 0 {
-            script.push(media_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
-            script.push(media_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
-            script.push(media_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
-            script.push(media_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
-            script.push(media_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+            script.push(bootleg_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
+            script.push(bootleg_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
+            script.push(bootleg_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
+            script.push(bootleg_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
+            script.push(bootleg_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [
-                media_mac.Step { seconds: 2.0, msg: .Some(.People) },
-                media_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 2 }) },
-                media_mac.Step { seconds: 1.5, shot: "$dir/child.png", msg: .Some(.People) },
-                media_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 1 }) },
-                media_mac.Step { seconds: 0.5, text: "0000", enter: true },
-                media_mac.Step { seconds: 1.0, shot: "$dir/pin.png", text: pin.clone() },
-                media_mac.Step { seconds: 0.3, enter: true },
-                media_mac.Step { seconds: 1.5, shot: "$dir/back.png" },
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 2 }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/child.png", msg: .Some(.People) },
+                bootleg_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 1 }) },
+                bootleg_mac.Step { seconds: 0.5, text: "0000", enter: true },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/pin.png", text: pin.clone() },
+                bootleg_mac.Step { seconds: 0.3, enter: true },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/back.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_FIX") is .Some(work) {
             // Corrects the film: the first work with the name `work`.
             let right: Option<i64> = try std.num.parse_i64(std.sys.Env.var("SHOTS_WORK") ?? "")
             for step in [
-                media_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
-                media_mac.Step { seconds: 2.0, shot: "$dir/fix-before.png", msg: .Some(.Fix { id: film ?? 0 }) },
-                media_mac.Step { seconds: 3.0, shot: "$dir/fix-open.png", text: " $work" },
-                media_mac.Step { seconds: 0.2, msg: .Some(.FixName { text: work.clone() }) },
-                media_mac.Step { seconds: 0.2, enter: true },
-                media_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
-                media_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
-                media_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/fix-before.png", msg: .Some(.Fix { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/fix-open.png", text: " $work" },
+                bootleg_mac.Step { seconds: 0.2, msg: .Some(.FixName { text: work.clone() }) },
+                bootleg_mac.Step { seconds: 0.2, enter: true },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
+                bootleg_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes down the first page, to a wall, to a film, to the wall of an actor, and back.
             for step in [
-                media_mac.Step { seconds: 4.0, shot: "$dir/racks.png", wheel: 1300.0 },
-                media_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: media_client.Wall { group: .Films } }) },
-                media_mac.Step { seconds: 3.0, shot: "$dir/wall.png", wheel: 4000.0 },
-                media_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
-                media_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
-                media_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
-                media_mac.Step { seconds: 2.0, shot: "$dir/more.png", msg: .Some(.OpenWall { wall: media_client.Wall { group: .Actor { name: actor.clone() } } }) },
-                media_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
-                media_mac.Step { seconds: 0.1, msg: .Some(.Back) },
-                media_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
-                media_mac.Step { seconds: 1.5, shot: "$dir/home-again.png", msg: .Some(.Find) },
-                media_mac.Step { seconds: 1.0, text: "toy" },
-                media_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
-                media_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
+                bootleg_mac.Step { seconds: 4.0, shot: "$dir/racks.png", wheel: 1300.0 },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/genres.png", msg: .Some(.OpenWall { wall: bootleg_client.Wall { group: .Films } }) },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall.png", wheel: 4000.0 },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-down.png", msg: .Some(.Genre { name: "Science Fiction" }) },
+                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Arrange { by: .Rating }) },
+                bootleg_mac.Step { seconds: 3.0, shot: "$dir/wall-genre.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/more.png", msg: .Some(.OpenWall { wall: bootleg_client.Wall { group: .Actor { name: actor.clone() } } }) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/actor.png", msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/wall-again.png", msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/home-again.png", msg: .Some(.Find) },
+                bootleg_mac.Step { seconds: 1.0, text: "toy" },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
             ][0..] { script.push(step.clone()) }
         } else { for step in [
-            media_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
-            media_mac.Step { seconds: 1.5, shot: "$dir/show.png", msg: .Some(.Back) },
-            media_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
-            media_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
-            media_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Captions) },
-            media_mac.Step { seconds: 0.1, msg: .Some(.Sound { n: 1 }) },
-            media_mac.Step { seconds: 0.1, msg: .Some(.Quality { lines: 480 }) },
-            media_mac.Step { seconds: 0.1, msg: .Some(.Choices) },
-            media_mac.Step { seconds: 1.5, shot: "$dir/choices.png", msg: .Some(.Choices) },
-            media_mac.Step { seconds: 0.5, shot: "$dir/words.png", msg: .Some(.Jump { by: 30.0 }) },
-            media_mac.Step { seconds: 1.5, shot: "$dir/jump.png", msg: .Some(.Back) },
-            media_mac.Step { seconds: 1.0, shot: "$dir/after.png", msg: .Some(.Back) },
-            media_mac.Step { seconds: 0.3, msg: .Some(.People) },
-            media_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
-            media_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
+            bootleg_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/show.png", msg: .Some(.Back) },
+            bootleg_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/details.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+            bootleg_mac.Step { seconds: 2.5, shot: "$dir/player.png", msg: .Some(.Captions) },
+            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Sound { n: 1 }) },
+            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Quality { lines: 480 }) },
+            bootleg_mac.Step { seconds: 0.1, msg: .Some(.Choices) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/choices.png", msg: .Some(.Choices) },
+            bootleg_mac.Step { seconds: 0.5, shot: "$dir/words.png", msg: .Some(.Jump { by: 30.0 }) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/jump.png", msg: .Some(.Back) },
+            bootleg_mac.Step { seconds: 1.0, shot: "$dir/after.png", msg: .Some(.Back) },
+            bootleg_mac.Step { seconds: 0.3, msg: .Some(.People) },
+            bootleg_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
+            bootleg_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        media_mac.run(media_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bootleg_mac.run(bootleg_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", script, hidden: args.len() == 4, size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

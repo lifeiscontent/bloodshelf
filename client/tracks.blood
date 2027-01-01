@@ -1,5 +1,5 @@
 /// The names of the sounds and the subtitles, and the words of the subtitles.
-namespace media_client
+namespace bootleg_client
 
 /// The languages by their codes of two and three letters.
 priv const LANGUAGES: [(str, str, str); 26] = [

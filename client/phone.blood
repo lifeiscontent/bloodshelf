@@ -1,5 +1,5 @@
 /// The pages for a narrow screen that a person touches.
-namespace media_client
+namespace bootleg_client
 
 priv const EDGE: f32 = 20.0
 priv const SPACE: f32 = 10.0

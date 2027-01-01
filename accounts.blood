@@ -1,11 +1,11 @@
 /// The accounts of the people, and the devices that they signed in on.
 ///
 /// All of it is in the catalogue of this server. No other server takes part in a sign-in.
-namespace blood_media
+namespace bootleg
 
 pub const MIN_PASSWORD: u64 = 8
 priv const MAX_PASSWORD: u64 = 200
-priv const TOKEN_COOKIE: str = "blood_media"
+priv const TOKEN_COOKIE: str = "bootleg"
 /// A device that nobody used for this time must sign in again.
 priv const IDLE_SECONDS: i64 = 90 * 24 * 3600
 /// Browsers do not keep a cookie for a longer time than this.

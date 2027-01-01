@@ -1,5 +1,5 @@
 /// The first screen: what to watch next, the shows and the films. All clients use these rules.
-namespace blood_media
+namespace bootleg
 
 @derive(std.Json, Eq, Show)
 pub struct Series {

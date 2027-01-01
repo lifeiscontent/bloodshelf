@@ -1,5 +1,5 @@
 /// Talks to the media server. The work is done in other threads, thus the window never waits.
-namespace media_client
+namespace bootleg_client
 
 @derive(std.Json, Eq, Show)
 pub struct Item {
@@ -175,7 +175,7 @@ pub fn full_address(typed: str) -> str {
 }
 
 priv fn send(to: Server, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let cookies = "blood_media_person=${to.person}"
+    let cookies = "bootleg_person=${to.person}"
     if to.cookie.len() > 0 { cookies = "${to.cookie}; $cookies" }
     http.Client.execute(req.with_header("Cookie", cookies)?.with_timeout(http.ClientTimeout { total_ms: 20_000 }))?
 }

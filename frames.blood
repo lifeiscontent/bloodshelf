@@ -1,7 +1,7 @@
 /// Takes pictures out of the videos. A video without artwork then shows one of its own frames.
 ///
 /// The server decodes only keyframes, because a keyframe needs no other frame.
-namespace blood_media
+namespace bootleg
 
 /// The page shows a frame as a backdrop, thus it must fill a large part of a screen.
 priv const STILL_HEIGHT: u64 = 720

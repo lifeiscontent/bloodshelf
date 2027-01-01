@@ -1,17 +1,17 @@
 /// Remembers the media server and the person between two starts of the app.
-namespace media_mac
+namespace bootleg_mac
 
 /// Reads the settings from `path`. They are empty when there is no such file.
-pub fn read_settings(path: str) -> media_client.Settings needs { std.sys.Fs } {
-    if path.is_empty() { return media_client.Settings {} }
+pub fn read_settings(path: str) -> bootleg_client.Settings needs { std.sys.Fs } {
+    if path.is_empty() { return bootleg_client.Settings {} }
     let text: Option<str> = try std.sys.Fs.read_text(path)
-    let found: Option<media_client.Settings> = try std.json.decode<media_client.Settings>(text ?? "")
-    found ?? media_client.Settings {}
+    let found: Option<bootleg_client.Settings> = try std.json.decode<bootleg_client.Settings>(text ?? "")
+    found ?? bootleg_client.Settings {}
 }
 
 /// Writes the settings to `path`. No other person who uses this Mac can read the directory, because
 /// the cookie opens the server.
-pub fn write_settings(path: str, s: media_client.Settings) needs { std.sys.Fs, Av } {
+pub fn write_settings(path: str, s: bootleg_client.Settings) needs { std.sys.Fs, Av } {
     if path.is_empty() { return }
     // The app works without the file. It only asks for the password again.
     let _: Option<()> = try write_private(path, std.json.encode(s))

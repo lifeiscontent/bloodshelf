@@ -1,4 +1,4 @@
-namespace blood_media
+namespace bootleg
 
 const PASSWORD: str = "correct horse"
 

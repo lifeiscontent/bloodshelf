@@ -1,5 +1,5 @@
 /// The functions that `phone.m` calls. UIKit sends each touch, key and frame to `blood_ios_event`.
-namespace media_ios
+namespace bootleg_ios
 
 /// What `phone.m` does for the app.
 extern service Phone {
@@ -23,9 +23,9 @@ priv const ANSWER: u32 = 1005
 priv enum Swipe { None, Down, Rack { n: u64 }, Edge }
 
 priv struct App {
-    s: media_client.State
-    line: media_client.Line
-    surface: ui.ios.Surface<media_client.Msg>
+    s: bootleg_client.State
+    line: bootleg_client.Line
+    surface: ui.ios.Surface<bootleg_client.Msg>
     fonts: bool = false
     swipe: Swipe = .None
     /// The place where the finger went down, and how far it moved.
@@ -40,14 +40,14 @@ priv struct App {
 @export("blood_ios_open")
 pub fn open(kept: [u8]) -> u64 {
     let text: Option<str> = try std.text.from_utf8(kept.to_vec())
-    let found: Option<media_client.Settings> = try std.json.decode<media_client.Settings>(text ?? "")
-    let settings = found ?? media_client.Settings {}
-    let s = media_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 } }
+    let found: Option<bootleg_client.Settings> = try std.json.decode<bootleg_client.Settings>(text ?? "")
+    let settings = found ?? bootleg_client.Settings {}
+    let s = bootleg_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 } }
     s.sign.address = settings.address.clone()
-    let line = media_client.Line { to: media_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
+    let line = bootleg_client.Line { to: bootleg_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
     // Without an address, there is no server to ask.
     if settings.address.is_empty() { s.sign.open = true } else { line.ask(.Home) }
-    std.hot.box_new(App { s: move s, line: move line, surface: ui.ios.Surface.new<media_client.Msg>(256, ui.tokens.Theme.Dark) })
+    std.hot.box_new(App { s: move s, line: move line, surface: ui.ios.Surface.new<bootleg_client.Msg>(256, ui.tokens.Theme.Dark) })
 }
 
 @export("blood_ios_close")
@@ -56,7 +56,7 @@ pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
 /// Writes the settings. The result is their size, also when `out` is too small.
 @export("blood_ios_snapshot")
 pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
-    let text: Option<str> = std.hot.try_with_box<App, str>(handle) { a => std.json.encode(media_client.settings_of(a.s, a.line)) }
+    let text: Option<str> = std.hot.try_with_box<App, str>(handle) { a => std.json.encode(bootleg_client.settings_of(a.s, a.line)) }
     let bytes = std.bytes.of_str(text ?? "")
     if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
     bytes.len()
@@ -66,10 +66,10 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
 /// 0 when there is none.
 @export("media_work")
 pub fn work(ticket: u64) -> u64 {
-    let got: Option<media_client.Asked> = std.hot.try_box_into_inner<media_client.Asked>(ticket)
+    let got: Option<bootleg_client.Asked> = std.hot.try_box_into_inner<bootleg_client.Asked>(ticket)
     let .Some(asked) = move got else { return 0 }
     provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-        if media_client.answer_to(move asked) is .Some(found) { std.hot.box_new_shared(move found) } else { 0u64 }
+        if bootleg_client.answer_to(move asked) is .Some(found) { std.hot.box_new_shared(move found) } else { 0u64 }
     }
 }
 
@@ -81,15 +81,15 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
         a.far = 0.0
         a.swipe = .Down
         if std.f32.abs(dx) > std.f32.abs(dy) {
-            let moved = a.surface.window.scroll_of(media_client.home_place())
+            let moved = a.surface.window.scroll_of(bootleg_client.home_place())
             if a.s.pages.len() > 0 && a.down_x < 30.0 { a.swipe = .Edge }
-            else if media_client.rack_at(a.s, a.down_y, moved) is .Some(n) { a.swipe = .Rack { n } }
+            else if bootleg_client.rack_at(a.s, a.down_y, moved) is .Some(n) { a.swipe = .Rack { n } }
         }
     }
     a.far += dx
     match a.swipe {
         .Rack { n } => {
-            media_client.slide(mut a.s, n, dx)
+            bootleg_client.slide(mut a.s, n, dx)
             a.surface.window.invalidate()
             true
         },
@@ -99,10 +99,10 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
 }
 
 /// Carries out what the pages ordered. The result is true when a field must get the keyboard.
-priv fn carry(mut a: App, album: media_client.Album) -> bool needs { ui.WindowHost, Phone } {
+priv fn carry(mut a: App, album: bootleg_client.Album) -> bool needs { ui.WindowHost, Phone } {
     let to_field = false
     for o in std.mem.replace(mut a.s.orders, []) {
-        match media_client.obey(mut a.s, album, mut a.line, o) {
+        match bootleg_client.obey(mut a.s, album, mut a.line, o) {
             .KeepSettings => { a.changed = true },
             .FocusField => { to_field = true },
             .Nothing => {},
@@ -110,8 +110,8 @@ priv fn carry(mut a: App, album: media_client.Album) -> bool needs { ui.WindowHo
                 if o is .Open { id, from_ms } {
                     // The player of the phone is above the page, and it can also be a small picture that
                     // stays there. Thus the person can use the pages.
-                    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { let _: Option<media_client.Page> = try a.s.pages.pop() }
-                    let name = if a.s.film.len() > 0 { media_client.name_of(a.s.film[0].item) } else { "" }
+                    if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { let _: Option<bootleg_client.Page> = try a.s.pages.pop() }
+                    let name = if a.s.film.len() > 0 { bootleg_client.name_of(a.s.film[0].item) } else { "" }
                     Phone.play(std.bytes.of_str("${a.line.to.address}/media/$id/film.m3u8"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms)
                 }
             },
@@ -129,12 +129,12 @@ priv fn at_position(mut a: App, ms: i32) {
 }
 
 priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone } {
-    let album = media_client.Album { host: handle }
+    let album = bootleg_client.Album { host: handle }
     let to_field = false
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
     if !a.fonts {
         a.fonts = true
-        for f in [(media_client.HEAVY, "AvenirNext-Heavy", 3u64), (media_client.BOLD, "AvenirNext-Bold", 2u64), (media_client.MEDIUM, "AvenirNext-Medium", 1u64)] {
+        for f in [(bootleg_client.HEAVY, "AvenirNext-Heavy", 3u64), (bootleg_client.BOLD, "AvenirNext-Bold", 2u64), (bootleg_client.MEDIUM, "AvenirNext-Medium", 1u64)] {
             let _ = ui.WindowHost.font(handle, f.0.to_u64(), std.bytes.of_str(f.1), f.2)
         }
     }
@@ -145,31 +145,31 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     } else if ev.kind == ANSWER {
         let ticket: u64 = 0
         for n in 0..payload.len() { ticket = (ticket << 8) | payload[n].to_u64() }
-        let got: Option<media_client.Answered> = std.hot.try_box_into_inner<media_client.Answered>(ticket)
+        let got: Option<bootleg_client.Answered> = std.hot.try_box_into_inner<bootleg_client.Answered>(ticket)
         if move got is .Some(found) {
-            let media_client.Answered { turn, answer } = move found
+            let bootleg_client.Answered { turn, answer } = move found
             if turn == a.line.to.turn {
                 let was_closed = a.s.sign.closed
-                if media_client.take(mut a.s, album, mut a.line, move answer) { a.changed = true }
+                if bootleg_client.take(mut a.s, album, mut a.line, move answer) { a.changed = true }
                 if a.s.sign.closed && !was_closed { to_field = true }
                 a.surface.window.invalidate()
             }
         }
     } else if ev.kind == MOVED {
         at_position(mut a, ev.a)
-        media_client.save(a.s, mut a.line)
+        bootleg_client.save(a.s, mut a.line)
     } else if ev.kind == ENDED {
         at_position(mut a, ev.a)
-        media_client.save(a.s, mut a.line)
+        bootleg_client.save(a.s, mut a.line)
         if a.s.film.len() > 0 { a.line.ask(.Next { id: a.s.film[0].item.id }) }
     } else if ev.kind == CLOSED {
         at_position(mut a, ev.a)
-        media_client.save(a.s, mut a.line)
+        bootleg_client.save(a.s, mut a.line)
         a.s.film.clear()
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // UIKit has the whole text of the field, and not only the new letters.
         let text: Option<str> = try std.text.from_utf8(payload.to_vec())
-        if media_client.typed(a.s, a.surface.window.focused(), text ?? "") is .Some(m) { ui.dispatch_with(mut a.surface.window, mut a.s, m, media_client.draw, media_client.on) }
+        if bootleg_client.typed(a.s, a.surface.window.focused(), text ?? "") is .Some(m) { ui.dispatch_with(mut a.surface.window, mut a.s, m, bootleg_client.draw, bootleg_client.on) }
     } else {
         if ev.kind == ui.engine.EV_DOWN {
             a.down_x = ev.a.to_f32() / 16.0
@@ -181,26 +181,26 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
             held = swiped(mut a, ev.mods, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
             if a.swipe == .Edge && (ui.engine.wheel_phase(ev.mods) is .Ended) && a.far > 80.0 {
                 a.swipe = .None
-                ui.dispatch_with(mut a.surface.window, mut a.s, media_client.Msg.Back, media_client.draw, media_client.on)
+                ui.dispatch_with(mut a.surface.window, mut a.s, bootleg_client.Msg.Back, bootleg_client.draw, bootleg_client.on)
             }
         }
-        if !held { ui.ios.route_with(mut a.surface.window, mut a.s, ev, media_client.draw, media_client.on) }
+        if !held { ui.ios.route_with(mut a.surface.window, mut a.s, ev, bootleg_client.draw, bootleg_client.on) }
     }
-    media_client.look(mut a.s, mut a.surface.window)
+    bootleg_client.look(mut a.s, mut a.surface.window)
     if carry(mut a, album) { to_field = true }
-    media_client.ask_missing(mut a.s, album, mut a.line)
+    bootleg_client.ask_missing(mut a.s, album, mut a.line)
     for asked in move std.mem.replace(mut a.line.waiting, []) { Phone.work(std.hot.box_new_shared(move asked)) }
-    a.surface.frame_with(a.s, handle, media_client.draw)
+    a.surface.frame_with(a.s, handle, bootleg_client.draw)
     if to_field {
         // The keyboard can go only to a field that is on the screen.
-        let to = media_client.first_field(a.s)
-        a.surface.window.input_with(mut a.s, .Focus { id: to }, media_client.draw, media_client.on)
+        let to = bootleg_client.first_field(a.s)
+        a.surface.window.input_with(mut a.s, .Focus { id: to }, bootleg_client.draw, bootleg_client.on)
         a.surface.window.invalidate()
-        a.surface.frame_with(a.s, handle, media_client.draw)
+        a.surface.frame_with(a.s, handle, bootleg_client.draw)
     }
     let changed = a.changed
     a.changed = false
-    a.surface.requests(if media_client.typed(a.s, a.surface.window.focused(), "").is_some() { 2000u32 } else { 0u32 }, changed)
+    a.surface.requests(if bootleg_client.typed(a.s, a.surface.window.focused(), "").is_some() { 2000u32 } else { 0u32 }, changed)
 }
 
 /// One touch, key or frame. The result tells UIKit what the app needs next.

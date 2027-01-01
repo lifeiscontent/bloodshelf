@@ -1,4 +1,4 @@
-namespace blood_media_e2e
+namespace bootleg_e2e
 
 // `run.sh` starts the server on this address with six sample videos.
 const HOME: str = "http://127.0.0.1:8667/"

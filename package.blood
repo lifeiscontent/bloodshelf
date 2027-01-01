@@ -1,7 +1,7 @@
 Package {
-    name: "blood_media"
+    name: "bootleg"
     version: "0.1.0"
-    entry: "blood_media.main"
+    entry: "bootleg.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

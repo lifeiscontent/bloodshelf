@@ -1,6 +1,6 @@
 /// The window: its pages, and what each message changes. It does not talk to the server or to the
 /// player. It leaves orders for them in the state, and `main.blood` carries them out.
-namespace media_client
+namespace bootleg_client
 
 @derive(Copy, Eq, Show)
 pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, People, Wall { n: u64 }, Match { id: i64 }, Unlock { id: i64 } }
@@ -1022,7 +1022,7 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.row("sign", ui.Box { align: .Center, justify: .Center, gap: 90.0, ..ui.Box.fill() }) { mut v =>
         if size.w > 820.0 { tube(mut v, "vial", 150.0, 400.0, BLOOD, if s.sign.busy { 0.8 } else { 0.5 }) }
         v.col("form", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 40.0, 400.0) }, gap: 9.0 }) { mut v =>
-            write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
+            write(mut v, "name", "Bootleg", face(HEAVY, 54.0), LABEL)
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 14.0 })
             write(mut v, "address-label", "Media server", face(BOLD, 14.0), LABEL)
             let st = v.style(field_style())
@@ -1303,7 +1303,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         } else if s.pages.is_empty() {
             if s.home.films.is_empty() && s.home.shows.is_empty() {
                 v.col("empty", ui.Box { pad: ui.Insets.all(SIDE * 2.0), gap: 12.0 }) { mut v =>
-                    write(mut v, "name", "Blood Media", face(HEAVY, 54.0), LABEL)
+                    write(mut v, "name", "Bootleg", face(HEAVY, 54.0), LABEL)
                     if s.loaded { write(mut v, "none", "The library is empty. Add videos to the directory of the server.", face(MEDIUM, 17.0), SOFT) }
                 }
             } else if is_phone(size) { phone_home(mut v, s) } else { draw_home(mut v, s, size) }

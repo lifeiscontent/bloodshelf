@@ -1,5 +1,5 @@
 /// Makes pictures smaller. A picture has one full plane of light and two half planes of colour.
-namespace blood_media
+namespace bootleg
 
 /// What each new sample takes from the old ones: `size` weights, from the old sample `first` on.
 priv struct Taps { size: u64, first: Vec<u64>, weights: Vec<i32> }
