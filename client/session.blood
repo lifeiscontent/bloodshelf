@@ -59,6 +59,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.role = me.role.clone()
             s.account.has_password = me.has_password
             s.account.has_pin = me.has_pin
+            s.account.has_second = me.has_second
             return other
         },
         .Changed { id } => {
@@ -94,7 +95,24 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             l.to.cookie = move cookie
             l.ask(.Home)
         },
-        .Closed { note, setup } => {
+        .Second { new } => {
+            s.account.second = move new
+            turn_form(mut s, .ConfirmSecond)
+            s.orders.push(.Focus)
+        },
+        .Recovery { codes } => {
+            s.account.second = NewSecond {}
+            s.account.recovery = move codes
+            turn_form(mut s, .Recovery)
+            l.ask(.People)
+        },
+        .Closed { note, setup, second } => {
+            if second {
+                // The password was correct. It stays, because the server wants it again with the code.
+                s.sign = Sign { open: true, closed: true, coded: true, address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move note }
+                s.orders.push(.Focus)
+                return false
+            }
             // The proof can become invalid at any time, for example when the password changes.
             l.to.cookie = ""
             let way = if setup { Way.Setup } else if s.sign.way == .Setup { Way.SignIn } else { s.sign.way }

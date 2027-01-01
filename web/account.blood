@@ -20,9 +20,22 @@ pub fn draw_door(s: State, mut v: web.View<Msg>) {
                 v.p { v => v.text("The window of the server shows a link. Open it to make the first account.") }
                 v.link("/join", class: "plain") { v => v.text("Enter the code") }
             }
+            else if s.second { draw_second(s, mut v) }
             else { draw_sign_in(s, mut v) }
         }
     }
+}
+
+/// The password was correct, and the server wants the code of the second step.
+priv fn draw_second(s: State, mut v: web.View<Msg>) {
+    v.h1 { v => v.text("One more step") }
+    v.p { v => v.text("Type the code from your authenticator app, or a recovery code.") }
+    v.form("second", "/", { move f => .SecondCode(move f) }) { v =>
+        v.input("code", "Code", autocomplete: "one-time-code", required: true, autofocus: true)
+        draw_problem(s, mut v)
+        v.submit("Sign in", class: "solid", disabled: s.is_busy())
+    }
+    v.div(class: "actions") { v => v.button("again", "Start again", .Again, class: "plain") }
 }
 
 priv fn draw_sign_in(s: State, mut v: web.View<Msg>) {
@@ -140,6 +153,9 @@ priv fn draw_safety(s: State, mut v: web.View<Msg>) {
     v.div(class: "actions") { v =>
         if s.me.has_password { v.button("password", "Change the password", .Open(.MyPassword), class: "plain") }
         v.button("my-pin", if s.me.has_pin { "Change the PIN" } else { "Add a PIN" }, .Open(.MyPin), class: "plain")
+        if s.me.has_password {
+            if s.me.has_second { v.button("second", "Turn off the second step", .Open(.NoSecond), class: "plain") } else { v.button("second", "Add a second step", .Open(.Second), class: "plain") }
+        }
     }
     v.h2 { v => v.text("Devices") }
     v.ul(class: "list") { v =>
@@ -205,13 +221,51 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.p(class: "code") { v => v.text(code) }
                     "Done"
                 },
+                .Second => {
+                    v.h2 { v => v.text("Add a second step") }
+                    v.p { v => v.text("A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.") }
+                    v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
+                    "Continue"
+                },
+                .ConfirmSecond { secret, address, picture } => {
+                    v.h2 { v => v.text("Scan this code") }
+                    v.p { v => v.text("Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.") }
+                    draw_picture(picture, mut v)
+                    v.p(class: "key") { v => v.text(secret) }
+                    v.p { v => v.link(address) { v => v.text("Open the authenticator app on this device") } }
+                    v.input("code", "Code", inputmode: "numeric", autocomplete: "one-time-code", required: true, autofocus: true)
+                    "Turn on"
+                },
+                .NoSecond => {
+                    v.h2 { v => v.text("Turn off the second step?") }
+                    v.input("password", "Your password", kind: .Password, autocomplete: "current-password", required: true, autofocus: true)
+                    "Turn off"
+                },
+                .Recovery { codes } => {
+                    v.h2 { v => v.text("Keep these codes") }
+                    v.p { v => v.text("Each one opens your account one time without your phone. Bootleg does not show them again.") }
+                    v.ul(class: "codes") { v => for code in codes { v.li(key: code) { v => v.text(code) } } }
+                    "I have them"
+                },
             }
             draw_problem(s, mut v)
             v.div(class: "actions") { v =>
                 v.submit(go, class: "solid", disabled: s.is_busy())
-                if !(ask is .Invite { .. }) { v.button("cancel", "Cancel", .Shut, class: "plain") }
+                if !(ask is .Invite { .. } || ask is .Recovery { .. }) { v.button("cancel", "Cancel", .Shut, class: "plain") }
             }
         }
+    }
+}
+
+/// Draws a QR code as one path. Four empty squares around it help the camera.
+priv fn draw_picture(rows: Vec<str>, mut v: web.View<Msg>) {
+    let side = rows.len() + 8
+    let path = ""
+    for y in 0..rows.len() { for x in 0..rows[y].len() { if rows[y].byte(x) == '1' { path.push("M${x + 4} ${y + 4}h1v1h-1z") } } }
+    v.el("svg", class: "qr", label: "QR code for the authenticator app") { v =>
+        v.attr("role", "img")
+        v.attr("viewBox", "0 0 $side $side")
+        v.el("path") { v => v.attr("d", path) }
     }
 }
 

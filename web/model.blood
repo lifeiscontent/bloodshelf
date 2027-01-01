@@ -43,7 +43,7 @@ pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 
 /// See `Me` in `door.blood`.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false }
+pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false, pub has_second: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool }
@@ -146,6 +146,13 @@ pub enum Ask {
     MyPin
     MyPassword
     Invite { code: str }
+    /// Asks for the password, before the page shows the picture for the authenticator app.
+    Second
+    /// Shows the picture, and asks for a code.
+    ConfirmSecond { secret: str, address: str, picture: Vec<str> }
+    NoSecond
+    /// The codes for a person without their phone. The server gives them one time.
+    Recovery { codes: Vec<str> }
 }
 
 /// Why the page sent a request.
@@ -165,6 +172,8 @@ pub enum Job {
     /// Closes the dialog, and reads the account again.
     Change
     Invite
+    Second
+    Recovery
     Chosen { id: i64 }
 }
 
@@ -190,12 +199,16 @@ pub struct State {
     /// The code of a setup link or an invitation, and the name in the invitation.
     pub code: str
     pub first: bool
+    /// The password was correct, and the server wants a code too. The page sends all of it again.
+    pub second: bool
+    pub name: str
+    pub password: str
     pub invited: str
     pub problem: str
     pub waits: Vec<Wait>
 }
 
-pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Invited || w.job is .Chosen { .. } }) }
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Invited || w.job is .Chosen { .. } }) }
 
 pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
 

@@ -125,6 +125,10 @@ form.line { grid-template-columns: 1fr auto; align-items: end; max-width: 34rem;
 .wrong:not(:empty) { padding-left: var(--s3); border-left: 4px solid var(--blood); }
 .ask { width: min(28rem, calc(100vw - 2 * var(--s4))); padding: var(--s6); border: 0; border-radius: calc(2 * var(--round)); background: var(--bench); color: var(--label); }
 .ask::backdrop { background: #061214c4; }
+.qr { display: block; width: 15rem; max-width: 100%; margin: 0 auto var(--s4); background: #fffdf5; border-radius: var(--round); }
+.qr path { fill: #0f2429; shape-rendering: crispEdges; }
+.key { font-weight: 650; overflow-wrap: anywhere; user-select: all; }
+.codes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); padding: var(--s4) 0; list-style: none; font-weight: 650; white-space: nowrap; user-select: all; }
 .code { padding: var(--s4) 0; font-size: 1.75rem; font-weight: 750; letter-spacing: .02em; white-space: nowrap; user-select: all; }
 
 .door { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); min-height: 100dvh; }

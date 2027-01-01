@@ -104,7 +104,7 @@ test "an invitation works one time, and a new password signs the other devices o
         assert join(token, Newcomer { name: "Bo", password: "a second password" })? is .Welcome { .. }
         assert join(token, Newcomer { name: "Cy", password: "a second password" })? is .Refused { .. }
 
-        let here = cookie_in(sign_in("Ada", PASSWORD, "Phone")?)
+        let here = cookie_in(sign_in(Newcomer { name: "Ada", password: PASSWORD.clone(), device: "Phone" }, "")?)
         let .Some(v) = visitor(here)? else { fail std.NotFound {} }
         assert list_devices(v)?.len() == 2
         assert change_password(v, "wrong", "a new password")? is .Wrong
@@ -114,7 +114,7 @@ test "an invitation works one time, and a new password signs the other devices o
 
         assert join(invite("home", v.person)?, Newcomer { name: "", password: "one more password" })? is .Welcome { .. }
         assert visitor(here)? is .None
-        assert sign_in("Ada", "one more password", "")? is .Welcome { .. }
+        assert sign_in(Newcomer { name: "Ada", password: "one more password" }, "")? is .Welcome { .. }
     }
 }
 
@@ -124,4 +124,40 @@ test "ten wrong guesses stop all guesses for a person, and not for the others" {
         assert !Guard.try_once(1, PIN_PAUSE)
         assert Guard.try_once(2, PIN_PAUSE)
     }
+}
+
+test "the second step stops a person who knows only the password or the PIN" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
+        open_library()?
+        let .Some(ada) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
+        let bo_cookie = cookie_in(join(invite("home", 0)?, Newcomer { name: "Bo", password: "a second password" })?)
+        let .Some(bo) = visitor(bo_cookie)? else { fail std.NotFound {} }
+        assert set_pin(ada.person, "1234")?
+
+        assert start_second(ada)?.picture.len() > 20
+        // The secret does nothing before Ada confirms it.
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, "")? is .Welcome { .. }
+        let key = std.enc.hex_decode_vec(second_of(ada.person)?.second_wait)?
+        let now = now_seconds() / STEP
+        assert finish_second(ada, "12345")? is .None
+        let .Some(codes) = finish_second(ada, six(code_at(key, now - 1)))? else { fail std.NotFound {} }
+
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, "")? is .NeedCode { .. }
+        assert sign_in(Newcomer { name: "Ada", password: "wrong" }, six(code_at(key, now)))? is .Wrong
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, six(code_at(key, now)))? is .Welcome { .. }
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, six(code_at(key, now)))? is .NeedCode { .. }
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, codes[0])? is .Welcome { .. }
+        assert sign_in(Newcomer { name: "Ada", password: PASSWORD.clone() }, codes[0])? is .NeedCode { .. }
+        assert change_person(bo, ada.person, "1234")? is .Refused { .. }
+
+        // A new password from the owner also helps a person who lost their phone.
+        assert join(invite("home", ada.person)?, Newcomer { name: "", password: "one more password" })? is .Welcome { .. }
+        assert sign_in(Newcomer { name: "Ada", password: "one more password" }, "")? is .Welcome { .. }
+    }
+}
+
+priv fn six(code: u32) -> str {
+    let out = "$code"
+    while out.len() < 6 { out = "0$out" }
+    out
 }

@@ -553,6 +553,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Way { way } => {
             s.sign.way = way
             s.sign.coded = way != .SignIn
+            s.sign.code = ""
             s.sign.password = ""
             s.sign.note = ""
             s.orders.push(.Focus)
@@ -1083,6 +1084,9 @@ priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: 
     }
 }
 
+/// The server wants the code of the second step.
+priv fn is_second(s: Sign) -> bool { s.way == .SignIn && s.coded }
+
 priv fn go_text(s: Sign) -> str {
     if !s.closed { return "Connect" }
     match s.way { .SignIn => "Sign in", .Join => "Join", .Setup => "Make account" }
@@ -1104,15 +1108,17 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             }
             if s.sign.closed {
                 if s.sign.coded {
-                    write(mut v, "code-label", if s.sign.way == .Setup { "Setup code" } else { "Invitation code" }, face(BOLD, 14.0), LABEL)
-                    v.field("code", "K7QF-29XM-T4BW", s.sign.code, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
+                    write(mut v, "code-label", match s.sign.way { .Setup => "Setup code", .Join => "Invitation code", .SignIn => "Code" }, face(BOLD, 14.0), LABEL)
+                    v.field("code", if is_second(s.sign) { "123456" } else { "K7QF-29XM-T4BW" }, s.sign.code, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.code)) }, { move text => .Code { text } })
                     v.on_key(.Enter, ui.Mods {}, .Connect)
                 }
-                write(mut v, "name-label", "Name", face(BOLD, 14.0), LABEL)
-                v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
-                v.on_key(.Enter, ui.Mods {}, .Connect)
-                write(mut v, "password-label", if s.sign.way == .SignIn { "Password" } else { "New password, 8 characters or more" }, face(BOLD, 14.0), LABEL)
-                secret_field(mut v, "password", "Password", s.sign.password, .Password, .Connect)
+                if !is_second(s.sign) {
+                    write(mut v, "name-label", "Name", face(BOLD, 14.0), LABEL)
+                    v.field("name-field", "Your name", s.sign.name, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: v.style(field_style(s.sign.name)) }, { move text => .Name { text } })
+                    v.on_key(.Enter, ui.Mods {}, .Connect)
+                    write(mut v, "password-label", if s.sign.way == .SignIn { "Password" } else { "New password, 8 characters or more" }, face(BOLD, 14.0), LABEL)
+                    secret_field(mut v, "password", "Password", s.sign.password, .Password, .Connect)
+                }
             }
             if s.sign.note.len() > 0 { write(mut v, "note", s.sign.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
             v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
@@ -1121,7 +1127,8 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                     pill(mut v, "connect", if s.sign.busy { "Opening" } else if new { "Choose a folder" } else { "Open" }, true, if new { .Folder } else { .Connect })
                     if !new && !s.sign.busy { pill(mut v, "folder", "Change folder", false, .Folder) }
                 } else { pill(mut v, "connect", if s.sign.busy { "Connecting" } else { go_text(s.sign) }, true, .Connect) }
-                if s.sign.closed && s.sign.way == .SignIn { pill(mut v, "way", "I have an invitation", false, .Way { way: .Join }) }
+                if is_second(s.sign) { pill(mut v, "way", "Start again", false, .Way { way: .SignIn }) }
+                else if s.sign.closed && s.sign.way == .SignIn { pill(mut v, "way", "I have an invitation", false, .Way { way: .Join }) }
                 if s.sign.closed && s.sign.way == .Join { pill(mut v, "way", "Sign in", false, .Way { way: .SignIn }) }
                 if s.sign.closed && s.sign.way == .Setup && !s.sign.coded { pill(mut v, "way", "Cancel", false, .Stay) }
             }

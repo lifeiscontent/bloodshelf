@@ -72,7 +72,7 @@ priv struct NewName { name: str }
 priv struct NewInvite { role: str, person: i64 }
 
 @derive(std.Json)
-pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool }
+pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false }
 
 @derive(std.Json)
 priv struct Knock { token: str, name: str, password: str, device: str }
@@ -109,7 +109,17 @@ pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 priv struct Chosen { id: i64 }
 
 @derive(std.Json)
-priv struct Problem { message: str }
+priv struct Problem { message: str, code: str = "" }
+
+@derive(std.Json)
+priv struct SecondStep { password: str, code: str }
+
+/// What an authenticator app needs. `picture` has the rows of a QR code, with `1` for a dark square.
+@derive(std.Json, Eq, Show)
+pub struct NewSecond { pub secret: str = "", pub picture: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct Recovery { codes: Vec<str> }
 
 /// The media server that the app uses, and what the app sends with each question.
 pub struct Server {
@@ -173,7 +183,10 @@ pub enum Answer {
     Welcome { cookie: str }
     /// The server wants a name and a password. `note` tells what was wrong with the last ones.
     /// `setup` is true when the server waits for its first owner.
-    Closed { note: str, setup: bool }
+    Closed { note: str, setup: bool, second: bool }
+    /// The secret of a new second step. The person must confirm it with a code.
+    Second { new: NewSecond }
+    Recovery { codes: Vec<str> }
     Changed { id: i64 }
     /// The server did not change the person.
     Denied { note: str }
@@ -232,9 +245,14 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Remove { id } => http.ClientRequest.delete("$at/api/people/$id"),
         .Invite { guest, id } => http.ClientRequest.post("$at/api/invites").with_json_body(std.json.encode(NewInvite { role: if guest { "guest" } else { "home" }, person: id })),
         .SignOut { id } => http.ClientRequest.delete("$at/api/devices/$id"),
+        .StartSecond { password } => http.ClientRequest.post("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
+        .FinishSecond { code } => http.ClientRequest.put("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: "", code: code.clone() })),
+        .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
     }
     let res = send(to, move req)?
     if res.status >= 300 { return .Denied { note: problem_of(res) } }
+    if d is .StartSecond { .. } { return .Second { new: res.json<NewSecond>()? } }
+    if d is .FinishSecond { .. } { return .Recovery { codes: res.json<Recovery>()?.codes.clone() } }
     .Done { deed: d.clone(), code: if d is .Invite { .. } { res.json<Code>()?.token.clone() } else { "" } }
 }
 
@@ -244,7 +262,11 @@ priv fn enter(to: Server, way: Way, code: str, name: str, password: str) -> Answ
     let res = send(to, http.ClientRequest.post("${to.address}${match way { .SignIn => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
     let given = res.header("Set-Cookie") ?? ""
     let end = given.find(";") ?? given.len()
-    if res.status != 204 || end == 0 { return .Closed { note: problem_of(res), setup: way == .Setup } }
+    if res.status != 204 || end == 0 { 
+        let told: Option<Problem> = try res.json<Problem>()
+        let second = if told is .Some(p) { p.code == "need_code" } else { false }
+        return .Closed { note: problem_of(res), setup: way == .Setup, second }
+    }
     .Welcome { cookie: given[0..end].clone() }
 }
 
@@ -304,7 +326,7 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
 priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
     if res.status == 401 {
-        return .Closed { note: "", setup: get(to, "/api/me")?.json<Me>()?.state == "setup" }
+        return .Closed { note: "", second: false, setup: get(to, "/api/me")?.json<Me>()?.state == "setup" }
     }
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }

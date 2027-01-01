@@ -15,6 +15,12 @@ pub enum Question {
     Remove { id: i64 }
     /// Shows the code of a new invitation.
     Invited
+    /// Asks for the password, and then for a code of the authenticator app.
+    Second
+    ConfirmSecond
+    NoSecond
+    /// Shows the recovery codes one time.
+    Recovery
 }
 
 pub struct Form { pub one: str = "", pub two: str = "", pub note: str = "", pub busy: bool = false }
@@ -26,6 +32,10 @@ pub struct Account {
     pub role: str = "owner",
     pub has_password: bool = false,
     pub has_pin: bool = false,
+    pub has_second: bool = false,
+    /// The second step that the person starts now.
+    pub second: NewSecond = NewSecond {},
+    pub recovery: Vec<str> = [],
     pub devices: Vec<Device> = [],
     /// The result of the last change.
     pub note: str = "",
@@ -46,6 +56,9 @@ pub enum Deed {
     /// `id` is the person who gets a new password, or 0 for a new person.
     Invite { guest: bool, id: i64 }
     SignOut { id: i64 }
+    StartSecond { password: str }
+    FinishSecond { code: str }
+    NoSecond { password: str }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -53,7 +66,7 @@ priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden:
 priv fn asks_of(s: State, q: Question) -> Asks {
     let name = match q {
         .Unlock { id } | .Pin { id } | .Remove { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
-        .Password | .MyPin | .NoPin | .Add | .Invited => "",
+        _ => "",
     }
     match q {
         .Unlock { id } => {
@@ -67,6 +80,10 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Add => Asks { title: "Add a person", lead: "A person without a password watches on the devices of your home. This is good for children.", button: "Add", labels: ["Name"], hidden: false },
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
         .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
+        .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
+        .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
+        .NoSecond => Asks { title: "Turn off the second step", lead: "", button: "Turn off", labels: ["Password"], hidden: true },
+        .Recovery => Asks { title: "Keep these codes", lead: "Each one opens your account one time without your phone. Bootleg does not show them again.", button: "I have them", labels: [], hidden: false },
     }
 }
 
@@ -76,7 +93,10 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Invited => .None,
+        .Unlock { .. } | .Invited | .Recovery => .None,
+        .Second => .Some(.StartSecond { password: one }),
+        .ConfirmSecond => .Some(.FinishSecond { code: one }),
+        .NoSecond => .Some(.NoSecond { password: one }),
         .Password => .Some(.Password { old: one, new: s.form.two.clone() }),
         .MyPin => .Some(.MyPin { password: one, pin: s.form.two.clone() }),
         .NoPin => .Some(.MyPin { password: one, pin: "" }),
@@ -94,7 +114,8 @@ pub fn note_of(d: Deed) -> str {
         .Pin { pin, .. } => if pin.is_empty() { "The PIN is removed." } else { "The PIN is saved." },
         .Add { name } => "$name can watch now.",
         .Remove { .. } => "The person is removed.",
-        .Invite { .. } | .SignOut { .. } => "",
+        .NoSecond { .. } => "The second step is off.",
+        .Invite { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -102,6 +123,13 @@ priv fn open_form(mut s: State, ask: Question) {
     s.form = Form {}
     s.pages.push(.Form { ask })
     if asks_of(s, ask).labels.len() > 0 { s.orders.push(.Focus) }
+}
+
+/// Puts a different question in the place of the one on the screen.
+priv fn turn_form(mut s: State, ask: Question) {
+    s.form = Form {}
+    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
+    s.pages.push(.Form { ask })
 }
 
 priv fn submit(mut s: State) {
@@ -133,7 +161,7 @@ priv fn text_field(mut v: ui.View<Msg>, key: str, name: str, text: str, second: 
 priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
     let a = asks_of(s, ask)
     let phone = is_phone(size)
-    let id = match ask { .Unlock { id } | .Pin { id } | .Remove { id } => id, .Password | .MyPin | .NoPin | .Add | .Invited => s.me }
+    let id = match ask { .Unlock { id } | .Pin { id } | .Remove { id } => id, _ => s.me }
     let letters = std.num.min(s.form.one.len() + s.form.two.len(), 12).to_f32()
     v.row("form", ui.Box { justify: .Center, align: if phone { .Start } else { .Center }, gap: 70.0, pad: ui.Insets { left: 20.0, top: if phone { s.over + 80.0 } else { 20.0 }, right: 20.0, bottom: 20.0, specified: true }, ..ui.Box.fill() }) { mut v =>
         if !phone { tube(mut v, "vial", 110.0, 290.0, tint_of(id), 0.15 + 0.055 * letters) }
@@ -141,6 +169,8 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             write(mut v, "title", a.title, ui.Font { line_height: 40.0, ..face(HEAVY, 34.0) }, LABEL)
             if a.lead.len() > 0 { write(mut v, "lead", a.lead, ui.Font { line_height: 22.0, ..face(MEDIUM, 15.0) }, SOFT) }
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            if ask == .ConfirmSecond { draw_secret(mut v, s.account.second) }
+            if ask == .Recovery { draw_recovery(mut v, s.account.recovery) }
             for n in 0..a.labels.len() {
                 let (label, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
                 write(mut v, label, a.labels[n], face(BOLD, 14.0), LABEL)
@@ -149,13 +179,57 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             if s.form.note.len() > 0 { write(mut v, "note", s.form.note, ui.Font { line_height: 21.0, ..face(MEDIUM, 14.5) }, LABEL) }
             if ask == .Invited { write(mut v, "code", s.account.code, face(HEAVY, 34.0), LABEL) }
             v.row("actions", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                if ask == .Invited {
+                if ask == .Invited || ask == .Recovery {
                     pill(mut v, "done", a.button, true, .Back)
                     return
                 }
                 pill(mut v, "go", if s.form.busy { "Wait" } else { a.button }, true, .Submit)
                 pill(mut v, "stop", "Cancel", false, .Back)
             }
+        }
+    }
+}
+
+/// A QR code. It is dark on light in all themes, because some cameras cannot read the opposite.
+priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond) {
+    let count = new.picture.len()
+    if count > 0 {
+        // Each square has whole points, thus the picture is sharp. Four squares around it stay empty.
+        let square = std.f32.floor(216.0 / (count + 8).to_f32())
+        let side = square * (count + 8).to_f32()
+        v.col("picture", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: ui.Insets.xy(4.0 * square, 4.0 * square), style: v.style(ui.Style { bg: .Some(LABEL) }) }) { mut v =>
+            let dark = v.style(ui.Style { bg: .Some(NIGHT_C) })
+            let light = v.style(ui.Style {})
+            for y in 0..count {
+                let row = new.picture[y].clone()
+                v.row_ix(y, ui.Box { h: .Fixed { pt: square } }) { mut v =>
+                    let x: u64 = 0
+                    while x < row.len() {
+                        let from = x
+                        while x < row.len() && row.byte(x) == row.byte(from) { x += 1 }
+                        v.row_ix(from, ui.Box { w: .Fixed { pt: square * (x - from).to_f32() }, h: .Fill, style: if row.byte(from) == '1' { dark } else { light } }) { mut _v => () }
+                    }
+                }
+            }
+        }
+    }
+    write(mut v, "key", in_fours(new.secret), ui.Font { line_height: 22.0, ..face(BOLD, 15.0) }, LABEL)
+}
+
+priv fn in_fours(text: str) -> str {
+    let out = ""
+    for n in 0..text.len() {
+        if n > 0 && n % 4 == 0 { out.push(" ") }
+        out.push_byte(text.byte(n) & 127)
+    }
+    out
+}
+
+priv fn draw_recovery(mut v: ui.View<Msg>, codes: Vec<str>) {
+    for n in 0..codes.len() / 2 {
+        v.row_ix(n, ui.Box { gap: 28.0 }) { mut v =>
+            write(mut v, "left", codes[2 * n], face(BOLD, 18.0), LABEL)
+            write(mut v, "right", codes[2 * n + 1], face(BOLD, 18.0), LABEL)
         }
     }
 }
@@ -239,6 +313,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if signed {
                 let mine: Vec<Button> = [Button { text: "Change password", msg: .Ask { ask: .Password } }, Button { text: if s.account.has_pin { "Change PIN" } else { "Set a PIN" }, msg: .Ask { ask: .MyPin } }]
                 if s.account.has_pin { mine.push(Button { text: "Remove PIN", msg: .Ask { ask: .NoPin } }) }
+                mine.push(if s.account.has_second { Button { text: "Turn off the second step", msg: .Ask { ask: .NoSecond } } } else { Button { text: "Add a second step", msg: .Ask { ask: .Second } } })
                 mine.push(Button { text: "Sign out", msg: .Change })
                 buttons(mut v, "mine", mine, phone)
             } else {

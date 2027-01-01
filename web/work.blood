@@ -10,6 +10,7 @@ pub enum Msg {
     Shut
     Reply(web.Form)
     SignIn(web.Form)
+    SecondCode(web.Form)
     NewOwner(web.Form)
     Join(web.Form)
     Code(web.Form)
@@ -44,14 +45,23 @@ priv struct Named { name: str }
 priv struct Chosen { id: i64 }
 
 @derive(std.Json)
-priv struct Problem { message: str }
+priv struct Problem { message: str, code: str = "" }
+
+@derive(std.Json)
+priv struct SecondStep { password: str, code: str }
+
+@derive(std.Json)
+priv struct NewSecond { secret: str, address: str, picture: Vec<str> }
+
+@derive(std.Json)
+priv struct Recovery { codes: Vec<str> }
 
 pub fn app() -> web.App<State, Msg, Props> { web.App.from("bootleg", init, draw, on).on_mount(on_mount).listen(listen) }
 
 pub fn init(move p: Props) -> State {
     State {
         route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], about: 0
-        details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, ask: .None, code: "", first: false, invited: "", problem: "", waits: []
+        details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", problem: "", waits: []
     }
 }
 
@@ -149,7 +159,14 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Shut => { s.problem = ""; if s.ask.is_some() { shut(mut s, mut c) } },
         .Reply(form) => reply(mut s, mut c, form),
-        .SignIn(f) => enter(mut s, mut c, "/api/login", Knock { name: field(f, "name"), password: field(f, "password"), device: s.props.device.clone() }),
+        .SignIn(f) => {
+            s.name = field(f, "name")
+            s.password = field(f, "password")
+            enter(mut s, mut c, "/api/login", Knock { name: s.name.clone(), password: s.password.clone(), device: s.props.device.clone() })
+        },
+        .SecondCode(f) => {
+            enter(mut s, mut c, "/api/login", Knock { token: field(f, "code"), name: s.name.clone(), password: s.password.clone(), device: s.props.device.clone() })
+        },
         .NewOwner(f) => enter(mut s, mut c, "/api/setup", Knock { token: if s.code.is_empty() { field(f, "code") } else { s.code.clone() }, name: field(f, "name"), password: field(f, "password"), device: s.props.device.clone() }),
         .Join(f) => enter(mut s, mut c, "/api/join", Knock { token: s.code.clone(), name: field(f, "name"), password: field(f, "password"), device: s.props.device.clone() }),
         .Code(f) => {
@@ -200,7 +217,10 @@ priv fn reply(mut s: State, mut c: web.Cmds<Msg>, f: web.Form) {
         .PinOf { person, .. } => send(mut s, mut c, .Change, web.Request.put_json("/api/people/$person/pin", NewPin { password: "", pin: field(f, "pin") })),
         .MyPin => send(mut s, mut c, .Change, web.Request.put_json("/api/me/pin", NewPin { password: field(f, "password"), pin: field(f, "pin") })),
         .MyPassword => send(mut s, mut c, .Change, web.Request.put_json("/api/me/password", NewPassword { old: field(f, "old"), new: field(f, "new") })),
-        .Invite { .. } => shut(mut s, mut c),
+        .Second => send(mut s, mut c, .Second, web.Request.post_json("/api/me/second", SecondStep { password: field(f, "password"), code: "" })),
+        .ConfirmSecond { .. } => send(mut s, mut c, .Recovery, web.Request.put_json("/api/me/second", SecondStep { password: "", code: field(f, "code") })),
+        .NoSecond => send(mut s, mut c, .Change, web.Request.post_json("/api/me/second/off", SecondStep { password: field(f, "password"), code: "" })),
+        .Invite { .. } | .Recovery { .. } => shut(mut s, mut c),
     }
 }
 
@@ -210,7 +230,7 @@ priv fn shut(mut s: State, mut c: web.Cmds<Msg>) {
 }
 
 /// Gives the body of a good answer, or the reason for the person.
-priv fn body_of(move result: Result<web.Response, web.NetError>) -> Result<web.Response, str> {
+priv fn body_of(move result: Result<web.Response, web.NetError>) -> Result<web.Response, Problem> {
     let (status, text) = match move result {
         .Ok(r) => {
             if r.status < 400 { return .Ok(move r) }
@@ -219,11 +239,11 @@ priv fn body_of(move result: Result<web.Response, web.NetError>) -> Result<web.R
         .Err(.Status(status, text)) => (status, text),
         // An answer without a body is a good answer.
         .Err(.NoContent) => return .Ok(web.Response { status: 204 }),
-        .Err(_) => return .Err("The server does not answer. Make sure that it runs, then try again."),
+        .Err(_) => return .Err(Problem { message: "The server does not answer. Make sure that it runs, then try again." }),
     }
-    if status == 401 { return .Err("You are not signed in on this device. Load the page again.") }
+    if status == 401 { return .Err(Problem { message: "You are not signed in on this device. Load the page again." }) }
     let p: Option<Problem> = try std.json.decode<Problem>(text)
-    .Err(if p is .Some(x) { x.message.clone() } else { "The server answered with the error $status." })
+    .Err(if p is .Some(x) { Problem { message: x.message.clone(), code: x.code.clone() } } else { Problem { message: "The server answered with the error $status." } })
 }
 
 priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result<web.Response, web.NetError>) {
@@ -231,7 +251,13 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         .Ok(r) => r,
         .Err(why) => {
             // The page is complete without these.
-            if !(job is .Details { .. } || job is .Subtitles { .. }) { s.problem = why }
+            if !(job is .Details { .. } || job is .Subtitles { .. }) { s.problem = why.message.clone() }
+            if why.code == "need_code" {
+                // The first answer only asks for the code. It is not a problem.
+                if !s.second { s.problem = "" }
+                s.second = true
+                c.focus_target(.Select("input[name=code]"))
+            }
             if job is .Invited { s.code = "" }
             return
         },
@@ -258,6 +284,16 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
             if s.props.state == "in" { send(mut s, mut c, .Devices, web.Request.get("/api/devices")) }
         },
         .Invite => if r.json<Knock>() is .Ok(k) { on(mut s, .Open(.Invite { code: k.token.clone() }), mut c) },
+        .Second => if r.json<NewSecond>() is .Ok(n) {
+            on(mut s, .Open(.ConfirmSecond { secret: n.secret.clone(), address: n.address.clone(), picture: n.picture.clone() }), mut c)
+            // The dialog is open already, thus the browser does not move the focus.
+            c.focus_target(.Select("input[name=code]"))
+        },
+        .Recovery => if r.json<Recovery>() is .Ok(x) {
+            read_account(mut s, mut c)
+            on(mut s, .Open(.Recovery { codes: x.codes.clone() }), mut c)
+            c.focus_target(.Select(".codes"), web.FocusOptions { ensure_tabindex: true })
+        },
         .Chosen { id } => {
             s.about = 0
             on(mut s, .Go(.Film(id)), mut c)

@@ -7,7 +7,8 @@ priv const SETUP_ROUTE: u32 = 31
 priv const JOIN_ROUTE: u32 = 32
 priv const INVITATION_ROUTE: u32 = 33
 
-/// What a device sends to sign in, to make the first owner, or to use an invitation.
+/// What a device sends to sign in, to make the first owner, or to use an invitation. `token` is the code of
+/// the second step, the setup code or the code of the invitation.
 @derive(std.Json)
 priv struct Knock { token: str = "", name: str = "", password: str = "", device: str = "" }
 
@@ -16,6 +17,13 @@ priv struct NewPassword { old: str, new: str }
 
 @derive(std.Json)
 priv struct NewPin { password: str = "", pin: str }
+
+/// What starts, confirms or removes the second step.
+@derive(std.Json)
+priv struct SecondStep { password: str = "", code: str = "" }
+
+@derive(std.Json)
+priv struct Recovery { codes: Vec<str> }
 
 @derive(std.Json)
 priv struct Change { id: i64, secret: str = "" }
@@ -26,7 +34,7 @@ priv struct NewInvite { role: str = "home", person: i64 = 0 }
 /// The state of this device. `state` is `in`, `open` (there is no owner, and no sign-in), `setup` (the
 /// server waits for its first owner) or `closed`.
 @derive(std.Json)
-priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false }
+priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false, has_second: bool = false }
 
 /// A person in the list. `need` is what this device must send to change to them: `nothing`, `pin`,
 /// `password` or `never`.
@@ -59,6 +67,7 @@ priv fn entry_response(e: Entry) -> http.Response {
         .Wrong => http.Response.error_json(403, "wrong", "That is not correct."),
         .Paused => http.Response.error_json(429, "paused", "There were too many wrong guesses. Wait, then try again."),
         .Refused { reason } => http.Response.error_json(409, "refused", reason),
+        .NeedCode { reason } => http.Response.error_json(403, "need_code", reason),
     }
 }
 
@@ -92,7 +101,7 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
             }
             let s = secrets_of(v.person)?
             let (password, pin) = if s is .Some(x) { (x.password.len() > 0, x.pin.len() > 0) } else { (false, false) }
-            .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin }))
+            .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin, has_second: has_second(v.person)? }))
         },
         LOGIN_ROUTE | SETUP_ROUTE | JOIN_ROUTE | INVITATION_ROUTE => {
             let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
@@ -101,7 +110,7 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
                 return .Some(http.Response.json(200, NewPerson { name: i.name.clone() }))
             }
             let e = match req.route_id() {
-                LOGIN_ROUTE => sign_in(k.name, k.password, k.device)?,
+                LOGIN_ROUTE => sign_in(Newcomer { name: k.name.clone(), password: k.password.clone(), device: k.device.clone() }, k.token)?,
                 SETUP_ROUTE => make_owner(k.token, Newcomer { name: k.name.clone(), password: k.password.clone(), device: k.device.clone() })?,
                 _ => join(k.token, Newcomer { name: k.name.clone(), password: k.password.clone(), device: k.device.clone() })?,
             }
@@ -170,6 +179,21 @@ priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { s
             if s.password.len() > 0 { return http.Response.error_json(409, "refused", "This person changes their own PIN.") }
             if set_pin(id, p.pin)? { http.Response.no_content() } else { bad_pin() }
         },
+        45 | 46 | 47 => {
+            let t = std.json.decode_bytes<SecondStep>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            if req.route_id() == 46 {
+                if v.device == 0 { return only_owner() }
+                if !Guard.try_once(CODE_KEY + v.person, PIN_PAUSE) { return entry_response(.Paused) }
+                let .Some(codes) = finish_second(v, t.code)? else { return http.Response.error_json(409, "wrong_code", "That code is not correct. Make sure that the clock of your phone is correct.") }
+                Guard.was_right(CODE_KEY + v.person)
+                return http.Response.json(200, Recovery { codes })
+            }
+            let e = confirm(v, t.password)?
+            if !(e is .Welcome { .. }) { return entry_response(e) }
+            if req.route_id() == 45 { return http.Response.json(200, start_second(v)?) }
+            drop_second(v.person)?
+            http.Response.no_content()
+        },
         _ => not_found(),
     }
 }
@@ -190,6 +214,9 @@ priv fn add_account_routes(mut b: http.RouterBuilder) fails { http.RouteConflict
     b.add(.Put, "/api/me/person", 35)?
     b.add(.Put, "/api/me/password", 36)?
     b.add(.Put, "/api/me/pin", 37)?
+    b.add(.Post, "/api/me/second", 45)?
+    b.add(.Put, "/api/me/second", 46)?
+    b.add(.Post, "/api/me/second/off", 47)?
     b.add(.Get, "/api/devices", 38)?
     b.add(.Delete, "/api/devices/{id}", 39)?
     b.add(.Post, "/api/invites", 40)?

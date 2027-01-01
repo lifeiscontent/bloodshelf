@@ -36,7 +36,7 @@ To use the server from the internet, you need a name for it and a certificate fo
 
 When a different program on the same computer does the HTTPS, such as Caddy, use `--address` without the other three options.
 
-If you forget your password, start the server with `--recover YOUR_NAME`. It shows a link that gives you a new one.
+If you forget your password, start the server with `--recover YOUR_NAME`. It shows a link that gives you a new one. This also turns off the second step of the sign-in.
 
 ## Names of files
 
@@ -51,6 +51,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
+- A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
 - A PIN keeps the people of a shared device apart. Each person sees their devices and can sign them out.
 
 ## The apps

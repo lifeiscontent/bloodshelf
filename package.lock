@@ -72,6 +72,14 @@ Lock {
       caps: [.Scheduler]
     }
     LockedDep {
+      name: "bqr"
+      url: "https://github.com/B-Kingston/bqr.git"
+      version: "0.2.1"
+      commit: "1480a81e82a73302624254aa6a64207eba585baa"
+      hash: "blake3:6b5e298b7c54a635e6845f2989b9949bb7db1c5835543c4678862b38ad3b2ec2"
+      path: "bqr"
+    }
+    LockedDep {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

@@ -117,6 +117,8 @@ pub enum Entry {
     Paused
     /// The name or the new password is not good. `reason` tells why.
     Refused { reason: str }
+    /// The password is correct, and the second step is missing or wrong.
+    NeedCode { reason: str }
 }
 
 priv fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
@@ -221,22 +223,24 @@ priv fn add_device(person: i64, name: str) -> Entry needs { sql.Db, std.sys.Cloc
     .Welcome { cookie: http.Cookie.format(TOKEN_COOKIE, token, options) ?? "" }
 }
 
-pub fn sign_in(name: str, password: str, device: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
-    let id = sql"SELECT id FROM people WHERE name = ${name.trim()} COLLATE NOCASE AND password <> ''".scalar_opt<i64>()? ?? 0
+/// `code` is the code of the second step. It is empty when the person did not give one.
+pub fn sign_in(who: Newcomer, code: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    let id = sql"SELECT id FROM people WHERE name = ${who.name.trim()} COLLATE NOCASE AND password <> ''".scalar_opt<i64>()? ?? 0
     // All unknown names share the key 0.
     if !Guard.try_once(id, PASSWORD_PAUSE) { return .Paused }
     let known = if secrets_of(id)? is .Some(s) { s.password.clone() } else { "" }
     // An unknown name takes the same time as a known one, thus the time does not tell which names exist.
     if known.is_empty() {
-        let _ = slow_hash(password, b"no such person  ", MEMORY_KIB, PASSES)
+        let _ = slow_hash(who.password, b"no such person  ", MEMORY_KIB, PASSES)
         return .Wrong
     }
-    if !is_secret(known, password) { return .Wrong }
+    if !is_secret(known, who.password) { return .Wrong }
     Guard.was_right(id)
-    add_device(id, device)?
+    let e = pass_second(id, code)?
+    if e is .Welcome { .. } { add_device(id, who.device)? } else { e }
 }
 
-/// What a new person gives. `device` is the name of their device.
+/// What a person gives to sign in or to make an account. `device` is the name of their device.
 pub struct Newcomer { pub name: str, pub password: str, pub device: str = "" }
 
 priv fn password_problem(password: str) -> str {
@@ -296,6 +300,8 @@ pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, st
         if sql"DELETE FROM invites WHERE id = ${i.id}".exec()? == 0 { return .Refused { reason: old } }
         let _ = sql"UPDATE people SET password = $hash WHERE id = ${i.person}".exec()?
         let _ = sql"DELETE FROM devices WHERE account = ${i.person}".exec()?
+        // They can have lost the phone with their codes.
+        drop_second(i.person)?
         return add_device(i.person, who.device)?
     }
     let .Some(p) = add_person(who.name)? else { return .Refused { reason: "Use a name of 1 to $MAX_NAME letters that nobody has." } }
@@ -320,6 +326,8 @@ priv fn need_for(account: i64, account_role: str, id: i64, role: str, has: Locks
     if has.password && id != account { .Password } else { .Nothing }
 }
 
+priv fn name_of_person(id: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT name FROM people WHERE id = $id".scalar_opt<str>()? ?? "" }
+
 /// Changes the person who watches on a device.
 pub fn change_person(v: Visitor, id: i64, secret: str) -> Entry needs { sql.Db, Guard } fails { sql.Error } {
     let .Some(to) = secrets_of(id)? else { return .Refused { reason: "This person is not here." } }
@@ -329,6 +337,8 @@ pub fn change_person(v: Visitor, id: i64, secret: str) -> Entry needs { sql.Db, 
     let account_role = if secrets_of(v.account)? is .Some(a) { a.role.clone() } else { "guest" }
     let need = need_for(v.account, account_role, id, to.role, Locks { password: to.password.len() > 0, pin: to.pin.len() > 0 })
     if need == .Never { return .Refused { reason: "This device cannot change to this person." } }
+    // A PIN or a password must not go around the second step.
+    if id != v.account && has_second(id)? { return .Refused { reason: "${name_of_person(id)?} uses a second step. Sign out, then sign in as them." } }
     if need != .Nothing && id != v.person {
         let pin = need == .Pin
         // A PIN has its own count, which is below 0. The setup code has the key -1.

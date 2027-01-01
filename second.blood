@@ -1,0 +1,118 @@
+/// The second step of a sign-in: a code from an authenticator app, as RFC 6238 tells, or a recovery code.
+namespace bootleg
+
+/// The times of a code, in seconds. All authenticator apps use these numbers.
+priv const STEP: i64 = 30
+priv const CODE_RANGE: u32 = 1_000_000
+priv const SECRET_BYTES: u64 = 20
+priv const RECOVERY_CODES: u64 = 8
+/// The guesses of a code have their own count. It is far from those of the passwords and the PINs.
+priv const CODE_KEY: i64 = 1 << 40
+
+/// `second` is the secret that the authenticator app also has. It is empty when the person has no second
+/// step. `second_wait` is a secret that the person did not confirm yet. `second_at` is the time of the last
+/// code that the server took, because a code works one time.
+const SECOND: str = """
+ALTER TABLE people ADD COLUMN second TEXT NOT NULL DEFAULT '';
+ALTER TABLE people ADD COLUMN second_wait TEXT NOT NULL DEFAULT '';
+ALTER TABLE people ADD COLUMN second_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recovery(person INTEGER NOT NULL, code BLOB NOT NULL, PRIMARY KEY(person, code))
+"""
+
+/// What an authenticator app needs. `picture` has the rows of a QR code, with `1` for a dark square.
+@derive(std.Json, Eq, Show)
+pub struct NewSecond { pub secret: str, pub address: str, pub picture: Vec<str> }
+
+@derive(sql.Row)
+priv struct SecondRow { second: str, second_wait: str, second_at: i64 }
+
+/// The code for the time `step`, which counts periods of 30 seconds.
+priv fn code_at(secret: [u8], step: i64) -> u32 {
+    let time: Vec<u8> = []
+    for n in 0..8u64 { time.push((step.to_u64() >> (56 - 8 * n) & 255).to_u8()) }
+    let hash = std.crypto.hmac_sha1(secret, time)
+    let at = (hash[19] & 15).to_u64()
+    let whole = (hash[at] & 127).to_u32() << 24 | hash[at + 1].to_u32() << 16 | hash[at + 2].to_u32() << 8 | hash[at + 3].to_u32()
+    whole % CODE_RANGE
+}
+
+/// Finds the time of `typed`. The clock of a phone can be one period wrong. A code from `used` or before
+/// is not good.
+priv fn step_of(secret: str, typed: str, used: i64) -> Option<i64> needs { std.sys.Clock } {
+    let digits = ""
+    for n in 0..std.num.min(typed.len(), 20) { if typed.byte(n) >= '0' && typed.byte(n) <= '9' { digits.push_byte(typed.byte(n) & 127) } }
+    let known: Option<Vec<u8>> = try std.enc.hex_decode_vec(secret)
+    let .Some(key) = known else { return .None }
+    let number: Option<u32> = try std.num.parse_u32(digits)
+    if digits.len() != 6 || key.is_empty() { return .None }
+    let now = now_seconds() / STEP
+    for step in (now - 1)..(now + 2) { if step > used && number == .Some(code_at(key, step)) { return .Some(step) } }
+    .None
+}
+
+priv fn second_of(id: i64) -> SecondRow needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT second, second_wait, second_at FROM people WHERE id = $id".query_as<SecondRow>()?
+    if rows.is_empty() { return SecondRow { second: "", second_wait: "", second_at: 0 } }
+    SecondRow { second: rows[0].second.clone(), second_wait: rows[0].second_wait.clone(), second_at: rows[0].second_at }
+}
+
+pub fn has_second(id: i64) -> bool needs { sql.Db } fails { sql.Error } { second_of(id)?.second.len() > 0 }
+
+/// Checks the second step of a person who gave the correct password.
+priv fn pass_second(id: i64, typed: str) -> Entry needs { sql.Db, std.sys.Clock, Guard } fails { sql.Error } {
+    let s = second_of(id)?
+    if s.second.is_empty() { return .Welcome { cookie: "" } }
+    if typed.trim().is_empty() { return .NeedCode { reason: "Type the code from your authenticator app, or a recovery code." } }
+    if !Guard.try_once(CODE_KEY + id, PIN_PAUSE) { return .Paused }
+    // Two requests can have the same code. Only the first one can use it.
+    let good = if step_of(s.second, typed, s.second_at) is .Some(step) {
+        sql"UPDATE people SET second_at = $step WHERE id = $id AND second_at < $step".exec()? > 0
+    } else { sql"DELETE FROM recovery WHERE person = $id AND code = ${token_hash(clean_code(typed))}".exec()? > 0 }
+    if !good { return .NeedCode { reason: "That code is not correct, or someone used it. Wait for the next code." } }
+    Guard.was_right(CODE_KEY + id)
+    .Welcome { cookie: "" }
+}
+
+/// Makes a secret. It does nothing before the person confirms it with a code.
+priv fn start_second(v: Visitor) -> NewSecond needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let bytes = std.sys.Random.bytes(SECRET_BYTES)?
+    let _ = sql"UPDATE people SET second_wait = ${std.enc.hex_str(bytes)} WHERE id = ${v.person}".exec()?
+    let name = sql"SELECT name FROM people WHERE id = ${v.person}".scalar_opt<str>()? ?? ""
+    let secret = std.enc.base32_str(bytes, .StandardNoPad)
+    let address = "otpauth://totp/Bootleg:${std.enc.percent_encode(name, .Component)}?secret=$secret&issuer=Bootleg"
+    NewSecond { secret, address: address.clone(), picture: qr_rows(address) }
+}
+
+/// Draws a QR code. An address that is too long has no picture, and the person types the secret.
+priv fn qr_rows(text: str) -> Vec<str> {
+    let made: Option<bqr.QrCode> = try bqr.encode(std.bytes.of_str(text), bqr.Options.default().with_ecl(.M))
+    let .Some(q) = made else { return [] }
+    [std.text.join([if q.is_dark(y, x) { "1" } else { "0" } for x in 0..q.size()], "") for y in 0..q.size()]
+}
+
+/// Starts the second step when `typed` is correct. The result is the recovery codes, which the server does
+/// not show again.
+priv fn finish_second(v: Visitor, typed: str) -> Option<Vec<str>> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let s = second_of(v.person)?
+    let .Some(step) = step_of(s.second_wait, typed, 0) else { return .None }
+    let _ = sql"UPDATE people SET second = second_wait, second_wait = '', second_at = $step WHERE id = ${v.person}".exec()?
+    let _ = sql"DELETE FROM recovery WHERE person = ${v.person}".exec()?
+    let codes: Vec<str> = []
+    for _ in 0..RECOVERY_CODES {
+        let code = new_code()?
+        let _ = sql"INSERT INTO recovery(person, code) VALUES(${v.person}, ${token_hash(code)})".exec()?
+        codes.push(code)
+    }
+    .Some(codes)
+}
+
+/// Removes the second step. The owner also does this when they give a person a new password.
+priv fn drop_second(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE people SET second = '', second_wait = '', second_at = 0 WHERE id = $id".exec()?
+    let _ = sql"DELETE FROM recovery WHERE person = $id".exec()?
+}
+
+test "the codes are those of RFC 6238" {
+    let secret = b"12345678901234567890"
+    for (time, code) in [(59i64, 287_082u32), (1_111_111_109, 81_804), (1_234_567_890, 5_924), (20_000_000_000, 353_130)] { assert code_at(secret, time / STEP) == code }
+}
