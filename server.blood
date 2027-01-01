@@ -58,7 +58,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
         1 => http.Response.json(200, list_items(v.person)?),
         2 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             stream(path, req)?
         },
         3 => {
@@ -69,11 +69,12 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
             if p.position_ms < 0 {
                 return http.Response.error_json(400, "bad_position", "The position must be 0 or more.")
             }
+            if item_path(id, v.person)?.is_none() { return not_found() }
             if save_position(id, v.person, p.position_ms)? { http.Response.no_content() } else { not_found() }
         },
         4 | 5 | 6 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             match req.route_id() {
                 4 => http.Response.json(200, Segments.info(path)?),
                 5 => segment_response(Segments.init(path)?),
@@ -87,14 +88,14 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
         },
         7 | 8 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             if req.route_id() == 7 { return http.Response.json(200, list_subtitles(path)?) }
             let .Some(text) = read_subtitles(path, (req.param(1) ?? "").replace(".vtt", ""))? else { return not_found() }
             http.Response.text(200, text).with_header("Content-Type", "text/vtt; charset=utf-8")
         },
         9 | 10 | 22 | 23 | 24 | 43 | 44 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             if req.route_id() == 9 { return http.Response.json(200, item_details(id, path)?) }
             // Many videos have no picture, thus this is not an error.
             let .Some(picture) = (match req.route_id() {
@@ -115,7 +116,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
         },
         14 | 15 | 16 | 25 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let last = if req.route_id() == 14 { req.param(1) } else { req.param(2) }
             if last == .Some("list.m3u8") {
                 let info = Segments.info(path)?
@@ -134,7 +135,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
         },
         20 | 21 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(path) = item_path(id)? else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let info = Segments.info(path)?
             let subtitles = list_subtitles(path)?
             if req.route_id() == 20 { return playlist(film_list(info, subtitles)) }
@@ -159,7 +160,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
         26 => {
             let name = ""
             std.url.decode_segment(req.param(0) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
-            http.Response.json(200, items_with(name)?)
+            http.Response.json(200, items_with(name, v.person)?)
         },
         12 => http.Response.json(200, make_home(list_items(v.person)?)),
         13 => {
@@ -168,6 +169,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.F
             http.Response.json(200, next)
         },
         UPLOAD_ROUTE | PIECE_ROUTE => answer_upload(req, v)?,
+        LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         _ => answer_account(req, v)?,
     }
 }
@@ -199,6 +201,7 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock
         add_account_routes(mut b)?
         add_web_routes(mut b)?
         add_upload_routes(mut b)?
+        add_limit_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
         b.add(.Put, "/api/items/{id}/position", 3)?

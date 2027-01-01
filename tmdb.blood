@@ -45,9 +45,26 @@ priv struct TmdbHelper { name: str, job: Option<str> }
 @derive(std.Json)
 priv struct TmdbCredits { cast: Vec<TmdbActor>, crew: Vec<TmdbHelper> }
 
+@derive(std.Json)
+priv struct TmdbRelease { certification: Option<str> }
+
+/// The ratings of a film in one country.
+@derive(std.Json)
+priv struct TmdbCountry { iso_3166_1: str, release_dates: Vec<TmdbRelease> }
+
+@derive(std.Json)
+priv struct TmdbReleases { results: Vec<TmdbCountry> }
+
+/// The rating of a show in one country.
+@derive(std.Json)
+priv struct TmdbRating { iso_3166_1: str, rating: Option<str> }
+
+@derive(std.Json)
+priv struct TmdbRatings { results: Vec<TmdbRating> }
+
 /// The complete answer about one work. A film has a collection, and a show has makers.
 @derive(std.Json)
-priv struct TmdbFacts { overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str>, genres: Vec<TmdbName>, vote_average: Option<f64>, belongs_to_collection: Option<TmdbName>, created_by: Option<Vec<TmdbName>>, credits: Option<TmdbCredits> }
+priv struct TmdbFacts { overview: Option<str>, poster_path: Option<str>, backdrop_path: Option<str>, genres: Vec<TmdbName>, vote_average: Option<f64>, belongs_to_collection: Option<TmdbName>, created_by: Option<Vec<TmdbName>>, credits: Option<TmdbCredits>, release_dates: Option<TmdbReleases>, content_ratings: Option<TmdbRatings> }
 
 /// The most actors of one work that the catalogue keeps.
 priv const MAX_ACTORS: u64 = 12
@@ -162,7 +179,7 @@ priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.E
             let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
             details = !(own.has_poster && own.has_backdrop && own.plot.len() > 0)
         }
-        let facts = sql"SELECT count(*) FROM facts WHERE work = $key".scalar<i64>()? == 0
+        let facts = sql"SELECT count(*) FROM facts WHERE work = $key AND age IS NOT NULL".scalar<i64>()? == 0
         if !(details || facts) { continue }
         // The episodes of a show are one work. One of them can need the details when another does not.
         let place: Option<u64> = try places.get(key)
@@ -210,10 +227,24 @@ pub fn fill_from_tmdb(token: str) needs { http.Client, sql.Db, std.sys.Fs, std.s
 }
 
 priv fn no_facts() -> TmdbFacts {
-    TmdbFacts { overview: .None, poster_path: .None, backdrop_path: .None, genres: [], vote_average: .None, belongs_to_collection: .None, created_by: .None, credits: .None }
+    TmdbFacts { overview: .None, poster_path: .None, backdrop_path: .None, genres: [], vote_average: .None, belongs_to_collection: .None, created_by: .None, credits: .None, release_dates: .None, content_ratings: .None }
 }
 
-/// Keeps the genres, the collection and the actors of `w`.
+/// The countries whose ratings come first. TMDB has the rating of the United States for most works.
+priv const FIRST_COUNTRIES: [str; 3] = ["US", "GB", "DE"]
+
+/// The age that the work is for, or -1. Each country has its own ratings.
+priv fn age_of_facts(f: TmdbFacts) -> i64 {
+    let all: Vec<(str, i64)> = []
+    if f.release_dates is .Some(r) {
+        for c in r.results { for d in c.release_dates { if age_of_rating(d.certification.clone() ?? "") is .Some(age) { all.push((c.iso_3166_1.clone(), age)) } } }
+    }
+    if f.content_ratings is .Some(r) { for c in r.results { if age_of_rating(c.rating.clone() ?? "") is .Some(age) { all.push((c.iso_3166_1.clone(), age)) } } }
+    for country in FIRST_COUNTRIES { for a in all { if a.0 == country { return a.1 } } }
+    if all.is_empty() { -1 } else { all[0].1 }
+}
+
+/// Keeps the genres, the collection, the actors and the age of `w`.
 priv fn store_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } {
     let key = work_key(w)
     let credits = f.credits.clone() ?? TmdbCredits { cast: [], crew: [] }
@@ -226,12 +257,12 @@ priv fn store_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } 
         let a = credits.cast[n]
         let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
     }
-    let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0})".exec()?
+    let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating, age) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0}, ${age_of_facts(f)})".exec()?
 }
 
 priv fn get_facts(w: Work, id: i64, token: str) -> TmdbFacts needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let kind = if w.is_show { "tv" } else { "movie" }
-    http.Client.execute(request("$TMDB_API/$kind/$id?append_to_response=credits").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFacts>()?
+    let (kind, ratings) = if w.is_show { ("tv", "content_ratings") } else { ("movie", "release_dates") }
+    http.Client.execute(request("$TMDB_API/$kind/$id?append_to_response=credits,$ratings").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFacts>()?
 }
 
 @derive(sql.Row, std.Json, Eq, Show)
@@ -256,11 +287,11 @@ pub fn makers_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT makers FROM facts WHERE work = $key".scalar_opt<str>()? ?? ""
 }
 
-/// The ids of all items in which `name` plays.
-pub fn items_with(name: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+/// The ids of all items in which `name` plays, and that `person` can see.
+pub fn items_with(name: str, person: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT i.id FROM actors a JOIN items i ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
-        WHERE a.name = $name AND i.missing = 0 ORDER BY i.id
+        JOIN shown s ON s.item = i.id AND s.person = $person WHERE a.name = $name AND i.missing = 0 ORDER BY i.id
         """.query_as<ItemId>()?.map({ r => r.id })
 }
 

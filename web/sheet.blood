@@ -14,7 +14,8 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
             if about.len() > 0 { v.p(class: "plot") { v => v.text(about) } }
             v.div(class: "actions") { v =>
                 draw_play(at, mut v)
-                if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Wrong title?") } }
+                if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Wrong title?") }
+                    v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }), class: "plain") }
             }
         }
     }

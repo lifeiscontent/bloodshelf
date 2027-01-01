@@ -1,0 +1,151 @@
+/// What each person can see: the libraries that the owner chose for them, and the highest age.
+///
+/// A library is a directory inside the directory with the films, if it has two or more titles. All other
+/// films together are the library `OTHERS`. The view `shown` has one row for each person and each item that
+/// they can see, and each route uses it.
+///
+/// A person with a limit does not see what the server is not sure about: a film without an age, and a library
+/// that is new.
+namespace bootleg
+
+priv const LIMITS_ROUTE: u32 = 62
+priv const NEW_LIMITS_ROUTE: u32 = 63
+priv const INVITES_ROUTE: u32 = 64
+priv const NO_INVITE_ROUTE: u32 = 65
+priv const AGE_ROUTE: u32 = 66
+
+/// No directory can have this name.
+pub const OTHERS: str = "/"
+priv const HIGHEST_AGE: i64 = 21
+
+/// `age_limit` is -1 for a person without a limit. `sees` has each library between two line feeds. It is empty
+/// when the person sees all of them. In `facts`, the age is NULL when the server did not ask TMDB for it yet,
+/// and -1 when TMDB does not know it. `ages` has what the owner chose.
+priv const LIMITS: str = """
+ALTER TABLE people ADD COLUMN age_limit INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE people ADD COLUMN sees TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN folder TEXT NOT NULL DEFAULT '/';
+ALTER TABLE facts ADD COLUMN age INTEGER;
+CREATE TABLE ages(work TEXT PRIMARY KEY, age INTEGER NOT NULL);
+CREATE VIEW shown AS
+SELECT p.id AS person, i.id AS item, COALESCE(a.age, f.age, -1) AS age
+FROM people p JOIN items i
+LEFT JOIN facts f ON f.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+LEFT JOIN ages a ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
+WHERE (p.age_limit < 0 OR (COALESCE(a.age, f.age, -1) >= 0 AND COALESCE(a.age, f.age, -1) <= p.age_limit))
+AND (p.sees = '' OR instr(p.sees, char(10) || CASE WHEN i.folder IN (SELECT folder FROM items GROUP BY folder HAVING COUNT(DISTINCT lower(title)) > 1) THEN i.folder ELSE '/' END || char(10)) > 0)
+"""
+
+/// The directory of a video inside `root`, or `OTHERS` when the video is not in one.
+pub fn folder_of(root: str, path: str) -> str {
+    let start = if root.ends_with("/") { root.clone() } else { "$root/" }
+    if !path.starts_with(start) { return OTHERS.clone() }
+    let inside = path[start.len()..path.len()].clone()
+    let parts = inside.split("/")
+    if parts.len() > 1 { parts[0].clone() } else { OTHERS.clone() }
+}
+
+/// Changes a rating such as `PG-13`, `TV-MA` or `16` to an age. The result is `None` for a rating that says nothing.
+pub fn age_of_rating(rating: str) -> Option<i64> {
+    let age: i64 = -1
+    for n in 0..rating.len() {
+        let c = rating.byte(n)
+        if c >= '0' && c <= '9' { age = (if age < 0 { 0 } else { age }) * 10 + (c - '0').to_i64() } else if age >= 0 { break }
+        if age > HIGHEST_AGE { return .None }
+    }
+    if age >= 0 { return .Some(age) }
+    match std.text.ascii_lower_str(rating.trim()) {
+        "g" | "u" | "tp" | "al" | "tv-y" | "tv-g" => .Some(0),
+        "pg" | "tv-pg" => .Some(8),
+        "r" | "tv-ma" => .Some(17),
+        _ => .None,
+    }
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
+
+/// What a person can see. `age` is -1 when they have no limit. `all` is true when they see each library, also the
+/// new ones.
+@derive(std.Json, Eq, Show)
+pub struct Limits { pub age: i64, pub all: bool, pub libraries: Vec<Library> }
+
+@derive(std.Json)
+priv struct NewLimits { age: i64 = -1, all: bool = true, sees: Vec<str> = [] }
+
+@derive(std.Json, Copy)
+priv struct NewAge { age: i64 }
+
+@derive(sql.Row)
+priv struct LimitRow { age_limit: i64, sees: str }
+
+/// A library on a drive that is not connected stays in the list with no titles. Without it, the owner
+/// cannot see that a person does not see it, and "all" would open it.
+priv fn limits_of(id: i64) -> Option<Limits> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT age_limit, sees FROM people WHERE id = $id".query_as<LimitRow>()?
+    if rows.is_empty() { return .None }
+    let sees = rows[0].sees.clone()
+    let libraries = sql"""
+        SELECT CASE WHEN titles > 1 THEN folder ELSE '/' END AS name, SUM(present) AS titles,
+        ($sees = '' OR instr($sees, char(10) || CASE WHEN titles > 1 THEN folder ELSE '/' END || char(10)) > 0) AS seen
+        FROM (SELECT folder, COUNT(DISTINCT lower(title)) AS titles, COUNT(DISTINCT CASE WHEN missing = 0 THEN lower(title) END) AS present FROM items GROUP BY folder)
+        GROUP BY name ORDER BY name = '/', name COLLATE NOCASE
+        """.query_as<Library>()?
+    .Some(Limits { age: rows[0].age_limit, all: sees.is_empty(), libraries })
+}
+
+/// True when this person can see less than the owner.
+pub fn is_limited(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM people WHERE id = $id AND (age_limit >= 0 OR sees <> '')".scalar<i64>()? > 0
+}
+
+/// The result is false when there is no such person, or when they are the owner.
+priv fn set_limits(id: i64, new: NewLimits) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(now) = limits_of(id)? else { return false }
+    let sees = ""
+    if !new.all {
+        sees.push("\n")
+        for l in now.libraries { if new.sees.contains(l.name) { sees.push("${l.name}\n") } }
+    }
+    sql"UPDATE people SET age_limit = ${new.age}, sees = $sees WHERE id = $id AND role <> 'owner'".exec()? > 0
+}
+
+/// An invitation that nobody used yet. `name` is the person who gets a new password. `left` is in seconds.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct OpenInvite { pub id: i64, pub role: str, pub name: str, pub left: i64 }
+
+pub fn open_invites() -> Vec<OpenInvite> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"SELECT i.id, i.role, COALESCE(p.name, '') AS name, i.until - ${now_seconds()} AS left FROM invites i LEFT JOIN people p ON p.id = i.person WHERE i.until > ${now_seconds()} ORDER BY i.until DESC, i.id DESC".query_as<OpenInvite>()?
+}
+
+/// Answers the owner. The other people cannot use these routes.
+priv fn answer_limits(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if v.role != "owner" { return only_owner() }
+    let route = req.route_id()
+    if route == INVITES_ROUTE { return http.Response.json(200, open_invites()?) }
+    let .Some(id) = item_id(req) else { return not_found() }
+    if route == NO_INVITE_ROUTE {
+        return if sql"DELETE FROM invites WHERE id = $id".exec()? > 0 { http.Response.no_content() } else { http.Response.error_json(404, "old", "Someone used this invitation, or it is old.") }
+    }
+    if route == LIMITS_ROUTE { return if limits_of(id)? is .Some(l) { http.Response.json(200, l) } else { not_found() } }
+    if route == NEW_LIMITS_ROUTE {
+        // Without accounts, each person can change to each other person.
+        if v.device == 0 { return only_owner() }
+        let new = std.json.decode_bytes<NewLimits>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        if new.age < -1 || new.age > HIGHEST_AGE { return bad_body() }
+        return if set_limits(id, new)? { http.Response.no_content() } else { http.Response.error_json(409, "refused", "The owner has no limits.") }
+    }
+    let new = std.json.decode_bytes<NewAge>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+    if new.age < -1 || new.age > HIGHEST_AGE { return bad_body() }
+    let .Some(key) = key_of(id)? else { return not_found() }
+    let _ = if new.age < 0 { sql"DELETE FROM ages WHERE work = $key".exec()? } else { sql"INSERT OR REPLACE INTO ages(work, age) VALUES($key, ${new.age})".exec()? }
+    http.Response.no_content()
+}
+
+priv fn add_limit_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/people/{id}/limits", LIMITS_ROUTE)?
+    b.add(.Put, "/api/people/{id}/limits", NEW_LIMITS_ROUTE)?
+    b.add(.Get, "/api/invites", INVITES_ROUTE)?
+    b.add(.Delete, "/api/invites/{id}", NO_INVITE_ROUTE)?
+    b.add(.Put, "/api/items/{id}/age", AGE_ROUTE)?
+}

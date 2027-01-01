@@ -143,7 +143,7 @@ select:hover { background-color: var(--lift2); }
 .list { width: 100%; border-radius: .875rem; background: var(--lift); }
 .list li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-height: 3.75rem; padding: .625rem .875rem .625rem 1rem; }
 .list li + li { border-top: 1px solid var(--line); }
-.list li > div { display: grid; margin-right: auto; }
+.list li > div { display: grid; flex: 1 1 11rem; }
 .list .name { font-weight: 600; }
 .list .facts { font-size: .8125rem; font-weight: 400; }
 .matches { display: grid; gap: .5rem; width: 100%; }
@@ -171,6 +171,12 @@ form.line { grid-template-columns: 1fr auto; align-items: end; gap: .5rem; max-w
 .ask .actions { flex-direction: row-reverse; justify-content: flex-start; }
 .ask .actions > * { height: 2.5rem; }
 .ask a { color: var(--ink); text-decoration: underline; text-underline-offset: .2em; }
+.ask select { width: 100%; max-width: none; height: 2.75rem; background-color: var(--lift2); }
+.ask fieldset { display: grid; max-height: 15rem; margin: 0; padding: 0; border: 0; overflow-y: auto; }
+.ask legend { padding: 0 0 .375rem; font-weight: 500; }
+.ask fieldset label { grid-template-columns: auto 1fr auto; align-items: center; gap: .75rem; min-height: 2.75rem; cursor: pointer; }
+.ask fieldset label + label { border-top: 1px solid var(--line); }
+.ask input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: 0; padding: 0; accent-color: var(--pink); }
 .qr { display: block; width: 14rem; max-width: 100%; margin: 0 auto; background: #fff; border-radius: .875rem; }
 .qr path { fill: #111012; shape-rendering: crispEdges; }
 .key { font-weight: 600; overflow-wrap: anywhere; user-select: all; }
@@ -227,6 +233,7 @@ form.line { grid-template-columns: 1fr auto; align-items: end; gap: .5rem; max-w
   .episode { gap: .875rem; }
   .sheet { padding: 1.5rem 1.25rem 4rem; }
   .list li { min-height: 4rem; }
+  .list li:has(button + button) > div { flex-basis: 100%; }
 }
 @media (min-width: 44.01rem) { .wall .search { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -21,6 +21,8 @@ pub struct Item {
     pub genres: str,
     pub collection: str,
     pub rating: f64,
+    /// It is -1 when nobody knows it.
+    pub age: i64 = -1,
 }
 
 @derive(std.Json, Eq, Show, web.Wire)
@@ -46,7 +48,18 @@ pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false, pub has_second: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool }
+pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool, pub age: i64 = -1, pub some: bool = false }
+
+/// See `limits.blood`.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Limits { pub age: i64, pub all: bool, pub libraries: Vec<Library> }
+
+/// An invitation that nobody used yet. `name` is the person who gets a new password.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct OpenInvite { pub id: i64, pub role: str, pub name: str, pub left: i64 }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
@@ -152,6 +165,9 @@ pub enum Ask {
     MyPin
     MyPassword
     Invite { code: str }
+    Limits { person: i64, name: str, limits: Limits }
+    /// The age that a film is for.
+    Age { item: i64, name: str, age: i64 }
     /// Asks for the password, before the page shows the picture for the authenticator app.
     Second
     /// Shows the picture, and asks for a code.
@@ -171,6 +187,8 @@ pub enum Job {
     Me
     People
     Devices
+    Invites
+    Limits { person: i64 }
     Details { id: i64 }
     Subtitles { id: i64 }
     Actor
@@ -202,6 +220,7 @@ pub struct State {
     pub me: Me
     pub people: Vec<Person>
     pub devices: Vec<Device>
+    pub invites: Vec<OpenInvite>
     /// The details and the subtitles are those of the video `about`.
     pub about: i64
     pub details: Details
@@ -337,6 +356,7 @@ pub fn facts_of(i: Item) -> Vec<str> {
         if genres.len() > 2 { genres.truncate(2) }
         if genres.len() > 0 { parts.push(std.text.join(genres, ", ")) }
     }
+    if i.age >= 0 { parts.push("${i.age}+") }
     if i.height >= 2000 { parts.push("4K") }
     parts
 }

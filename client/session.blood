@@ -82,12 +82,23 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.orders.push(.Focus)
             } else { s.account.note = move note }
         },
-        .Devices { devices } => { s.account.devices = move devices },
+        .Devices { devices, invites } => {
+            s.account.devices = move devices
+            s.account.invites = move invites
+        },
+        .Limits { id, limits } => {
+            // The person can leave the page while the server answers.
+            if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account {
+                s.account.limits = move limits
+                open_form(mut s, .Limits { id })
+            }
+        },
         .Done { deed, code } => {
             s.form = Form {}
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
             s.account.note = note_of(deed)
             s.account.code = move code
+            if deed is .Age { .. } { l.ask(.Home) }
             if deed is .Invite { guest, id } {
                 s.account.code_for = if find_person(s, id) is .Some(p) { "This code gives ${p.name} a new password." } else if guest { "This code adds a guest, who sees only themselves." } else { "This code adds a person to your home." }
                 s.pages.push(.Form { ask: .Invited })
@@ -315,6 +326,14 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Short => {
             l.ask(.Short)
+            .Nothing
+        },
+        .Limits { id } => {
+            l.ask(.Limits { id })
+            .Nothing
+        },
+        .CancelInvite { id } => {
+            l.ask(.Do { deed: .CancelInvite { id } })
             .Nothing
         },
         .SignOut { id } => {

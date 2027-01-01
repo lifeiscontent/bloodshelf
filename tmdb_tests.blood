@@ -15,7 +15,7 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         http.ClientStubCtrl.on_get("/t/p/w500/p.jpg", 200, "picture")
         http.ClientStubCtrl.on_get("/t/p/w1280/b.jpg", 200, "wide picture")
         http.ClientStubCtrl.on_get("/3/tv/7/season/1", 200, r#"{"episodes":[{"episode_number":1,"name":"First Light","overview":"A lamp."},{"episode_number":2,"name":"Dusk","overview":null}]}"#)
-        http.ClientStubCtrl.on_get("/3/tv/7", 200, r#"{"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg","genres":[{"id":1,"name":"Drama"},{"id":2,"name":"Crime"}],"vote_average":8.5,"created_by":[{"name":"Ada"}],"credits":{"cast":[{"name":"Tom","character":"Keeper"},{"name":"Eve","character":null}],"crew":[{"name":"Bob","job":"Editor"}]}}"#)
+        http.ClientStubCtrl.on_get("/3/tv/7", 200, r#"{"overview":"Theirs.","poster_path":"/p.jpg","backdrop_path":"/b.jpg","genres":[{"id":1,"name":"Drama"},{"id":2,"name":"Crime"}],"vote_average":8.5,"created_by":[{"name":"Ada"}],"credits":{"cast":[{"name":"Tom","character":"Keeper"},{"name":"Eve","character":null}],"crew":[{"name":"Bob","job":"Editor"}]},"content_ratings":{"results":[{"iso_3166_1":"NL","rating":"9"},{"iso_3166_1":"US","rating":"TV-14"}]}}"#)
         fill_from_tmdb("token")?
         // The catalogue keeps the names, thus the second look asks nothing.
         fill_from_tmdb("token")?
@@ -26,8 +26,8 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         let items = list_items(1)?
         assert items[0].episode_name == "First Light" && items[0].episode_plot == "A lamp."
         assert items[1].episode_name == "Dusk" && items[1].episode_plot == ""
-        assert items[1].genres == "Drama, Crime" && items[1].rating == 8.5
-        assert items_with("Tom")? == [items[0].id, items[1].id]
+        assert items[1].genres == "Drama, Crime" && items[1].rating == 8.5 && items[1].age == 14
+        assert items_with("Tom", 1)? == [items[0].id, items[1].id]
         assert sql"SELECT count(*) FROM tmdb".scalar<i64>()? == 1
         assert item_details(items[0].id, "/v/Pilot.Light.S01E01.mp4")? == Details { plot: "Theirs.", has_poster: true, has_backdrop: true, from_tmdb: true, makers: "Ada", actors: [Actor { name: "Tom", role: "Keeper" }, Actor { name: "Eve", role: "" }] }
         assert item_details(items[1].id, "/v/Pilot.Light.S01E02.mp4")?.plot == "Mine."

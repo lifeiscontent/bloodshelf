@@ -13,6 +13,10 @@ pub enum Question {
     Pin { id: i64 }
     Add
     Remove { id: i64 }
+    /// What a person can see.
+    Limits { id: i64 }
+    /// The age that a film is for.
+    Age { id: i64 }
     /// Shows the code of a new invitation.
     Invited
     /// Asks for the password, and then for a code of the authenticator app.
@@ -40,6 +44,9 @@ pub struct Account {
     pub second: NewSecond = NewSecond {},
     pub recovery: Vec<str> = [],
     pub devices: Vec<Device> = [],
+    pub invites: Vec<OpenInvite> = [],
+    /// The limits that the owner changes now.
+    pub limits: Limits = Limits {},
     /// The new device that the person signs in now.
     pub new: NewDevice = NewDevice {},
     /// The result of the last change.
@@ -58,6 +65,10 @@ pub enum Deed {
     Pin { id: i64, pin: str }
     Add { name: str }
     Remove { id: i64 }
+    Limit { id: i64, limits: Limits }
+    /// -1 is the age that TMDB gives.
+    Age { id: i64, age: i64 }
+    CancelInvite { id: i64 }
     /// `id` is the person who gets a new password, or 0 for a new person.
     Invite { guest: bool, id: i64 }
     SignOut { id: i64 }
@@ -73,7 +84,8 @@ priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden:
 
 priv fn asks_of(s: State, q: Question) -> Asks {
     let name = match q {
-        .Unlock { id } | .Pin { id } | .Remove { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
+        .Unlock { id } | .Pin { id } | .Remove { id } | .Limits { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
+        .Age { id } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         _ => "",
     }
     match q {
@@ -87,6 +99,8 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Pin { .. } => Asks { title: "PIN for $name", lead: "It has 4 to 8 digits.", button: "Save PIN", labels: ["New PIN"], hidden: true },
         .Add => Asks { title: "Add a person", lead: "They get their own watch positions. They need no password on the devices of your home.", button: "Add", labels: ["Name"], hidden: false },
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
+        .Limits { .. } => Asks { title: "What $name can see", lead: "With an age, they do not see a film whose age nobody knows. You can add the age on the page of the film.", button: "Save", labels: [], hidden: false },
+        .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
         .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bootleg, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
         .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
@@ -115,6 +129,8 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .Pin { id } => .Some(.Pin { id, pin: one }),
         .Add => .Some(.Add { name: one }),
         .Remove { id } => .Some(.Remove { id }),
+        .Limits { id } => .Some(.Limit { id, limits: s.account.limits.clone() }),
+        .Age { id } => .Some(.Age { id, age: s.account.limits.age }),
     }
 }
 
@@ -126,9 +142,11 @@ pub fn note_of(d: Deed) -> str {
         .Pin { pin, .. } => if pin.is_empty() { "The PIN is removed." } else { "The PIN is saved." },
         .Add { name } => "$name can watch now.",
         .Remove { .. } => "The person is removed.",
+        .Limit { .. } => "The limits are saved.",
+        .CancelInvite { .. } => "The invitation does not work now.",
         .NoSecond { .. } => "The second step is off.",
         .AddDevice { .. } => "The new device is signed in.",
-        .Invite { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .Invite { .. } | .Age { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -183,6 +201,13 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             if a.lead.len() > 0 { prose(mut v, "lead", a.lead, 14.5, QUIET) }
             if ask == .ConfirmSecond { draw_secret(mut v, s.account.second, wide - inside * 2.0) }
             if ask == .Recovery { draw_recovery(mut v, s.account.recovery) }
+            if ask is .Age { .. } { label(mut v, "ages-label", "Age"); draw_ages(mut v, "As TMDB says", [0, 6, 9, 12, 14, 16, 18], s.account.limits.age, wide - inside * 2.0) }
+            if ask is .Limits { .. } {
+                label(mut v, "ages-label", "Highest age")
+                draw_ages(mut v, "No limit", [6, 9, 12, 14, 16], s.account.limits.age, wide - inside * 2.0)
+                label(mut v, "libraries-label", "Libraries")
+                draw_libraries(mut v, s.account.limits.libraries)
+            }
             for n in 0..a.labels.len() {
                 let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
                 label(mut v, name, a.labels[n])
@@ -203,6 +228,33 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
         }
     }
     v.key(.Enter, ui.Mods {}, .Submit)
+}
+
+/// The ages to choose from. `now` is in the list, also when it is not one of `ages`.
+priv fn draw_ages(mut v: ui.View<Msg>, none: str, ages: [i64], now: i64, wide: f32) {
+    let all: Vec<Button> = [Button { text: none.clone(), msg: .Age { age: -1 }, on: now < 0 }]
+    if now >= 0 && !ages.any({ a => a == now }) { all.push(Button { text: "$now", msg: .Age { age: now }, on: true }) }
+    for a in ages { all.push(Button { text: "$a", msg: .Age { age: a }, on: a == now }) }
+    buttons(mut v, "ages", all, wide)
+}
+
+/// The libraries, with a mark at those that the person sees.
+priv fn draw_libraries(mut v: ui.View<Msg>, all: [Library]) {
+    let high = 44.0f32
+    // More than five of them move inside their own space.
+    v.scroll("libraries", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(all.len().to_f32(), 5.5) * high } }) { mut v =>
+        for n in 0..all.len() {
+            let l = all[n]
+            v.row_at("library", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: 8.0 }) }) { mut v =>
+                v.on_click(.See { n })
+                let name = if l.name == "/" { "Other films" } else { l.name.clone() }
+                v.describe_label("$name, ${if l.seen { "seen" } else { "not seen" }}")
+                icon(mut v, if l.seen { "checkmark.circle.fill" } else { "circle" }, 18.0, if l.seen { PINK } else { QUIET })
+                v.col("words", ui.Box { w: .Fill }) { mut v => write(mut v, "name", name, face(MEDIUM, 15.0), INK) }
+                write(mut v, "count", "${l.titles}", face(REGULAR, 14.0), QUIET)
+            }
+        }
+    }
 }
 
 /// A QR code. It is dark on light in all themes, because some cameras cannot read the opposite.
@@ -249,7 +301,8 @@ priv fn draw_recovery(mut v: ui.View<Msg>, codes: Vec<str>) {
     }
 }
 
-priv struct Button { text: str, msg: Msg }
+/// `on` marks the choice of the person.
+priv struct Button { text: str, msg: Msg, on: bool = false }
 
 /// Buttons beside each other. They go to a new line when there is no space.
 priv fn buttons(mut v: ui.View<Msg>, key: str, all: [Button], wide: f32) {
@@ -262,7 +315,7 @@ priv fn buttons(mut v: ui.View<Msg>, key: str, all: [Button], wide: f32) {
                 used += all[end].text.len().to_f32() * 7.2 + 30.0
                 end += 1
             }
-            v.row_ix(n, ui.Box { w: .Hug, gap: 6.0 }) { mut v => for i in n..end { let key = "button-$i"; button(mut v, key, all[i].text, .Small, all[i].msg.clone()) } }
+            v.row_ix(n, ui.Box { w: .Hug, gap: 6.0 }) { mut v => for i in n..end { let key = "button-$i"; button_as(mut v, key, "", all[i].text, if all[i].on { .Chosen } else { .Small }, .Hug, 32.0, all[i].msg.clone()) } }
             n = end
         }
     }
@@ -306,10 +359,17 @@ priv fn idle_text(seconds: i64) -> str {
     "Used ${(seconds + 43_200) / 86_400} days ago"
 }
 
+priv fn left_text(seconds: i64) -> str {
+    let (n, unit) = if seconds < 86_400 { (std.num.max(seconds / 3600, 1), "hour") } else { ((seconds + 43_200) / 86_400, "day") }
+    if n == 1 { "Works for 1 more $unit" } else { "Works for $n more ${unit}s" }
+}
+
 priv fn facts_of_person(p: Person) -> str {
     let out: Vec<str> = [if p.role == "owner" { "Owner" } else if p.role == "guest" { "Guest" } else { "In the home" }]
     if p.has_password { out.push("signs in with a password") }
     if p.has_pin { out.push("has a PIN") }
+    if p.age >= 0 { out.push("up to age ${p.age}") }
+    if p.some { out.push("some libraries") }
     std.text.join(out, ", ")
 }
 
@@ -317,6 +377,7 @@ priv fn person_buttons(s: State, p: Person) -> Vec<Button> {
     let out: Vec<Button> = []
     let signed = s.account.state == "in"
     if signed && p.id != s.me { out.push(Button { text: if p.has_password { "New password" } else { "Give a password" }, msg: .Do { order: .Invite { guest: p.role == "guest", id: p.id } } }) }
+    if signed && p.role != "owner" { out.push(Button { text: "Limits", msg: .Do { order: .Limits { id: p.id } } }) }
     if signed && !p.has_password {
         out.push(Button { text: if p.has_pin { "Change PIN" } else { "Set a PIN" }, msg: .Ask { ask: .Pin { id: p.id } } })
         if p.has_pin { out.push(Button { text: "Remove PIN", msg: .Do { order: .NoPin { id: p.id } } }) }
@@ -374,6 +435,8 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                     more.push(Button { text: "Invite a guest", msg: .Do { order: .Invite { guest: true, id: 0 } } })
                 }
                 buttons(mut v, "more", more, wide)
+                let open: Vec<Row> = [Row { name: if i.name.len() > 0 { "A new password for ${i.name}" } else if i.role == "guest" { "A guest" } else { "A person for your home" }, facts: left_text(i.left), all: [Button { text: "Cancel", msg: .Do { order: .CancelInvite { id: i.id } } }] } for i in s.account.invites]
+                if open.len() > 0 { panel(mut v, "Open invitations", open, wide, phone) }
             }
             if signed && s.account.has_password {
                 let pin: Vec<Button> = [Button { text: if s.account.has_pin { "Change" } else { "Add" }, msg: .Ask { ask: .MyPin } }]

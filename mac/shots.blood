@@ -14,6 +14,7 @@
 /// for a person. With `SHOTS_ADD`, it signs in the
 /// device that shows that code.
 /// With `SHOTS_FILMS`, it sends that film or that directory to the server.
+/// With `SHOTS_LIMITS`, the owner changes what the person 2 sees, and the age of the film.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bootleg_mac.shots
 
@@ -118,6 +119,23 @@ pub fn main() -> u8 {
                 bootleg_mac.Step { seconds: 5.0, shot: "$dir/films-away.png" },
                 bootleg_mac.Step { seconds: 30.0, shot: "$dir/films-done.png", msg: .Some(.Library) },
                 bootleg_mac.Step { seconds: 4.0, shot: "$dir/films-library.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_LIMITS") is .Some(_) {
+            for step in [
+                bootleg_mac.Step { seconds: 2.0, msg: .Some(.Account) },
+                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .Invite { guest: true, id: 0 } }) },
+                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/limits-account.png", msg: .Some(.Do { order: .Limits { id: 2 } }) },
+                bootleg_mac.Step { seconds: 1.0, shot: "$dir/limits.png", msg: .Some(.See { n: 1 }) },
+                bootleg_mac.Step { seconds: 0.1, msg: .Some(.Age { age: 12 }) },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/limits-new.png", msg: .Some(.Submit) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/limits-saved.png", wheel: 600.0 },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/limits-invites.png", msg: .Some(.Back) },
+                bootleg_mac.Step { seconds: 1.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bootleg_mac.Step { seconds: 1.5, shot: "$dir/age-film.png", msg: .Some(.Ask { ask: .Age { id: film ?? 0 } }) },
+                bootleg_mac.Step { seconds: 0.2, msg: .Some(.Age { age: 9 }) },
+                bootleg_mac.Step { seconds: 0.5, shot: "$dir/age.png", msg: .Some(.Submit) },
+                bootleg_mac.Step { seconds: 2.0, shot: "$dir/age-saved.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
             for step in [

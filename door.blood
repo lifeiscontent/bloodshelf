@@ -39,24 +39,25 @@ priv struct NewInvite { role: str = "home", person: i64 = 0 }
 priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false, has_second: bool = false }
 
 /// A person in the list. `need` is what this device must send to change to them: `nothing`, `pin`,
-/// `password` or `never`.
+/// `password` or `never`. `age` is the highest age, or -1. `some` is true when they do not see each library.
 @derive(std.Json)
-priv struct Face { id: i64, name: str, role: str, need: str, has_password: bool, has_pin: bool }
+priv struct Face { id: i64, name: str, role: str, need: str, has_password: bool, has_pin: bool, age: i64, some: bool }
 
 @derive(sql.Row)
-priv struct FaceRow { id: i64, name: str, role: str, has_password: bool, has_pin: bool }
+priv struct FaceRow { id: i64, name: str, role: str, has_password: bool, has_pin: bool, age_limit: i64, some: bool }
 
 priv fn faces(v: Visitor) -> Vec<Face> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, name, role, password <> '' AS has_password, pin <> '' AS has_pin FROM people ORDER BY id".query_as<FaceRow>()?
+    let rows = sql"SELECT id, name, role, password <> '' AS has_password, pin <> '' AS has_pin, age_limit, sees <> '' AS some FROM people ORDER BY id".query_as<FaceRow>()?
     let account_role = "guest"
     for r in rows { if r.id == v.account { account_role = r.role.clone() } }
+    let limited = is_limited(v.person)?
     let out: Vec<Face> = []
     for r in rows {
-        let need = if v.device == 0 { Need.Nothing } else { need_for(v.account, account_role, r.id, r.role, Locks { password: r.has_password, pin: r.has_pin }) }
+        let need = if v.device == 0 { Need.Nothing } else { need_for(v.account, account_role, r.id, r.role, Locks { password: r.has_password, pin: r.has_pin }, limited) }
         // Only the owner sees the guests.
         if need == .Never && v.role != "owner" { continue }
         let word = match need { .Nothing => "nothing", .Pin => "pin", .Password => "password", .Never => "never" }
-        out.push(Face { id: r.id, name: r.name.clone(), role: r.role.clone(), need: word.clone(), has_password: r.has_password, has_pin: r.has_pin })
+        out.push(Face { id: r.id, name: r.name.clone(), role: r.role.clone(), need: word.clone(), has_password: r.has_password, has_pin: r.has_pin, age: r.age_limit, some: r.some })
     }
     out
 }

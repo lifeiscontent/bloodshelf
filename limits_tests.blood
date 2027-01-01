@@ -1,0 +1,73 @@
+namespace bootleg
+
+priv fn put_video(path: str, title: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO items(path, title, duration_ms, width, height, video_codec, audio_codec, folder) VALUES($path, $title, 60000, 640, 360, 'h264', 'aac', ${folder_of("/v", path)})".exec()?
+}
+
+priv fn titles_for(person: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let names: Vec<str> = [i.title.clone() for i in list_items(person)?]
+    std.text.join(names, " ")
+}
+
+test "ratings of different countries become ages" {
+    let known = [("G", 0i64), ("PG", 8), ("PG-13", 13), ("R", 17), ("NC-17", 17), ("TV-Y7", 7), ("TV-14", 14), ("TV-MA", 17), ("12A", 12), ("FSK 16", 16), ("0", 0), ("18+", 18)]
+    for k in known { assert age_of_rating(k.0) == .Some(k.1) }
+    for none in ["", "NR", "1999"] { assert age_of_rating(none) is .None }
+}
+
+test "a person with limits cannot see or play the other films, and cannot go around the limits" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        for (path, title) in [("/v/Kids/a.mp4", "Ant"), ("/v/Kids/b.mp4", "Bee"), ("/v/Cat/c.mp4", "Cat"), ("/v/d.mp4", "Dog"), ("/v/Late/e.mp4", "Eel"), ("/v/Late/f.mp4", "Fox")] { put_video(path, title)? }
+        put_video("/v/gone.mp4", "Gnu")?
+        let _ = sql"UPDATE items SET missing = 1 WHERE title = 'Gnu'".exec()?
+        let _ = sql"INSERT INTO ages(work, age) VALUES('movie|ant|0', 6), ('movie|cat|0', 6), ('movie|dog|0', 16), ('movie|eel|0', 6)".exec()?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        let at = "/api/people/${kid.id}/limits"
+
+        // A directory with one film is not a library.
+        let first = std.json.decode_bytes<Limits>(s.call(ask(.Get, at, ada, "")).body)?
+        assert first == (Limits { age: -1, all: true, libraries: [Library { name: "Kids", titles: 2, seen: true }, Library { name: "Late", titles: 2, seen: true }, Library { name: "/", titles: 2, seen: true }] })
+        assert titles_for(kid.id)? == "Ant Bee Cat Dog Eel Fox"
+
+        // Nobody knows the age of Bee and Fox.
+        assert s.call(ask(.Put, at, ada, "{\"age\":12,\"all\":true}")).status == 204
+        assert titles_for(kid.id)? == "Ant Cat Eel"
+        assert s.call(ask(.Put, at, ada, "{\"age\":12,\"all\":false,\"sees\":[\"Kids\",\"/\"]}")).status == 204
+        assert titles_for(kid.id)? == "Ant Cat"
+        let fox = list_items(1)?[5].id
+        assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":6}")).status == 204
+        assert titles_for(kid.id)? == "Ant Cat"
+
+        // The kid watches on the device of Ada.
+        assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
+        for path in ["/media/$fox", "/media/$fox/film.m3u8", "/media/$fox/picture/0", "/media/$fox/poster", "/api/items/$fox/details", "/api/items/$fox/stream"] { assert s.call(ask(.Get, path, ada, "")).status == 404 }
+        assert s.call(ask(.Put, "/api/items/$fox/position", ada, "{\"position_ms\":9}")).status == 404
+        assert s.call(ask(.Put, at, ada, "{\"age\":-1,\"all\":true}")).status == 403
+        assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":0}")).status == 403
+        assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1}")).status == 403
+        assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1,\"secret\":\"$PASSWORD\"}")).status == 204
+        assert titles_for(1)? == "Ant Bee Cat Dog Eel Fox"
+        assert s.call(ask(.Put, "/api/people/1/limits", ada, "{\"age\":6}")).status == 409
+    }
+}
+
+test "the owner sees the open invitations, and one that is cancelled does not work" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
+        open_library()?
+        let .Some(ada) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        let _ = invite("home", kid.id)?
+        let code = invite("guest", 0)?
+        let open = open_invites()?
+        assert open.len() == 2 && open[0].role == "guest" && open[1].name == "Kid" && open[0].left > INVITE_SECONDS - 60
+        assert sql"DELETE FROM invites WHERE id = ${open[0].id}".exec()? == 1
+        assert join(code, Newcomer { name: "Gus", password: "a second password" })? is .Refused { .. }
+        assert ada.role == "owner"
+    }
+}

@@ -4,6 +4,8 @@ namespace bootleg_client
 /// Each film has its own place, thus a new page starts at the top.
 pub fn details_place(id: i64) -> ui.Id { ui.key("root").child("details-$id") }
 
+priv fn age_word(i: Item) -> str { if i.age < 0 { "Add an age" } else { "Wrong age?" } }
+
 priv fn is_owner(s: State) -> bool { s.account.role == "owner" }
 
 priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
@@ -32,7 +34,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         }
         draw_credits(mut v, s, i, size)
         if show is .Some(x) { draw_episodes(mut v, s, x, size) } else { draw_beside(mut v, s, i, size) }
-        if phone && is_owner(s) { v.row("fix-place", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => button(mut v, "fix", "Wrong title?", .Small, .Fix { id }) } }
+        if phone && is_owner(s) { v.row("fix-place", ui.Box { gap: 6.0, pad: insets(side, 28.0, side, 0.0) }) { mut v => button(mut v, "fix", "Wrong title?", .Small, .Fix { id }); button(mut v, "age", age_word(i), .Small, .Ask { ask: .Age { id } }) } }
         if about_of(s, id).from_tmdb {
             v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
         }
@@ -48,7 +50,7 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
         v.row("row", ui.Box { gap: 8.0 }) { mut v =>
             if !phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Hug, high, .Play { id: play.id, fresh: false }) }
             if play.resume_ms > 0 { button_as(mut v, "again", "", "Start over", .Other, if phone { .Fill } else { .Hug }, high, .Play { id: play.id, fresh: true }) }
-            if is_owner(s) && !phone { button_as(mut v, "fix", "", "Wrong title?", .Other, .Hug, high, .Fix { id: i.id }) }
+            if is_owner(s) && !phone { button_as(mut v, "fix", "", "Wrong title?", .Other, .Hug, high, .Fix { id: i.id }); button_as(mut v, "age", "", age_word(i), .Other, .Hug, high, .Ask { ask: .Age { id: i.id } }) }
         }
     }
 }

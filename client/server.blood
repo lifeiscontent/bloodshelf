@@ -19,6 +19,8 @@ pub struct Item {
     pub genres: str,
     pub collection: str,
     pub rating: f64,
+    /// It is -1 when nobody knows it.
+    pub age: i64 = -1,
 }
 
 @derive(std.Json, Eq, Show)
@@ -50,7 +52,28 @@ pub struct Person {
     pub role: str = "home",
     pub has_password: bool = false,
     pub has_pin: bool = false,
+    /// The highest age that they can see, or -1.
+    pub age: i64 = -1,
+    /// They do not see each library.
+    pub some: bool = false,
 }
+
+@derive(std.Json, Eq, Show)
+pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
+
+/// What a person can see. `age` is -1 when they have no limit.
+@derive(std.Json, Eq, Show)
+pub struct Limits { pub age: i64 = -1, pub libraries: Vec<Library> = [] }
+
+@derive(std.Json)
+priv struct NewLimits { age: i64, all: bool, sees: Vec<str> }
+
+@derive(std.Json, Copy)
+priv struct NewAge { age: i64 }
+
+/// An invitation that nobody used yet. `name` is the person who gets a new password. `left` is in seconds.
+@derive(std.Json, Eq, Show)
+pub struct OpenInvite { pub id: i64, pub role: str, pub name: str, pub left: i64 }
 
 /// A device that a person signed in on. `idle` is the time since its last use, in seconds.
 @derive(std.Json, Eq, Show)
@@ -168,6 +191,8 @@ pub enum Ask {
     /// Changes the accounts.
     Do { deed: Deed }
     Devices
+    /// Asks what a person can see.
+    Limits { id: i64 }
     /// Changes the person who watches. `secret` is their PIN or password.
     Change { id: i64, secret: str }
     /// Signs this device out.
@@ -193,7 +218,9 @@ pub enum Ask {
 pub enum Answer {
     Home { home: Home }
     People { people: Vec<Person>, me: Me }
-    Devices { devices: Vec<Device> }
+    /// Only the owner gets invitations.
+    Devices { devices: Vec<Device>, invites: Vec<OpenInvite> }
+    Limits { id: i64, limits: Limits }
     /// `code` is the code of a new invitation.
     Done { deed: Deed, code: str }
     Welcome { cookie: str }
@@ -262,6 +289,10 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Add { name } => http.ClientRequest.post("$at/api/people").with_json_body(std.json.encode(NewName { name: name.clone() })),
         .Remove { id } => http.ClientRequest.delete("$at/api/people/$id"),
         .Invite { guest, id } => http.ClientRequest.post("$at/api/invites").with_json_body(std.json.encode(NewInvite { role: if guest { "guest" } else { "home" }, person: id })),
+        // A person who sees all libraries also sees the new ones.
+        .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
+        .Age { id, age } => http.ClientRequest.put("$at/api/items/$id/age").with_json_body(std.json.encode(NewAge { age })),
+        .CancelInvite { id } => http.ClientRequest.delete("$at/api/invites/$id"),
         .SignOut { id } => http.ClientRequest.delete("$at/api/devices/$id"),
         .StartSecond { password } => http.ClientRequest.post("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
         .FinishSecond { code } => http.ClientRequest.put("$at/api/me/second").with_json_body(std.json.encode(SecondStep { password: "", code: code.clone() })),
@@ -425,7 +456,12 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
     match a {
         .Home => .Some(home(to)?),
         .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
-        .Devices => .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()? }),
+        .Devices => {
+            let res = send(to, http.ClientRequest.get("${to.address}/api/invites"))?
+            let invites: Vec<OpenInvite> = if res.status == 200 { res.json<Vec<OpenInvite>>()? } else { [] }
+            .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()?, invites })
+        },
+        .Limits { id } => .Some(.Limits { id, limits: get(to, "/api/people/$id/limits")?.json<Limits>()? }),
         .Do { deed } => .Some(do_deed(to, deed)?),
         .Enter { way, code, name, password } => .Some(enter(to, way, code, name, password)?),
         .Send { path, name, size, from, pause } => {

@@ -53,7 +53,7 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 ## Names of files
 
-Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. This product uses the TMDB API but is not endorsed or certified by TMDB.
+Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## What it does
 
@@ -66,6 +66,7 @@ Bootleg reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses 
 - It finds new and removed files while it runs.
 - The Mac app copies films to a server on a different computer. A copy continues after the connection was gone.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
+- The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the films directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
 - A new device can sign in without a password. It shows a short code, and you type the code on a device where you are signed in.
 - A PIN keeps the people of a shared device apart. Each person sees their devices and can sign them out.

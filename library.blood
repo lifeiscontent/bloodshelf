@@ -105,6 +105,8 @@ pub struct Item {
     pub collection: str = "",
     /// From 0 to 10. It is 0 when nobody knows it.
     pub rating: f64 = 0.0,
+    /// The youngest age that the film is for. It is -1 when nobody knows it.
+    pub age: i64 = -1,
 }
 
 @derive(Eq, Show, Copy)
@@ -135,6 +137,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 9, name: "accounts", up: ACCOUNTS.clone() },
         sql.Migration { version: 10, name: "second", up: SECOND.clone() },
         sql.Migration { version: 11, name: "waiting", up: WAITING.clone() },
+        sql.Migration { version: 12, name: "limits", up: LIMITS.clone() },
     ]
 }
 
@@ -168,15 +171,15 @@ priv fn probe_path(path: str) -> MediaInfo needs { std.sys.Fs } fails { BadMedia
     probe_mp4(fd, stat.len)?
 }
 
-priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str) needs { sql.Db } fails { sql.Error } {
+priv fn add_file(path: str, name: str, m: MediaInfo, stamp: str, folder: str) needs { sql.Db } fails { sql.Error } {
     let p = parse_name(stem(name))
     // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
     let _ = sql"""
-        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp)
-        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp)
+        INSERT INTO items(path, title, year, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp, folder)
+        VALUES(${path}, ${p.title}, ${p.year}, ${p.season}, ${p.episode}, ${m.duration_ms}, ${m.width}, ${m.height}, ${m.video_codec}, ${m.audio_codec}, $stamp, $folder)
         ON CONFLICT(path) DO UPDATE SET title = excluded.title, year = excluded.year, season = excluded.season,
         episode = excluded.episode, duration_ms = excluded.duration_ms, width = excluded.width, height = excluded.height,
-        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, missing = 0
+        video_codec = excluded.video_codec, audio_codec = excluded.audio_codec, stamp = excluded.stamp, folder = excluded.folder, missing = 0
         """.exec()?
 }
 
@@ -187,7 +190,7 @@ pub fn file_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 @derive(sql.Row)
-priv struct KnownFile { id: i64, path: str, stamp: str, missing: bool }
+priv struct KnownFile { id: i64, path: str, stamp: str, folder: str, missing: bool }
 
 /// Finds `path` in `known`, which has the order of the path.
 priv fn find_known(known: [KnownFile], path: str) -> Option<u64> {
@@ -208,7 +211,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
     let report = ScanReport {}
     // Read the root first. If this fails, the catalogue does not change.
     let _ = std.sys.Fs.list(root)?
-    let known = sql"SELECT id, path, stamp, missing FROM items ORDER BY path".query_as<KnownFile>()?
+    let known = sql"SELECT id, path, stamp, folder, missing FROM items ORDER BY path".query_as<KnownFile>()?
     let present: Vec<bool> = Vec.filled(known.len(), false)
     let closed: Vec<str> = []
     let dirs: Vec<str> = [root.clone()]
@@ -236,12 +239,13 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
                 continue
             }
             let at = find_known(known, path)
+            let folder = folder_of(root, path)
             let stamp = file_stamp(path) ?? ""
             if at is .Some(n) && stamp.len() > 0 && known[n].stamp == stamp {
                 present[n] = true
                 report.found += 1
-                if known[n].missing {
-                    let _ = sql"UPDATE items SET missing = 0 WHERE id = ${known[n].id}".exec()?
+                if known[n].missing || known[n].folder != folder {
+                    let _ = sql"UPDATE items SET missing = 0, folder = $folder WHERE id = ${known[n].id}".exec()?
                     report.changed += 1
                 }
                 continue
@@ -260,7 +264,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
                     continue
                 },
             }
-            add_file(path, e.name, info, stamp)?
+            add_file(path, e.name, info, stamp, folder)?
             if at is .Some(n) { present[n] = true }
             report.found += 1
             report.changed += 1
@@ -274,15 +278,15 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
     report
 }
 
-/// Lists the library with the positions of `person`.
+/// Lists what `person` can see, with their positions.
 pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         (path LIKE '%.mkv' OR path LIKE '%.webm' OR audio_codec IN ('ac3', 'eac3')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
         COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,
-        COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating
-        FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person
+        COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age
+        FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
         LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)
         WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, items.season, items.episode
@@ -299,7 +303,10 @@ pub fn largest_film(codec: str) -> Option<str> needs { sql.Db } fails { sql.Erro
     sql"SELECT path FROM items WHERE video_codec = $codec AND missing = 0 ORDER BY width * height DESC, id LIMIT 1".scalar_opt<str>()?
 }
 
-pub fn item_path(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+/// The result is `None` when `person` cannot see the item.
+pub fn item_path(id: i64, person: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    // The view is slow for one item of a large library, and a page with posters asks for many.
+    if is_limited(person)? && sql"SELECT COUNT(*) FROM shown WHERE item = $id AND person = $person".scalar<i64>()? == 0 { return .None }
     sql"SELECT path FROM items WHERE id = $id AND missing = 0".scalar_opt<str>()?
 }
 

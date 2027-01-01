@@ -69,20 +69,23 @@ priv enum Kind {
     Other
     /// In a row of a list.
     Small
+    /// A small one that the person chose.
+    Chosen
 }
 
 priv fn button_as(mut v: ui.View<Msg>, key: str, symbol: str, text: str, kind: Kind, w: ui.Sizing, h: f32, move msg: Msg) {
-    let main = kind == .Main
+    let main = kind == .Main || kind == .Chosen
+    let small = kind == .Small || kind == .Chosen
     let st = v.style(ui.Style {
-        overlay: true, blocks_input: false, radius: if kind == .Small { 8.0 } else { h * 0.27 }, bg: .Some(if main { INK } else { VEIL }),
+        overlay: true, blocks_input: false, radius: if small { 8.0 } else { h * 0.27 }, bg: .Some(if main { INK } else { VEIL }),
         hover_bg: .Some(if main { ui.Color.srgb(255, 255, 255, 1.0) } else { VEIL2 }), pressed_bg: .Some(if main { TEXT } else { VEIL2 }),
     })
     let ink = if main { GROUND } else { INK }
-    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(if kind == .Small { 12.0 } else { 16.0 }, 0.0), style: st }) { mut v =>
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(if small { 12.0 } else { 16.0 }, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(text)
         if symbol.len() > 0 { icon(mut v, symbol, 13.0, ink) }
-        write(mut v, "text", text, face(BOLD, if kind == .Small { 13.0 } else { 15.0 }), ink)
+        write(mut v, "text", text, face(BOLD, if small { 13.0 } else { 15.0 }), ink)
     }
 }
 

@@ -127,7 +127,7 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-        if owner { draw_people(s, mut v) }
+        if owner { draw_people(s, mut v); draw_invites(s, mut v) }
         if s.props.state == "in" { draw_safety(s, mut v) }
     }
 }
@@ -139,10 +139,11 @@ priv fn draw_people(s: State, mut v: web.View<Msg>) {
             let key = "r${p.id}"; v.li(key: key) { v =>
                 v.div { v =>
                     v.span(class: "name") { v => v.text(p.name) }
-                    v.span(class: "facts") { v => v.text(if s.props.state == "open" { "" } else if p.has_password { word_of(p.role) } else { "${word_of(p.role)}, without a password" }) }
+                    v.span(class: "facts") { v => v.text(if s.props.state == "open" { "" } else { std.text.join(facts_of_person(p), ", ") }) }
                 }
                 if p.role == "owner" { return }
                 if s.props.state == "in" {
+                    let can = "What ${p.name} can see"; v.button("limits", "Limits", .Limits(p.id), class: "small", label: can, disabled: s.is_busy())
                     if !p.has_password { v.button("pin", if p.has_pin { "Change PIN" } else { "Add a PIN" }, .Open(.PinOf { person: p.id, name: p.name.clone() }), class: "small") }
                     v.button("link", if p.has_password { "New password" } else { "Invite" }, .Invite { role: p.role.clone(), person: p.id }, class: "small", disabled: s.is_busy())
                 }
@@ -156,6 +157,49 @@ priv fn draw_people(s: State, mut v: web.View<Msg>) {
         if s.props.state == "in" {
             v.button("invite-home", "Invite someone in this home", .Invite { role: "home", person: 0 }, class: "plain", disabled: s.is_busy())
             v.button("invite-guest", "Invite a guest", .Invite { role: "guest", person: 0 }, class: "plain", disabled: s.is_busy())
+        }
+    }
+}
+
+/// The invitations that nobody used yet.
+priv fn draw_invites(s: State, mut v: web.View<Msg>) {
+    if s.invites.is_empty() { return }
+    v.h2 { v => v.text("Open invitations") }
+    v.ul(class: "list") { v =>
+        for i in s.invites {
+            let key = "i${i.id}"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(if i.name.len() > 0 { "A new password for ${i.name}" } else if i.role == "guest" { "A guest" } else { "A person in this home" }) }
+                    v.span(class: "facts") { v => v.text(left_words(i.left)) }
+                }
+                v.button("cancel", "Cancel", .CancelInvite(i.id), class: "small", label: "Cancel this invitation", disabled: s.is_busy())
+            }
+        }
+    }
+}
+
+priv fn left_words(seconds: i64) -> str {
+    let (n, unit) = if seconds < 86_400 { (std.num.max(seconds / 3600, 1), "hour") } else { ((seconds + 43_200) / 86_400, "day") }
+    if n == 1 { "Works for 1 more $unit" } else { "Works for $n more ${unit}s" }
+}
+
+priv fn facts_of_person(p: Person) -> Vec<str> {
+    let out: Vec<str> = [word_of(p.role)]
+    if !p.has_password { out.push("without a password") }
+    if p.age >= 0 { out.push("up to age ${p.age}") }
+    if p.some { out.push("some libraries") }
+    out
+}
+
+/// A choice between ages. `now` is in the list, also when it is not one of `ages`.
+priv fn draw_ages(mut v: web.View<Msg>, label: str, none: str, ages: [i64], now: i64) {
+    v.label { v =>
+        v.text(label)
+        v.select { v =>
+            v.attr("name", "age")
+            v.option("-1", none, now < 0)
+            if now >= 0 && !ages.any({ a => a == now }) { let text = "$now"; v.option(text, text, true) }
+            for a in ages { let text = "$a"; v.option(text, text, a == now) }
         }
     }
 }
@@ -235,6 +279,28 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.p { v => v.text("Open Bootleg on the other device, and enter this code. It works one time.") }
                     v.p(class: "code") { v => v.text(code) }
                     "Done"
+                },
+                .Limits { name, limits, .. } => {
+                    v.h2 { v => v.text("What $name can see") }
+                    draw_ages(mut v, "Highest age", "No limit", [6, 9, 12, 14, 16], limits.age)
+                    v.p(class: "hint") { v => v.text("With a limit, $name does not see a film whose age nobody knows. You can add the age on the page of the film.") }
+                    v.el("fieldset") { v =>
+                        v.el("legend") { v => v.text("Libraries") }
+                        for l in limits.libraries {
+                            v.label(key: l.name) { v =>
+                                v.el("input") { v => v.attr("type", "checkbox"); v.attr("name", "see"); v.attr("value", l.name); if l.seen { v.attr("checked", "") } }
+                                v.span(class: "name") { v => v.text(if l.name == "/" { "Other films" } else { l.name.clone() }) }
+                                v.span(class: "facts") { v => v.text("${l.titles}") }
+                            }
+                        }
+                    }
+                    "Save"
+                },
+                .Age { name, age, .. } => {
+                    v.h2 { v => v.text("The age for $name") }
+                    v.p { v => v.text("People with a lower limit do not see it.") }
+                    draw_ages(mut v, "Age", "As TMDB says", [0, 6, 9, 12, 14, 16, 18], age)
+                    "Save"
                 },
                 .Second => {
                     v.h2 { v => v.text("Add a second step") }

@@ -332,11 +332,12 @@ pub fn join(code: str, who: Newcomer) -> Entry needs { sql.Db, std.sys.Clock, st
 priv struct Locks { password: bool, pin: bool }
 
 /// Tells what a device of `account` must send to change to a person. Without this rule, a person in the
-/// home can become the owner on their own device.
-priv fn need_for(account: i64, account_role: str, id: i64, role: str, has: Locks) -> Need {
+/// home can become the owner on their own device. `limited` is true when the person who watches now has limits:
+/// then they also need the password of the person who signed in.
+priv fn need_for(account: i64, account_role: str, id: i64, role: str, has: Locks, limited: bool) -> Need {
     if id != account && (role == "guest" || account_role == "guest") { return .Never }
     if has.pin { return .Pin }
-    if has.password && id != account { .Password } else { .Nothing }
+    if has.password && (id != account || limited) { .Password } else { .Nothing }
 }
 
 priv fn name_of_person(id: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT name FROM people WHERE id = $id".scalar_opt<str>()? ?? "" }
@@ -348,7 +349,7 @@ pub fn change_person(v: Visitor, id: i64, secret: str) -> Entry needs { sql.Db, 
         return .Welcome { cookie: http.Cookie.format(PERSON_COOKIE, "$id", http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: Guard.is_secure() }) ?? "" }
     }
     let account_role = if secrets_of(v.account)? is .Some(a) { a.role.clone() } else { "guest" }
-    let need = need_for(v.account, account_role, id, to.role, Locks { password: to.password.len() > 0, pin: to.pin.len() > 0 })
+    let need = need_for(v.account, account_role, id, to.role, Locks { password: to.password.len() > 0, pin: to.pin.len() > 0 }, is_limited(v.person)?)
     if need == .Never { return .Refused { reason: "This device cannot change to this person." } }
     // A PIN or a password must not go around the second step.
     if id != v.account && has_second(id)? { return .Refused { reason: "${name_of_person(id)?} uses a second step. Sign out, then sign in as them." } }
