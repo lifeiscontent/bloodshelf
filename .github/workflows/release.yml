@@ -3,10 +3,10 @@ name: Release
 # Builds, signs, notarizes and publishes Bloodshelf from one commit of main. The jobs are split as in
 # Switchblade:
 #
-# - build-macos, build-linux and verify-macos run the code of the repository. They have no environment
-#   and no secrets.
-# - sign-macos runs in the environment "release", which only main can use. It checks out only
-#   .github/release/ and runs only those scripts, on an app that it treats as data.
+# - build-macos, build-ios, build-linux and verify-macos run the code of the repository. They have no
+#   environment and no secrets.
+# - sign-macos and ios run in the environment "release", which only main can use. They check out only
+#   .github/release/ and run only those scripts, on an app that they treat as data.
 # - each artifact has a SHA256SUMS. The job that made it reports the digest of that file, and each job
 #   that downloads the artifact checks it.
 #
@@ -88,6 +88,32 @@ jobs:
           name: build-macos-arm64
           path: ${{ runner.temp }}/macos
 
+  build-ios:
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
+      BLOODSHELF_BUILD_NUMBER: ${{ needs.plan.outputs.build-number }}
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood
+        run: bash scripts/install-toolchain.sh
+      - name: Build the app for iPhone and iPad
+        run: |
+          sh scripts/bundle-ios.sh "$RUNNER_TEMP/app" phone
+          mkdir "$RUNNER_TEMP/ios"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/app/Bloodshelf.app" "$RUNNER_TEMP/ios/Bloodshelf.app.zip"
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-ios
+          path: ${{ runner.temp }}/ios
+
   build-linux:
     needs: plan
     strategy:
@@ -124,7 +150,7 @@ jobs:
         run: echo "digest-${{ matrix.cpu }}=${{ steps.upload.outputs.digest }}" >> "$GITHUB_OUTPUT"
 
   sign-macos:
-    needs: [plan, build-macos]
+    needs: [plan, build-macos, build-ios]
     runs-on: macos-26
     timeout-minutes: 90
     environment: release
@@ -180,6 +206,47 @@ jobs:
       - run: bash scripts/verify-mac.sh "$RUNNER_TEMP/in/sign-macos"
         env:
           BLOODSHELF_VERSION: ${{ needs.plan.outputs.version }}
+
+  # Apple checks the app for iPhone and iPad. A stable run also sends it to TestFlight. This job starts
+  # together with sign-macos, thus one approval is sufficient for both.
+  ios:
+    name: TestFlight
+    needs: [plan, build-ios, build-macos]
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: release
+    steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: build-ios
+          digests: build-ios=${{ needs.build-ios.outputs.digest }}
+      - name: Import the certificate, the profile and the store key
+        env:
+          APPLE_DISTRIBUTION_CERTIFICATE: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE }}
+          APPLE_IOS_PROFILE: ${{ vars.APPLE_IOS_PROFILE }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+        run: bash .github/release/ios-credentials.sh "$RUNNER_TEMP/credentials"
+      - name: Sign
+        run: |
+          /usr/bin/ditto -x -k "$RUNNER_TEMP/in/build-ios/Bloodshelf.app.zip" "$RUNNER_TEMP/unpacked"
+          bash .github/release/sign-ios.sh "$RUNNER_TEMP/unpacked/Bloodshelf.app" "$BLOODSHELF_IOS_PROFILE" "$RUNNER_TEMP/out"
+      - name: Send to Apple
+        env:
+          BLOODSHELF_STORE_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          BLOODSHELF_STORE_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+          CHANNEL: ${{ inputs.channel }}
+        run: bash .github/release/send-ios.sh "$RUNNER_TEMP/out" "$CHANNEL"
+      - name: Remove the credentials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/credentials/distribution.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/credentials"
 
   github:
     name: Tag and GitHub release

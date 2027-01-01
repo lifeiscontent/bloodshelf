@@ -8,7 +8,15 @@ kind=${2:-simulator}
 cd "$(dirname "$0")/../ios"
 version=${BLOODSHELF_VERSION:-$(cat ../VERSION)}
 app="$to/Bloodshelf.app"
-ui=${BLOOD_UI:-$HOME/GitHub/anomalyco/blood/pkg/ui}
+# The toolchain does not contain the Objective-C files of pkg/ui, thus they come from the same version of Blood.
+. ../scripts/toolchain.sh
+ui="$(cd .. && pwd)/.toolchain/source-$BLOOD_TAG/pkg/ui"
+if [ ! -d "$ui" ]; then
+    source=${ui%/pkg/ui}
+    rm -rf "$source"
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$BLOOD_TAG" --filter blob:none --sparse https://github.com/anomalyco/blood "$source"
+    git -C "$source" sparse-checkout set pkg/ui
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ "$kind" = phone ]; then
@@ -51,6 +59,7 @@ cat >"$app/Info.plist" <<PLIST
 <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
 <key>MinimumOSVersion</key><string>17.4</string>
 <key>LSRequiresIPhoneOS</key><true/>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UILaunchScreen</key><dict/>
 <key>UIAppFonts</key><array><string>BloodshelfTitle-Bold.ttf</string><string>BloodshelfText-Bold.ttf</string><string>BloodshelfText-Medium.ttf</string><string>BloodshelfText-Regular.ttf</string></array>
