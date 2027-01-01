@@ -2,7 +2,7 @@
 /// the server must not have.
 Package {
     name: "bootleg_e2e"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "bloodwright", source: .Git { url: "https://github.com/collective-sw/bloodwright.git", tag: "v0.1.2", path: "bloodwright" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -1,7 +1,7 @@
 /// The media server, and its apps.
 Workspace {
     members: [".", "client", "mac", "ios", "web", "web/wasm"]
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     grants: [
         // The AAC encoder uses only its types, but the package can also read files.
         Grant { via: ["aacenc", "mp4read"], source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", path: "mp4read" }, caps: [.Fs] }

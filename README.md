@@ -25,7 +25,7 @@ The server gets new versions each night. When a new version does not start, the 
 
 ## Start the server without the app
 
-You need Blood 0.0.29 on macOS or Linux. `scripts/install-toolchain.sh` puts that version in `.toolchain/`. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
+You need Blood 0.0.30 on macOS or Linux. `scripts/install-toolchain.sh` puts that version in `.toolchain/`. To build the web app, you also need LLVM with `wasm-ld`: on a Mac, run `brew install llvm lld`.
 
 ```
 sh scripts/build.sh

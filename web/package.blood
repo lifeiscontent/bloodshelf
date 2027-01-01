@@ -3,6 +3,6 @@ Package {
     name: "bootleg_web"
     caps: []
     deps: [
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6584f92cfdea503d8c436a8d6c6c21040738aab4", path: "pkg/web" }, caps: [] }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web" }, caps: [] }
     ]
 }
