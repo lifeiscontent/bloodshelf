@@ -1,7 +1,7 @@
 /// Sends the HTTP requests of `run.sh`.
 Package {
     name: "bootleg_client"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     entry: "bootleg_client.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
