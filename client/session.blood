@@ -50,7 +50,22 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if new { l.ask(.People) }
             return new
         },
-        .People { people } => { s.people = move people },
+        .People { people, me } => {
+            let other = s.me != me
+            s.people = move people
+            s.me = me
+            l.to.person = me
+            return other
+        },
+        .Changed { id } => {
+            s.me = id
+            s.pages.clear()
+            s.walls.clear()
+            s.unlock = Unlock {}
+            restart(mut s, album, mut l)
+            l.ask(.Home)
+        },
+        .Denied { note } => { s.unlock = Unlock { note: move note } },
         .Welcome { cookie } => {
             l.to.cookie = move cookie
             l.ask(.Home)
@@ -58,7 +73,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Closed { note } => {
             // The proof can become invalid at any time, for example when the password changes.
             l.to.cookie = ""
-            s.sign = Sign { open: true, closed: true, address: l.to.address.clone(), note: move note }
+            s.sign = Sign { open: true, closed: true, address: l.to.address.clone(), name: s.sign.name.clone(), note: move note }
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { album.add(pixels, width, height) }
@@ -99,8 +114,9 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.fixing.busy = false
                 s.fixing.note = text.clone()
             }
+            if s.unlock.busy { s.unlock = Unlock { note: text.clone() } }
             // A library that is on the screen stays there while the server is away.
-            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, address: l.to.address.clone(), password: s.sign.password.clone(), note: move text } }
+            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
         },
     }
     false
@@ -184,18 +200,18 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             let address = full_address(s.sign.address)
             if address != l.to.address { l.to.cookie = "" }
             l.to.address = address
+            let name = s.sign.name.trim().clone()
             let password = s.sign.password.clone()
             restart(mut s, album, mut l)
-            if password.len() > 0 { l.ask(.Enter { password }) } else { l.ask(.Home) }
+            if s.sign.closed && password.len() > 0 { l.ask(.Enter { name, password }) } else { l.ask(.Home) }
             .Nothing
         },
         .Person { id } => {
-            s.me = id
-            restart(mut s, album, mut l)
-            l.ask(.Home)
+            l.ask(.Change { id, secret: s.unlock.text.clone() })
             .Nothing
         },
         .Leave => {
+            if l.to.cookie.len() > 0 { l.ask(.Leave) }
             s.me = 0
             restart(mut s, album, mut l)
             l.to.cookie = ""
@@ -205,7 +221,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             s.sign = Sign { open: true, address: l.to.address.clone() }
             .KeepSettings
         },
-        .Search => .FocusField,
+        .Focus => .FocusField,
         .Matches => {
             l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() })
             .Nothing

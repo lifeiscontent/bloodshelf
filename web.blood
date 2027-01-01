@@ -169,12 +169,30 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 .person[aria-current] .tube::before { background: var(--blood); transform: translateY(14%); }
 .person:hover .tube, .person:focus-visible .tube { transform: translateY(-.4rem); }
 .person:hover .tube::before { transform: translateY(14%); }
-.drop { padding: .35rem .9rem; border: 0; border-radius: 3rem; background: none; color: var(--soft); font-size: .85rem; font-weight: 600; }
-.drop:hover { background: var(--shelf); color: var(--label); }
-#add-person { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
-#add-person label { display: grid; gap: .4rem; font-weight: 600; }
-#add-person input { width: min(20rem, 80vw); padding: .75rem 1rem; border: 1px solid var(--soft); border-radius: 8px; background: var(--bench); }
-#add-person p { flex-basis: 100%; font-weight: 600; }
+.person small { color: var(--soft); font-size: .82rem; font-weight: 500; }
+.desk { display: grid; gap: 3rem; max-width: 60rem; margin: 0 auto; padding: 5.5rem var(--side) 4rem; }
+.desk h2 { font-size: clamp(2.2rem, 5.5vw, 4rem); font-weight: 800; line-height: 1; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.desk h3 { margin: 0 0 .8rem; font-size: 1.3rem; }
+.desk p:empty, .small p:empty, #ask-fields:empty { display: none; }
+#account-lead, #invitation-lead, #ask-lead { max-width: 60ch; margin-top: .8rem; color: var(--soft); }
+#account-keys, #crew > .actions { margin-top: 1.3rem; }
+#account-note { margin-top: 1rem; font-weight: 600; }
+.lines { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.lines li { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .9rem 1.1rem; border-radius: 8px; background: var(--bench); }
+.lines li > div:first-child { flex: 1 1 12rem; display: grid; min-width: 0; overflow-wrap: anywhere; }
+.lines span { color: var(--soft); font-size: .92rem; }
+.lines .plain { padding: .5rem 1.1rem; }
+#invitation { margin-top: 1.3rem; padding: .5rem 1.3rem 1.3rem; border-radius: 12px; background: var(--shelf); }
+#invitation .actions { margin-top: 1rem; }
+.desk input, .small input { min-width: 0; width: 100%; padding: .8rem 1rem; border: 1px solid var(--soft); border-radius: 8px; background: var(--night); }
+#invitation-link { flex: 1 1 16rem; }
+.small { width: min(26rem, calc(100vw - 2rem)); height: auto; margin: auto; padding: 1.8rem; border-radius: 16px; background: var(--bench); }
+.small::backdrop { background: #04101fb0; }
+.small h2 { font-size: 1.6rem; font-weight: 800; line-height: 1.15; letter-spacing: -.02em; overflow-wrap: anywhere; }
+#ask-fields { display: grid; gap: 1rem; margin-top: 1.3rem; }
+#ask-fields label { display: grid; gap: .4rem; font-weight: 600; }
+#ask-note { margin-top: 1rem; font-weight: 600; }
+.small .actions { margin-top: 1.4rem; }
 
 #player { background: #000; overflow: hidden; }
 #stage { position: relative; width: 100%; height: 100%; background: #000; }
@@ -226,8 +244,13 @@ dialog[open]:not(.grown) { animation: arrive .32s var(--ease); }
 <div id="browse-tools"><div id="genres" role="group" aria-label="Genre"></div><label>Order<select id="order"><option value="name">Name</option><option value="new">Added last</option><option value="year">Year</option><option value="rating">Rating</option></select></label></div><ul id="wall"></ul></dialog>
 <dialog id="series" aria-labelledby="series-title"><div class="bar"><button id="leave" class="round" type="button">Close</button></div><div id="series-scene" class="scene"><div><h2 id="series-title"></h2><p id="series-facts"></p><p id="series-plot"></p><div class="actions"><button id="series-go" class="solid" type="button" autofocus></button></div></div></div><div id="seasons" class="sheet-series"></div></dialog>
 <dialog id="people" aria-labelledby="people-title"><div class="bar"><button id="people-close" class="round" type="button">Close</button></div>
-<div class="crowd"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul>
-<form id="add-person"><label>Add a person<input id="person-name" maxlength="40" autocomplete="off" required></label><button class="plain">Add</button><p id="person-note" role="alert"></p></form></div></dialog>
+<div class="crowd"><h2 id="people-title">Who is watching?</h2><ul id="people-list"></ul><button id="account-open" class="plain" type="button">Account</button></div></dialog>
+<dialog id="account" aria-labelledby="account-title"><div class="bar"><button id="account-close" class="round" type="button">Close</button></div>
+<div class="desk"><section><h2 id="account-title"></h2><p id="account-lead"></p><div id="account-keys" class="actions"></div><p id="account-note" role="status"></p></section>
+<section id="devices"><h3>Devices</h3><ul id="device-list" class="lines"></ul></section>
+<section id="crew"><h3>People</h3><ul id="crew-list" class="lines"></ul><div class="actions"><button id="add-person" class="plain" type="button">Add a person</button><span id="invite-keys" class="actions"><button id="invite-home" class="plain" type="button">Invite to your home</button><button id="invite-guest" class="plain" type="button">Invite a guest</button></span></div>
+<div id="invitation" hidden><p id="invitation-lead"></p><div class="actions"><input id="invitation-link" readonly aria-label="Invitation link"><button id="invitation-copy" class="solid" type="button">Copy link</button></div></div></section></div></dialog>
+<dialog id="ask" class="small" aria-labelledby="ask-title"><form id="ask-form"><h2 id="ask-title"></h2><p id="ask-lead"></p><div id="ask-fields"></div><p id="ask-note" role="alert"></p><div class="actions"><button id="ask-go" class="solid"></button><button id="ask-stop" class="plain" type="button">Cancel</button></div></form></dialog>
 <dialog id="details" aria-labelledby="title"><div class="bar"><button id="back" class="round" type="button">Close</button></div>
 <div id="scene" class="scene"><div id="sheet" class="sheet"><div id="art"></div><div><h2 id="title"></h2><p id="facts"></p><p id="plot"></p><dl id="more"></dl><div class="actions"><button id="start" class="solid" type="button" autofocus></button><button id="again" class="plain" type="button">Start over</button><button id="wrong" class="plain" type="button">Fix details</button></div><p id="credit" hidden>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></div></div></dialog>
 <dialog id="match" aria-labelledby="match-title"><div class="bar"><button id="match-close" class="round" type="button">Close</button></div>
@@ -624,6 +647,7 @@ async function fillDetails(i) {
   $("again").hidden = !i.resume_ms;
   $("start").onclick = () => play(i);
   $("wrong").onclick = () => openMatch(i);
+  $("wrong").hidden = me.role !== "owner";
   $("again").onclick = () => play({ ...i, resume_ms: 0 });
   try {
     const res = await fetch(`/api/items/${i.id}/details`);
@@ -930,53 +954,179 @@ async function load() {
   } catch { $("note").hidden = false; $("note").textContent = "The page cannot reach the server. Start the server, then reload this page."; }
 }
 
-// The cookie holds the choice, thus each device remembers its person.
+// The server knows who uses this device. `me.state` is "open" when the server has no accounts yet.
+let me = { state: "open", person: 0, role: "owner" }, everyone = [];
+async function send(method, address, body) {
+  const res = await fetch(address, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const answer = res.status === 204 ? null : await res.json().catch(() => null);
+  return { ok: res.ok, status: res.status, answer, message: answer?.message || "The server did not do this. Try again." };
+}
 async function loadPeople() {
-  const res = await fetch("/api/people");
-  if (!res.ok) return;
-  const all = await res.json();
-  const chosen = Number(document.cookie.match(/(?:^|; )blood_media_person=(\d+)/)?.[1]);
-  const me = all.find(p => p.id === chosen) || all[0];
-  $("who").textContent = me.name;
-  $("who").setAttribute("aria-label", `${me.name} is watching. Change the person`);
-  $("people-list").replaceChildren(...all.map(p => {
+  const [who, list] = await Promise.all([fetch("/api/me"), fetch("/api/people")]);
+  if (!who.ok || !list.ok) return;
+  me = await who.json();
+  everyone = await list.json();
+  const self = everyone.find(p => p.id === me.person) || everyone[0];
+  $("who").textContent = self.name;
+  $("who").setAttribute("aria-label", `${self.name} is watching. Change the person`);
+  $("account-open").hidden = me.state === "in" && !me.has_password;
+  $("people-list").replaceChildren(...everyone.filter(p => p.need !== "never").map(p => {
     const li = el("li"), pick = el("button", "person"), tube = el("span", "tube");
     tube.append(el("b", "", [...p.name][0].toUpperCase()));
     tube.style.setProperty("--tint", tintOf(p.name));
     tube.setAttribute("aria-hidden", "true");
     pick.append(tube, el("span", "", p.name));
     pick.type = "button";
-    if (p === me) pick.setAttribute("aria-current", "true");
-    pick.onclick = () => choosePerson(p.id);
+    if (p === self) pick.setAttribute("aria-current", "true");
+    else if (p.need !== "nothing") pick.append(el("small", "", p.need === "pin" ? "Needs a PIN" : "Needs a password"));
+    pick.onclick = () => choosePerson(p);
     li.append(pick);
-    if (all.length > 1) {
-      const drop = el("button", "drop", "Remove");
-      drop.type = "button";
-      drop.setAttribute("aria-label", `Remove ${p.name}`);
-      drop.onclick = async () => {
-        if (!confirm(`Remove ${p.name} and their watch history?`)) return;
-        await fetch(`/api/people/${p.id}`, { method: "DELETE" });
-        await Promise.all([loadPeople(), load()]);
-      };
-      li.append(drop);
-    }
     return li;
   }));
 }
-async function choosePerson(id) {
-  document.cookie = `blood_media_person=${id}; path=/; max-age=31536000; samesite=lax`;
+async function choosePerson(p) {
+  if (p.id !== me.person) {
+    const change = secret => send("PUT", "/api/me/person", { id: p.id, secret });
+    if (p.need === "nothing") await change("");
+    else {
+      const fields = [p.need === "pin" ? { label: "PIN", pin: true } : { label: "Password", kind: "current-password" }];
+      if (!await ask(`Watch as ${p.name}`, "", "Continue", fields, ([secret]) => change(secret))) return;
+    }
+  }
   people.close();
   await Promise.all([loadPeople(), load()]);
 }
-$("who").onclick = () => { $("person-note").textContent = ""; openLayer(people); };
+// Opens a small form above the page. `act` gets the values. The form stays open until `act` succeeds.
+function ask(title, lead, button, fields, act) {
+  const d = $("ask"), form = $("ask-form");
+  $("ask-title").textContent = title;
+  $("ask-lead").textContent = lead;
+  $("ask-go").textContent = button;
+  $("ask-note").textContent = "";
+  const inputs = fields.map(f => {
+    const row = el("label", "", f.label), input = el("input");
+    input.type = f.text ? "text" : "password";
+    input.required = !f.optional;
+    input.autocomplete = f.kind || "off";
+    if (f.pin) { input.inputMode = "numeric"; input.pattern = "[0-9]{4,8}"; input.maxLength = 8; input.title = "4 to 8 digits"; }
+    else input.maxLength = f.text ? 40 : 200;
+    if (f.kind === "new-password") input.minLength = 8;
+    row.append(input);
+    return { row, input };
+  });
+  $("ask-fields").replaceChildren(...inputs.map(i => i.row));
+  return new Promise(done => {
+    let good = false;
+    d.onclose = () => done(good);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      $("ask-note").textContent = "";
+      const res = await act(inputs.map(i => i.input.value)).catch(() => ({ message: "The page cannot reach the server. Try again." }));
+      if (res.ok) { good = true; d.close(); return; }
+      $("ask-note").textContent = res.message;
+      inputs[0].input.select();
+    };
+    d.showModal();
+    (inputs[0]?.input || $("ask-go")).focus();
+  });
+}
+$("ask-stop").onclick = () => $("ask").close();
+$("who").onclick = () => openLayer(people);
 $("people-close").onclick = () => people.close();
-$("add-person").onsubmit = async event => {
-  event.preventDefault();
-  const res = await fetch("/api/people", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("person-name").value }) });
-  const answer = await res.json();
-  if (!res.ok) { $("person-note").textContent = answer.message || "Use a new name."; return; }
-  $("person-name").value = "";
-  choosePerson(answer.id);
+
+const account = $("account");
+$("account-open").onclick = async () => { $("account-note").textContent = ""; $("invitation").hidden = true; openLayer(account); await fillAccount(); };
+$("account-close").onclick = () => account.close();
+function small(text, act, label) {
+  const b = el("button", "plain", text);
+  b.type = "button";
+  if (label) b.setAttribute("aria-label", label);
+  b.onclick = act;
+  return b;
+}
+function line(name, facts, ...buttons) {
+  const li = el("li"), words = el("div");
+  words.append(el("strong", "", name), el("span", "", facts));
+  const keys = el("div", "actions");
+  keys.append(...buttons);
+  li.append(words, keys);
+  return li;
+}
+function agoOf(seconds) {
+  const m = Math.round((Date.now() / 1000 - seconds) / 60), f = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  if (m < 90) return "in the last hour";
+  return m < 60 * 36 ? f.format(-Math.round(m / 60), "hour") : f.format(-Math.round(m / 1440), "day");
+}
+async function fillAccount() {
+  await loadPeople();
+  const self = everyone.find(p => p.id === me.person) || everyone[0], signed = me.state === "in", owner = me.role === "owner";
+  $("account-title").textContent = signed ? self.name : "Accounts";
+  $("account-lead").textContent = signed ? "" : "This server has no sign-in, and only this computer can use it. Make an account to invite other people and to use other devices.";
+  $("account-keys").replaceChildren(...(signed ? [
+    small("Change password", changePassword),
+    small(me.has_pin ? "Change PIN" : "Set a PIN", () => setPin(self)),
+    ...(me.has_pin ? [small("Remove PIN", () => removePin(self))] : []),
+    small("Sign out", async () => { await send("POST", "/api/logout"); location.reload(); }),
+  ] : [small("Make your account", () => { location.href = "/join#setup"; })]));
+  $("account-keys").firstChild.className = "solid";
+  $("devices").hidden = !signed;
+  if (signed) {
+    const list = await (await fetch("/api/devices")).json();
+    $("device-list").replaceChildren(...list.map(d => line(d.name, d.here ? "This device" : `Used ${agoOf(d.seen_at)}`,
+      ...(d.here ? [] : [small("Sign out", async () => { await send("DELETE", `/api/devices/${d.id}`); fillAccount(); }, `Sign out ${d.name}`)]))));
+  }
+  $("crew").hidden = !owner;
+  $("invite-keys").hidden = !signed;
+  const roles = { owner: "Owner", home: "In the home", guest: "Guest" };
+  $("crew-list").replaceChildren(...everyone.map(p => {
+    const facts = [signed ? roles[p.role] : "", p.has_password ? "signs in with a password" : "", p.has_pin ? "has a PIN" : ""].filter(Boolean).join(", "), keys = [];
+    if (signed && p.id !== self.id) keys.push(small(p.has_password ? "New password" : "Give a password", () => invite(p.role, p), `${p.has_password ? "New password" : "Give a password"} for ${p.name}`));
+    if (signed && !p.has_password) keys.push(small(p.has_pin ? "Change PIN" : "Set a PIN", () => setPin(p), `Set a PIN for ${p.name}`));
+    if (signed && !p.has_password && p.has_pin) keys.push(small("Remove PIN", () => removePin(p), `Remove the PIN of ${p.name}`));
+    if (p.role !== "owner" && everyone.length > 1) keys.push(small("Remove", async () => {
+      if (await ask(`Remove ${p.name}?`, "This also removes their watch history.", "Remove", [], () => send("DELETE", `/api/people/${p.id}`))) { await fillAccount(); load(); }
+    }, `Remove ${p.name}`));
+    return line(p.name, facts, ...keys);
+  }));
+}
+async function changePassword() {
+  const done = await ask("Change password", "Your other devices must then sign in again.", "Save password", [{ label: "Password now", kind: "current-password" }, { label: "New password", kind: "new-password" }],
+    ([old, fresh]) => send("PUT", "/api/me/password", { old, new: fresh }));
+  if (done) { await fillAccount(); $("account-note").textContent = "Your new password is saved."; }
+}
+// A person who signs in with a password must also give it. The owner sets the PIN of the others.
+async function savePin(p, title, button, pin) {
+  const own = p.id === me.person, fields = [...(own ? [{ label: "Password", kind: "current-password" }] : []), ...(pin ? [{ label: "New PIN", pin: true }] : [])];
+  const done = await ask(title, pin ? "A PIN stops other people who use the same device." : "", button, fields, values => {
+    const fresh = pin ? values[values.length - 1] : "";
+    return own ? send("PUT", "/api/me/pin", { password: values[0], pin: fresh }) : send("PUT", `/api/people/${p.id}/pin`, { pin: fresh });
+  });
+  if (done) { await fillAccount(); $("account-note").textContent = pin ? `The PIN of ${p.name} is saved.` : `${p.name} has no PIN now.`; }
+}
+function setPin(p) { return savePin(p, `PIN for ${p.name}`, "Save PIN", true); }
+function removePin(p) { return savePin(p, `Remove the PIN of ${p.name}?`, "Remove PIN", false); }
+async function invite(role, p) {
+  const { ok, answer, message } = await send("POST", "/api/invites", { role, person: p?.id || 0 });
+  if (!ok) { $("account-note").textContent = message; return; }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  $("invitation").hidden = false;
+  $("invitation-lead").textContent = `${p ? `${p.name} can choose a password with this link.` : role === "home" ? "This link adds a person to your home." : "This link adds a guest, who sees only themselves."} It works one time, in the next 7 days.${local ? " On another device, use the address of this computer in place of localhost." : ""}`;
+  $("invitation-link").value = `${location.origin}/join#invite=${answer.token}`;
+  $("invitation-copy").textContent = "Copy link";
+  $("invitation-link").focus();
+  $("invitation-link").select();
+}
+$("invitation-link").onfocus = event => event.target.select();
+$("invitation-copy").onclick = async () => {
+  // A page without HTTPS has no clipboard. Then the person copies the selected text.
+  try { await navigator.clipboard.writeText($("invitation-link").value); $("invitation-copy").textContent = "Copied"; }
+  catch { $("invitation-link").focus(); $("invitation-link").select(); }
+};
+$("invite-home").onclick = () => invite("home");
+$("invite-guest").onclick = () => invite("guest");
+$("add-person").onclick = async () => {
+  const done = await ask("Add a person", "A person without a password watches on the devices of your home. This is good for children.", "Add", [{ label: "Name", text: true }], ([name]) => send("POST", "/api/people", { name }));
+  if (done) fillAccount();
 };
 loadPeople().catch(() => {});
 
@@ -1122,7 +1272,8 @@ load();
 </html>
 "###
 
-/// The login page. It works without scripts. The server replaces `MESSAGE`.
+/// The page for a visitor who is not signed in. It also makes the first account and uses an invitation.
+/// The code of an invitation comes after the `#`, which a browser does not send to a server.
 priv const LOGIN_PAGE: str = r###"<!doctype html>
 <html lang="en">
 <head>
@@ -1131,23 +1282,104 @@ priv const LOGIN_PAGE: str = r###"<!doctype html>
 <title>Blood Media</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='%23eaf1f1'/%3E%3Cpath d='M9 13h14v9a7 7 0 0 1-14 0z' fill='%239c0720'/%3E%3Cpath d='M9 2h14v20a7 7 0 0 1-14 0z' fill='none' stroke='%232b0a10' stroke-width='2.5'/%3E%3C/svg%3E">
 <style>
-:root { color-scheme: dark; }
+:root { color-scheme: dark; --ease: cubic-bezier(.2, .8, .2, 1); }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100dvh; display: grid; align-content: center; justify-items: center; padding: 2rem 1.25rem; background: linear-gradient(150deg, #2a4c53, #0f2429 65%); color: #fffdf5; font: 1.1rem/1.45 "Avenir Next", Avenir, "Segoe UI", sans-serif; }
-h1 { margin: 0 0 2rem; font-size: clamp(2.8rem, 9vw, 5rem); font-weight: 800; line-height: .95; letter-spacing: -.05em; }
-form { display: grid; gap: 1rem; width: min(24rem, 100%); }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100dvh; display: grid; grid-template-columns: auto minmax(0, 24rem); align-content: center; align-items: center; justify-content: center; gap: clamp(3rem, 9vw, 8rem); padding: 2rem 1.25rem; background: linear-gradient(150deg, #2a4c53, #0f2429 65%); color: #fffdf5; font: 1.1rem/1.45 "Avenir Next", Avenir, "Segoe UI", sans-serif; }
+/* The vial fills while the form fills. */
+#vial { position: relative; width: clamp(6rem, 13vw, 9.5rem); aspect-ratio: 3 / 8; overflow: hidden; border: 5px solid #d5e4e4; border-top: 0; border-radius: 4px 4px 6rem 6rem; }
+#vial::before { content: ""; position: absolute; inset: 0; background: #c8102e; transform: translateY(calc(100% - var(--level, 12) * 1%)); transition: transform .9s var(--ease); }
+h1 { margin: 0 0 .6rem; font-size: clamp(2.4rem, 6vw, 3.6rem); font-weight: 800; line-height: 1; letter-spacing: -.045em; }
+#lead { margin-bottom: 1.6rem; color: #b4c8ca; }
+form { display: grid; gap: 1rem; }
 label { display: grid; gap: .45rem; font-weight: 600; }
 input { width: 100%; padding: .9rem 1.1rem; border: 1px solid #b4c8ca; border-radius: 8px; background: #0f2429; color: inherit; font: inherit; }
+.secret { position: relative; }
+.secret input { padding-right: 5rem; }
+.secret button { position: absolute; right: .4rem; bottom: .4rem; padding: .5rem .8rem; background: none; color: #b4c8ca; font-size: .95rem; }
+.secret button:hover { background: #2a4c53; }
 button { padding: .9rem 1.75rem; border: 0; border-radius: 3rem; background: #c8102e; color: #fffdf5; font: inherit; font-weight: 700; cursor: pointer; }
 button:hover { background: #a90c25; }
+button:disabled { opacity: .6; cursor: default; }
 :focus-visible { outline: 3px solid #fffdf5; outline-offset: 3px; }
 p { margin: 0; font-weight: 600; }
+#lead { font-weight: 500; }
 p:empty { display: none; }
+@media (max-width: 44rem) { body { grid-template-columns: minmax(0, 24rem); } #vial { display: none; } }
+@media (prefers-reduced-motion: reduce) { #vial::before { transition: none; } }
 </style>
 </head>
 <body>
-<h1>Blood Media</h1>
-<form method="post" action="/login"><label>Password<input name="password" type="password" autocomplete="current-password" required autofocus></label><p role="alert">MESSAGE</p><button>Log in</button></form>
+<div id="vial" aria-hidden="true"></div>
+<main><h1 id="title">Blood Media</h1><p id="lead"></p>
+<form id="form" hidden><label id="code-row" hidden>Setup code<input id="code" autocomplete="off" spellcheck="false"></label>
+<label id="name-row">Name<input id="name" name="username" autocomplete="username" autocapitalize="words" maxlength="40" required></label>
+<label class="secret"><span id="secret-name">Password</span><input id="password" name="password" type="password" maxlength="200" required><button id="show" type="button" aria-pressed="false" aria-label="Show the password">Show</button></label>
+<p id="note" role="alert"></p><button id="go"></button></form></main>
+<script>
+const $ = id => document.getElementById(id);
+const [kind, token = ""] = location.hash.slice(1).split("=");
+let path = "/api/login", code = token;
+function deviceName() {
+  const a = navigator.userAgent, has = list => list.find(([mark]) => a.includes(mark))?.[1];
+  const browser = has([["Edg/", "Edge"], ["Firefox/", "Firefox"], ["FxiOS", "Firefox"], ["CriOS", "Chrome"], ["Chrome/", "Chrome"], ["Safari/", "Safari"]]) || "Browser";
+  const system = has([["iPhone", "iPhone"], ["iPad", "iPad"], ["Android", "Android"], ["Mac OS", "Mac"], ["Windows", "Windows"], ["CrOS", "Chromebook"], ["Linux", "Linux"]]);
+  return system ? `${browser} on ${system}` : browser;
+}
+async function send(address, body) {
+  const res = await fetch(address, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return { ok: res.ok, answer: res.status === 204 ? null : await res.json().catch(() => null) };
+}
+function level() { $("vial").style.setProperty("--level", 12 + ($("name").value ? 25 : 0) + Math.min($("password").value.length, 12) * 2.5); }
+function show(title, lead, button, fresh) {
+  $("title").textContent = title;
+  $("lead").textContent = lead;
+  $("go").textContent = button;
+  $("password").autocomplete = fresh ? "new-password" : "current-password";
+  if (fresh) $("password").minLength = 8;
+  $("form").hidden = false;
+  ($("name-row").hidden ? $("password") : $("code-row").hidden ? $("name") : $("code")).focus();
+}
+async function start() {
+  const me = await (await fetch("/api/me")).json();
+  if (kind === "invite") {
+    path = "/api/join";
+    const { ok, answer } = await send("/api/invitation", { token });
+    if (!ok) { $("lead").textContent = answer?.message || "This invitation does not work."; return; }
+    if (answer.name) {
+      // The name stays in the form, because the password manager of the browser needs it.
+      $("name").value = answer.name; $("name-row").hidden = true;
+      show(`Hello, ${answer.name}`, "Choose a new password. Your other devices must then sign in again.", "Save password", true);
+    } else show("You are invited", "Choose a name and a password for this server.", "Join", true);
+  } else if (me.state === "setup" || (me.state === "open" && kind === "setup")) {
+    path = "/api/setup";
+    $("code-row").hidden = me.state === "open" || Boolean(token);
+    $("code").required = !$("code-row").hidden;
+    show("Make your account", $("code-row").hidden ? "This account owns the server. It invites the other people." : "The server shows a setup code when it starts.", "Make account", true);
+  } else if (me.state !== "closed") location.replace("/");
+  else show("Blood Media", "", "Sign in", false);
+}
+$("show").onclick = () => {
+  const on = $("password").type === "password";
+  $("password").type = on ? "text" : "password";
+  $("show").textContent = on ? "Hide" : "Show";
+  $("show").setAttribute("aria-pressed", on);
+};
+$("form").oninput = level;
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  $("note").textContent = "";
+  $("go").disabled = true;
+  try {
+    const { ok, answer } = await send(path, { token: code || $("code").value.trim(), name: $("name").value, password: $("password").value, device: deviceName() });
+    if (ok) { $("vial").style.setProperty("--level", 84); location.replace("/"); return; }
+    $("note").textContent = answer?.message || "The server did not answer correctly. Try again.";
+    if (path === "/api/login") $("password").select();
+  } catch { $("note").textContent = "The page cannot reach the server. Try again."; }
+  $("go").disabled = false;
+};
+start().catch(() => { $("lead").textContent = "The page cannot reach the server. Reload this page."; });
+</script>
 </body>
 </html>
 "###

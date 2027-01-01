@@ -1,0 +1,339 @@
+/// The accounts of the people, and the devices that they signed in on.
+///
+/// All of it is in the catalogue of this server. No other server takes part in a sign-in.
+namespace blood_media
+
+pub const MIN_PASSWORD: u64 = 8
+priv const MAX_PASSWORD: u64 = 200
+priv const TOKEN_COOKIE: str = "blood_media"
+/// A device that nobody used for this time must sign in again.
+priv const IDLE_SECONDS: i64 = 90 * 24 * 3600
+/// Browsers do not keep a cookie for a longer time than this.
+priv const COOKIE_SECONDS: u64 = 400 * 24 * 3600
+priv const INVITE_SECONDS: i64 = 7 * 24 * 3600
+priv const MAX_DEVICE_NAME: u64 = 60
+priv const MAX_TRIES: u64 = 10
+/// The longest pause after wrong passwords. A longer one lets a stranger lock a person out.
+priv const PASSWORD_PAUSE: u64 = 60
+/// A PIN has few digits, thus its pauses become much longer.
+priv const PIN_PAUSE: u64 = 3600
+/// The cost of one guess. OWASP gives these numbers for Argon2id.
+priv const MEMORY_KIB: u32 = 19_456
+priv const PASSES: u32 = 2
+
+/// `role` is `owner`, `home` or `guest`. A guest is not in the home, thus they cannot change to another
+/// person. `password` and `pin` are hashes. They are empty when the person has none.
+priv const ACCOUNTS: str = """
+ALTER TABLE people ADD COLUMN role TEXT NOT NULL DEFAULT 'home';
+ALTER TABLE people ADD COLUMN password TEXT NOT NULL DEFAULT '';
+ALTER TABLE people ADD COLUMN pin TEXT NOT NULL DEFAULT '';
+CREATE TABLE devices(
+  id INTEGER PRIMARY KEY,
+  token BLOB NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  account INTEGER NOT NULL,
+  person INTEGER NOT NULL,
+  made_at INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL
+);
+CREATE TABLE invites(
+  id INTEGER PRIMARY KEY,
+  token BLOB NOT NULL UNIQUE,
+  role TEXT NOT NULL,
+  person INTEGER NOT NULL,
+  until INTEGER NOT NULL
+)
+"""
+
+@derive(Copy)
+priv struct Tries { count: u64 = 0, pauses: u64 = 0, until: u64 = 0 }
+
+/// Counts the wrong passwords, and knows who can use a server that has no owner yet.
+pub shareable service Guard {
+    /// Tells if one more guess for `key` is permitted, and counts it. No pause is longer than `longest`.
+    fn try_once(key: i64, longest: u64) -> bool
+    /// The last guess for `key` was right.
+    fn was_right(key: i64)
+    /// The code that the first owner needs. It is empty when only this computer can connect.
+    fn setup_code() -> str
+}
+
+pub layer GuardLive(move setup: str): Guard needs { std.sys.Clock } {
+    let all: std.sync.Shared<std.sync.Mutex<std.Map<i64, Tries>>> = std.sync.Shared.new_mutex<std.Map<i64, Tries>>(std.Map.new())
+
+    fn try_once(key: i64, longest: u64) -> bool {
+        let now = now_seconds().to_u64()
+        std.sync.Shared.with_mutex(all, { mut m =>
+            let t = m.lookup(key) ?? Tries {}
+            if now < t.until { false } else {
+                t.count += 1
+                if t.count >= MAX_TRIES {
+                    t.count = 0
+                    t.pauses = std.num.min(t.pauses + 1, 8)
+                    t.until = now + std.num.min(30u64 << t.pauses, longest)
+                }
+                let _ = m.insert(key, t)
+                true
+            }
+        })
+    }
+
+    fn was_right(key: i64) { std.sync.Shared.with_mutex(all, { mut m => let _ = m.remove(key) }) }
+    fn setup_code() -> str { setup.clone() }
+}
+
+/// Who sent a request.
+@derive(sql.Row, Eq, Show)
+pub struct Visitor {
+    /// It is 0 on a server without an owner.
+    pub device: i64,
+    /// The person who signed in on the device.
+    pub account: i64,
+    /// The person who watches now.
+    pub person: i64,
+    pub role: str,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Device { pub id: i64, pub name: str, pub made_at: i64, pub seen_at: i64, pub here: bool }
+
+@derive(sql.Row)
+priv struct Secrets { id: i64, role: str, password: str, pin: str }
+
+/// What a device must send to change to a person.
+@derive(Eq, Show, Copy)
+pub enum Need { Nothing, Pin, Password, Never }
+
+/// The result of a sign-in or a change of person.
+@derive(Eq, Show)
+pub enum Entry {
+    /// The value of the `Set-Cookie` header.
+    Welcome { cookie: str }
+    Wrong
+    /// There were too many wrong guesses.
+    Paused
+    /// The name or the new password is not good. `reason` tells why.
+    Refused { reason: str }
+}
+
+priv fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Makes a token that nobody can guess.
+priv fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.hex_str(std.sys.Random.bytes(32)?) }
+
+priv fn token_hash(token: str) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str(token)).to_vec() }
+
+priv fn slow_hash(secret: str, salt: [u8], memory: u32, passes: u32) -> Vec<u8> {
+    let hash: Option<Vec<u8>> = try std.crypto.argon2id(std.bytes.of_str(secret), salt, memory, passes, 1, 32)
+    hash ?? []
+}
+
+/// Hashes a password or a PIN. The result has the cost and the salt, thus the cost can change later.
+pub fn hash_secret(secret: str) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let salt = std.sys.Random.bytes(16)?
+    "argon2id $MEMORY_KIB $PASSES ${std.enc.hex_str(salt)} ${std.enc.hex_str(slow_hash(secret, salt, MEMORY_KIB, PASSES))}"
+}
+
+pub fn is_secret(hash: str, attempt: str) -> bool {
+    let parts = hash.split(" ")
+    if parts.len() != 5 || attempt.len() > MAX_PASSWORD { return false }
+    let memory: Option<u32> = try std.num.parse_u32(parts[1])
+    let passes: Option<u32> = try std.num.parse_u32(parts[2])
+    let salt: Option<Vec<u8>> = try std.enc.hex_decode_vec(parts[3])
+    let right: Option<Vec<u8>> = try std.enc.hex_decode_vec(parts[4])
+    let known = right ?? []
+    if known.len() != 32 { return false }
+    std.crypto.ct_eq(known, slow_hash(attempt, salt ?? [], memory ?? MEMORY_KIB, passes ?? PASSES))
+}
+
+pub fn has_owner() -> bool needs { sql.Db } fails { sql.Error } {
+    (sql"SELECT COUNT(*) FROM people WHERE role = 'owner'".scalar_opt<i64>()? ?? 0) > 0
+}
+
+/// A server that has no owner, and that only this computer can connect to, needs no sign-in.
+pub fn is_open() -> bool needs { sql.Db, Guard } fails { sql.Error } { Guard.setup_code().len() == 0 && !has_owner()? }
+
+/// Finds who sent a request with this `Cookie` header.
+pub fn visitor(cookies: str) -> Option<Visitor> needs { sql.Db, std.sys.Clock, Guard } fails { sql.Error } {
+    let now = now_seconds()
+    if http.Cookie.get(cookies, TOKEN_COOKIE) is .Some(token) {
+        let hash = token_hash(token)
+        let found = sql"SELECT d.id AS device, d.account, d.person, p.role FROM devices d JOIN people p ON p.id = d.person WHERE d.token = $hash AND d.seen_at > ${now - IDLE_SECONDS}".query_as<Visitor>()?
+        if found.len() > 0 {
+            // One write in an hour is sufficient.
+            let _ = sql"UPDATE devices SET seen_at = $now WHERE id = ${found[0].device} AND seen_at < ${now - 3600}".exec()?
+            return .Some(Visitor { device: found[0].device, account: found[0].account, person: found[0].person, role: found[0].role.clone() })
+        }
+    }
+    if !is_open()? { return .None }
+    .Some(Visitor { device: 0, account: 0, person: person_of(cookies)?, role: "owner" })
+}
+
+priv fn secrets_of(id: i64) -> Option<Secrets> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, role, password, pin FROM people WHERE id = $id".query_as<Secrets>()?
+    if rows.is_empty() { return .None }
+    .Some(Secrets { id, role: rows[0].role.clone(), password: rows[0].password.clone(), pin: rows[0].pin.clone() })
+}
+
+priv fn add_device(person: i64, name: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let token = new_token()?
+    let now = now_seconds()
+    let short = clean_name(name, MAX_DEVICE_NAME) ?? "Unknown device"
+    let _ = sql"INSERT INTO devices(token, name, account, person, made_at, seen_at) VALUES(${token_hash(token)}, $short, $person, $person, $now, $now)".exec()?
+    let _ = sql"DELETE FROM devices WHERE seen_at <= ${now - IDLE_SECONDS}".exec()?
+    // The server has no TLS, thus the cookie cannot be `Secure`.
+    let options = http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: false }
+    .Welcome { cookie: http.Cookie.format(TOKEN_COOKIE, token, options) ?? "" }
+}
+
+pub fn sign_in(name: str, password: str, device: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    let id = sql"SELECT id FROM people WHERE name = ${name.trim()} COLLATE NOCASE AND password <> ''".scalar_opt<i64>()? ?? 0
+    // All unknown names share the key 0.
+    if !Guard.try_once(id, PASSWORD_PAUSE) { return .Paused }
+    let known = if secrets_of(id)? is .Some(s) { s.password.clone() } else { "" }
+    // An unknown name takes the same time as a known one, thus the time does not tell which names exist.
+    if known.is_empty() {
+        let _ = slow_hash(password, b"no such person  ", MEMORY_KIB, PASSES)
+        return .Wrong
+    }
+    if !is_secret(known, password) { return .Wrong }
+    Guard.was_right(id)
+    add_device(id, device)?
+}
+
+priv fn password_problem(password: str) -> str {
+    if password.len() < MIN_PASSWORD { return "Use $MIN_PASSWORD or more characters for the password." }
+    if password.len() > MAX_PASSWORD { return "Use $MAX_PASSWORD or fewer characters for the password." }
+    ""
+}
+
+/// Makes the first owner. They take the place of the first person, or of the person who has this name.
+/// Thus the watch history stays.
+pub fn make_owner(code: str, name: str, password: str, device: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    if has_owner()? { return .Refused { reason: "This server has an owner. Ask them for an invitation." } }
+    let setup = Guard.setup_code()
+    if setup.len() > 0 {
+        if !Guard.try_once(-1, PASSWORD_PAUSE) { return .Paused }
+        if !std.crypto.ct_eq(std.bytes.of_str(code), std.bytes.of_str(setup)) { return .Refused { reason: "Open the link that the server shows when it starts." } }
+    }
+    let .Some(clean) = clean_name(name, MAX_NAME) else { return .Refused { reason: "Use a name of 1 to $MAX_NAME letters." } }
+    let problem = password_problem(password)
+    if problem.len() > 0 { return .Refused { reason: problem } }
+    let hash = hash_secret(password)?
+    let same = sql"SELECT id FROM people WHERE name = $clean COLLATE NOCASE".scalar_opt<i64>()?
+    let id = same ?? (sql"SELECT MIN(id) FROM people".scalar_opt<i64>()? ?? 1)
+    // Two requests can come at the same time. Only one of them can make the owner.
+    let made = sql"UPDATE people SET name = $clean, role = 'owner', password = $hash WHERE id = $id AND NOT EXISTS(SELECT 1 FROM people WHERE role = 'owner')".exec()?
+    if made == 0 { return .Refused { reason: "This server has an owner. Ask them for an invitation." } }
+    add_device(id, device)?
+}
+
+/// Makes an invitation, and gives its token. `person` is the person who gets a new password, or 0 for a
+/// new person.
+pub fn invite(role: str, person: i64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let token = new_token()?
+    let now = now_seconds()
+    let _ = sql"DELETE FROM invites WHERE until <= $now OR (person > 0 AND person = $person)".exec()?
+    let _ = sql"INSERT INTO invites(token, role, person, until) VALUES(${token_hash(token)}, $role, $person, ${now + INVITE_SECONDS})".exec()?
+    token
+}
+
+@derive(sql.Row)
+priv struct Invite { id: i64, role: str, person: i64, name: str }
+
+priv fn invite_of(token: str) -> Option<Invite> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let rows = sql"SELECT i.id, i.role, i.person, COALESCE(p.name, '') AS name FROM invites i LEFT JOIN people p ON p.id = i.person WHERE i.token = ${token_hash(token)} AND i.until > ${now_seconds()}".query_as<Invite>()?
+    if rows.is_empty() { return .None }
+    .Some(Invite { id: rows[0].id, role: rows[0].role.clone(), person: rows[0].person, name: rows[0].name.clone() })
+}
+
+/// Uses an invitation. A person who exists gets a new password, and all their devices must sign in again.
+pub fn join(token: str, name: str, password: str, device: str) -> Entry needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let old = "This invitation is old, or someone used it. Ask for a new one."
+    let .Some(i) = invite_of(token)? else { return .Refused { reason: old } }
+    let problem = password_problem(password)
+    if problem.len() > 0 { return .Refused { reason: problem } }
+    let hash = hash_secret(password)?
+    if i.person > 0 {
+        if sql"DELETE FROM invites WHERE id = ${i.id}".exec()? == 0 { return .Refused { reason: old } }
+        let _ = sql"UPDATE people SET password = $hash WHERE id = ${i.person}".exec()?
+        let _ = sql"DELETE FROM devices WHERE account = ${i.person}".exec()?
+        return add_device(i.person, device)?
+    }
+    let .Some(p) = add_person(name)? else { return .Refused { reason: "Use a name of 1 to $MAX_NAME letters that nobody has." } }
+    // Two people can open the link at the same time. Only the first one can use it.
+    if sql"DELETE FROM invites WHERE id = ${i.id}".exec()? == 0 {
+        let _ = sql"DELETE FROM people WHERE id = ${p.id}".exec()?
+        return .Refused { reason: old }
+    }
+    let _ = sql"UPDATE people SET password = $hash, role = ${i.role} WHERE id = ${p.id}".exec()?
+    add_device(p.id, device)?
+}
+
+/// Tells what a device of `account` must send to change to a person. Without this rule, a person in the
+/// home can become the owner on their own device.
+pub fn need_for(account: i64, account_role: str, id: i64, role: str, has_password: bool, has_pin: bool) -> Need {
+    if id != account && (role == "guest" || account_role == "guest") { return .Never }
+    if has_pin { return .Pin }
+    if has_password && id != account { .Password } else { .Nothing }
+}
+
+/// Changes the person who watches on a device.
+pub fn change_person(v: Visitor, id: i64, secret: str) -> Entry needs { sql.Db, Guard } fails { sql.Error } {
+    let .Some(to) = secrets_of(id)? else { return .Refused { reason: "This person is not here." } }
+    if v.device == 0 {
+        return .Welcome { cookie: http.Cookie.format(PERSON_COOKIE, "$id", http.CookieOptions { max_age: .Some(COOKIE_SECONDS), same_site: .Lax, http_only: true, secure: false }) ?? "" }
+    }
+    let account_role = if secrets_of(v.account)? is .Some(a) { a.role.clone() } else { "guest" }
+    let need = need_for(v.account, account_role, id, to.role, to.password.len() > 0, to.pin.len() > 0)
+    if need == .Never { return .Refused { reason: "This device cannot change to this person." } }
+    if need != .Nothing && id != v.person {
+        let pin = need == .Pin
+        // A PIN has its own count, which is below 0. The setup code has the key -1.
+        let key = if pin { -id - 1 } else { id }
+        if !Guard.try_once(key, if pin { PIN_PAUSE } else { PASSWORD_PAUSE }) { return .Paused }
+        if !is_secret(if pin { to.pin } else { to.password }, secret) { return .Wrong }
+        Guard.was_right(key)
+    }
+    let _ = sql"UPDATE devices SET person = $id WHERE id = ${v.device}".exec()?
+    .Welcome { cookie: "" }
+}
+
+/// Checks the password of the person who watches, before a change to their account.
+priv fn confirm(v: Visitor, password: str) -> Entry needs { sql.Db, Guard } fails { sql.Error } {
+    let .Some(s) = secrets_of(v.person)? else { return .Wrong }
+    if v.device == 0 || s.password.is_empty() { return .Refused { reason: "This person has no password." } }
+    if !Guard.try_once(v.person, PASSWORD_PAUSE) { return .Paused }
+    if !is_secret(s.password, password) { return .Wrong }
+    Guard.was_right(v.person)
+    .Welcome { cookie: "" }
+}
+
+/// Changes the password. All other devices of the person must sign in again.
+pub fn change_password(v: Visitor, old: str, new: str) -> Entry needs { sql.Db, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    let problem = password_problem(new)
+    if problem.len() > 0 { return .Refused { reason: problem } }
+    let e = confirm(v, old)?
+    if e is .Welcome { .. } {
+        let _ = sql"UPDATE people SET password = ${hash_secret(new)?} WHERE id = ${v.person}".exec()?
+        let _ = sql"DELETE FROM devices WHERE account = ${v.person} AND id <> ${v.device}".exec()?
+    }
+    e
+}
+
+/// Sets the PIN of a person. An empty PIN removes it. The result is false when the PIN is not good.
+priv fn set_pin(id: i64, pin: str) -> bool needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if pin.len() > 0 && (pin.len() < 4 || pin.len() > 8) { return false }
+    for n in 0..pin.len() { if pin.byte(n) < '0' || pin.byte(n) > '9' { return false } }
+    let hash = if pin.is_empty() { "" } else { hash_secret(pin)? }
+    sql"UPDATE people SET pin = $hash WHERE id = $id".exec()? > 0
+}
+
+pub fn list_devices(v: Visitor) -> Vec<Device> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"SELECT id, name, made_at, seen_at, (id = ${v.device}) AS here FROM devices WHERE account = ${v.person} AND seen_at > ${now_seconds() - IDLE_SECONDS} ORDER BY here DESC, seen_at DESC".query_as<Device>()?
+}
+
+/// Signs a device out. A person can sign out only their own devices.
+pub fn remove_device(v: Visitor, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM devices WHERE id = $id AND (account = ${v.person} OR id = ${v.device})".exec()? > 0
+}

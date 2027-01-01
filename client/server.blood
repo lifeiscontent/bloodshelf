@@ -41,7 +41,21 @@ pub struct About { pub plot: str = "", pub actors: Vec<str> = [], pub makers: st
 priv struct Position { position_ms: i64 }
 
 @derive(std.Json, Eq, Show)
-pub struct Person { pub id: i64, pub name: str }
+pub struct Person {
+    pub id: i64,
+    pub name: str,
+    /// What this device must send to change to the person: `nothing`, `pin`, `password` or `never`.
+    pub need: str = "nothing",
+}
+
+@derive(std.Json)
+priv struct Me { state: str, person: i64 }
+
+@derive(std.Json)
+priv struct Knock { name: str, password: str, device: str }
+
+@derive(std.Json)
+priv struct Change { id: i64, secret: str }
 
 @derive(std.Json)
 priv struct SoundTrack { language: str, title: str, mime: str, converts: bool }
@@ -78,9 +92,12 @@ priv struct Problem { message: str }
 pub struct Server {
     /// For example `http://localhost:8666`.
     pub address: str = "",
-    /// The proof that this device knows the password. It is empty when the server has no password.
+    /// The proof that a person signed in on this device. It is empty when the server has no accounts.
     pub cookie: str = "",
+    /// The person on a server without accounts. A server with accounts knows who uses the device.
     pub person: i64 = 0,
+    /// The name of this device in the list of the devices of the person.
+    pub device: str = "",
     /// The number of this choice. Answers for an earlier choice are too late.
     pub turn: u64 = 0,
 }
@@ -100,7 +117,11 @@ pub enum Ask {
     Home
     People
     /// Asks for the cookie of this device.
-    Enter { password: str }
+    Enter { name: str, password: str }
+    /// Changes the person who watches. `secret` is their PIN or password.
+    Change { id: i64, secret: str }
+    /// Signs this device out.
+    Leave
     /// `key` is the address of the picture on the server.
     Picture { key: str, shape: Shape }
     About { id: i64 }
@@ -119,10 +140,13 @@ pub enum Ask {
 
 pub enum Answer {
     Home { home: Home }
-    People { people: Vec<Person> }
+    People { people: Vec<Person>, me: i64 }
     Welcome { cookie: str }
-    /// The server wants a password. `note` tells what was wrong with the last one.
+    /// The server wants a name and a password. `note` tells what was wrong with the last ones.
     Closed { note: str }
+    Changed { id: i64 }
+    /// The server did not change the person.
+    Denied { note: str }
     /// The pixels are RGBA. There are none when the server has no such picture.
     Picture { key: str, width: u64, height: u64, pixels: Vec<u8> }
     About { id: i64, about: About }
@@ -160,16 +184,13 @@ priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client } 
     send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()?
 }
 
-/// Sends the password, as the page of the server does.
-priv fn enter(to: Server, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let form = "password="
-    std.url.encode_component(mut form, password)
-    let req = http.ClientRequest.post("${to.address}/login").with_text_body(form).with_header("Content-Type", "application/x-www-form-urlencoded")?
-    let res = send(to, move req)?
-    if res.status == 429 { return .Closed { note: "There were too many wrong passwords. Wait one minute, then try again." } }
+/// Signs in, as the page of the server does.
+priv fn enter(to: Server, name: str, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let knock = Knock { name: name.clone(), password: password.clone(), device: to.device.clone() }
+    let res = send(to, http.ClientRequest.post("${to.address}/api/login").with_json_body(std.json.encode(knock)))?
     let given = res.header("Set-Cookie") ?? ""
     let end = given.find(";") ?? given.len()
-    if res.status != 303 || end == 0 { return .Closed { note: "That password is not correct." } }
+    if res.status != 204 || end == 0 { return .Closed { note: problem_of(res) } }
     .Welcome { cookie: given[0..end].clone() }
 }
 
@@ -228,7 +249,10 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
 
 priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
-    if res.status == 401 { return .Closed { note: "" } }
+    if res.status == 401 {
+        if get(to, "/api/me")?.json<Me>()?.state == "setup" { return .Trouble { text: "This server has no owner yet. Open the link that it shows when it starts." } }
+        return .Closed { note: "" }
+    }
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }
 
@@ -241,8 +265,16 @@ priv fn problem_of(res: http.ClientResponse) -> str {
 priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
-        .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()? }),
-        .Enter { password } => .Some(enter(to, password)?),
+        .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()?.person }),
+        .Enter { name, password } => .Some(enter(to, name, password)?),
+        .Change { id, secret } => {
+            let res = send(to, http.ClientRequest.put("${to.address}/api/me/person").with_json_body(std.json.encode(Change { id, secret: secret.clone() })))?
+            .Some(if res.status == 204 { .Changed { id } } else { .Denied { note: problem_of(res) } })
+        },
+        .Leave => {
+            let _ = send(to, http.ClientRequest.post("${to.address}/api/logout"))?
+            .None
+        },
         .Picture { key, shape } => {
             let data = get(to, key)?.body
             let .Some((w, h, rgb)) = decode_picture(data) else { return .Some(.Picture { key: key.clone(), width: 0, height: 0, pixels: [] }) }
@@ -308,7 +340,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Tracks { .. } || ask is .Cues { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. }
     let made: Option<Option<Answer>> = try do_ask(to, move ask)
     let answer: Option<Answer> = match move made {
         .Some(got) => move got,

@@ -8,8 +8,6 @@ namespace blood_media
 /// `Content-Length`, which Safari needs.
 priv const WINDOW: u64 = 2_097_152
 
-priv const LOGIN_ROUTE: u32 = 11
-
 @derive(std.Json, Copy)
 priv struct Chosen { id: i64 }
 
@@ -55,24 +53,10 @@ priv fn stream(path: str, req: http.Request) -> http.Response needs { std.sys.Fs
     res
 }
 
-/// Checks the password from the form of the login page.
-priv fn log_in(req: http.Request) -> http.Response needs { Login } {
-    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
-    match Login.enter(http.Form.get_cloned(form, "password") ?? "") {
-        .Welcome { cookie } => http.Response.text(303, "").with_header("Location", "/").with_header("Set-Cookie", cookie),
-        .Wrong => login_page(403, "That password is not correct."),
-        .Paused => login_page(429, "There were too many wrong passwords. Wait one minute, then try again."),
-    }
-}
-
-priv fn login_page(status: u16, message: str) -> http.Response {
-    http.Response.text(status, LOGIN_PAGE.replace("MESSAGE", message)).with_header("Content-Type", "text/html; charset=utf-8")
-}
-
-priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, Segments, Matches } fails { NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
+priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { std.sys.Fs, sql.Db, Segments, Matches, std.sys.Clock, std.sys.Random, Guard } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
-        0 => http.Response.text(200, PAGE.clone()).with_header("Content-Type", "text/html; charset=utf-8"),
-        1 => http.Response.json(200, list_items(person_of(req.header("cookie") ?? "")?)?),
+        0 => page(PAGE),
+        1 => http.Response.json(200, list_items(v.person)?),
         2 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id)? else { return not_found() }
@@ -86,7 +70,7 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             if p.position_ms < 0 {
                 return http.Response.error_json(400, "bad_position", "The position must be 0 or more.")
             }
-            if save_position(id, person_of(req.header("cookie") ?? "")?, p.position_ms)? { http.Response.no_content() } else { not_found() }
+            if save_position(id, v.person, p.position_ms)? { http.Response.no_content() } else { not_found() }
         },
         4 | 5 | 6 => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -155,22 +139,9 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
-        17 => http.Response.json(200, list_people()?),
-        18 => {
-            let asked = std.json.decode_bytes<NewPerson>(req.body_bytes()) catch {
-                std.json.Bad { .. } => return http.Response.error_json(400, "bad_json", "Send {\"name\": text}."),
-            }
-            let .Some(person) = add_person(asked.name)? else {
-                return http.Response.error_json(409, "bad_name", "Use a new name of 1 to $MAX_NAME letters.")
-            }
-            http.Response.json(201, person)
-        },
-        19 => {
-            let .Some(id) = item_id(req) else { return not_found() }
-            if remove_person(id)? { http.Response.no_content() } else { http.Response.error_json(409, "last_person", "The last person must stay.") }
-        },
         27 | 28 => {
             let .Some(id) = item_id(req) else { return not_found() }
+            if v.role != "owner" { return only_owner() }
             let .Some(w) = work_of(id)? else { return not_found() }
             if req.route_id() == 27 {
                 let name = ""
@@ -188,13 +159,13 @@ priv fn answer(req: http.Request) -> http.Response needs { std.sys.Fs, sql.Db, S
             std.url.decode_segment(req.param(0) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
             http.Response.json(200, items_with(name)?)
         },
-        12 => http.Response.json(200, make_home(list_items(person_of(req.header("cookie") ?? "")?)?)),
+        12 => http.Response.json(200, make_home(list_items(v.person)?)),
         13 => {
             let .Some(id) = item_id(req) else { return not_found() }
-            let .Some(next) = next_episode(list_items(person_of(req.header("cookie") ?? "")?)?, id) else { return http.Response.no_content() }
+            let .Some(next) = next_episode(list_items(v.person)?, id) else { return http.Response.no_content() }
             http.Response.json(200, next)
         },
-        _ => not_found(),
+        _ => answer_account(req, v)?,
     }
 }
 
@@ -211,8 +182,9 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segments, Login, Matches } {
+pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        add_account_routes(mut b)?
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
@@ -224,9 +196,7 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Get, "/media/{id}/subtitles/{track}", 8)?
         b.add(.Get, "/api/items/{id}/details", 9)?
         b.add(.Get, "/media/{id}/poster", 10)?
-        b.add(.Post, "/login", LOGIN_ROUTE)?
         b.add(.Get, "/api/home", 12)?
-        b.add(.Get, "/api/people", 17)?
         b.add(.Get, "/api/items/{id}/matches/{name}", 27)?
         b.add(.Put, "/api/items/{id}/match", 28)?
         b.add(.Get, "/api/actors/{name}", 26)?
@@ -235,8 +205,6 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
         b.add(.Get, "/media/{id}/still", 23)?
         b.add(.Get, "/media/{id}/still/{second}", 24)?
         b.add(.Get, "/media/{id}/subtitles/{track}/list.m3u8", 21)?
-        b.add(.Post, "/api/people", 18)?
-        b.add(.Delete, "/api/people/{id}", 19)?
         b.add(.Get, "/media/{id}/picture/{part}", 14)?
         b.add(.Get, "/media/{id}/converted/{lines}/{part}", 25)?
         b.add(.Get, "/media/{id}/sound/{track}/{part}", 15)?
@@ -246,13 +214,14 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
-        if req.route_id() == LOGIN_ROUTE { return log_in(req) }
-        if !Login.is_allowed(req.header("cookie") ?? "") {
-            if req.route_id() == 0 { return login_page(200, "") }
-            return http.Response.error_json(401, "login_required", "Open the first page and log in.")
-        }
         try {
-            answer(req)?
+            if is_foreign(req, is_open()?) { return http.Response.error_json(403, "foreign", "A different site sent this request.") }
+            if answer_stranger(req)? is .Some(res) { return res }
+            let .Some(v) = visitor(req.header("cookie") ?? "")? else {
+                if req.route_id() == 0 { return page(LOGIN_PAGE) }
+                return http.Response.error_json(401, "login_required", "Open the first page and sign in.")
+            }
+            answer(req, v)?
         } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("error: cannot read $path: ${std.text.show(kind)}")
@@ -267,6 +236,7 @@ pub layer MediaServer: http.App needs { std.sys.Fs, std.sys.Stdio, sql.Db, Segme
                 http.Response.error_json(502, "no_answer", "TMDB did not answer: $reason.")
             },
             UnsupportedMedia { codec } => http.Response.error_json(415, "unsupported", "The server cannot play $codec video."),
+            std.os.Errno { .. } => http.Response.error_json(500, "no_random", "The system gives no random numbers."),
             e => {
                 std.sys.Stdio.eprintln("error: cannot use the catalogue: ${std.text.show(e)}")
                 http.Response.error_json(500, "database_failed", "The server could not use the database.")

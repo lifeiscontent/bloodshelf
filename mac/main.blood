@@ -92,14 +92,13 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
     if kept.address.is_empty() { kept.address = "http://localhost:8666" }
     s.me = kept.person
     s.sign.address = kept.address.clone()
-    let l = media_client.Line { to: media_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person }, asked: std.Set.new() }
+    let l = media_client.Line { to: media_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: "Mac app" }, asked: std.Set.new() }
     let w = ui.Scene.open<media_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
-    let to_password = false
-    let to_search = false
+    let to_field = false
     // The sound that the player must change to, or a negative number.
     let sound: i64 = -1
     let step: u64 = 0
@@ -124,7 +123,7 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
             let was_closed = s.sign.closed
             if media_client.take(mut s, album, mut l, a.answer) { write_settings(start.settings, media_client.settings_of(s, l)) }
             // The keyboard goes to the field that the person must fill in.
-            if s.sign.closed && !was_closed { to_password = true }
+            if s.sign.closed && !was_closed { to_field = true }
             w.invalidate()
         }
         media_client.look(mut s, mut w)
@@ -162,9 +161,9 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
                     sh.clear_external(media_client.FILM)
                     s.film.clear()
                 },
-                .Connect | .Person { .. } | .Leave | .Search | .Matches | .Choose { .. } => match media_client.obey(mut s, album, mut l, o) {
+                .Connect | .Person { .. } | .Leave | .Focus | .Matches | .Choose { .. } => match media_client.obey(mut s, album, mut l, o) {
                     .KeepSettings => write_settings(start.settings, media_client.settings_of(s, l)),
-                    .FocusField => { to_search = true },
+                    .FocusField => { to_field = true },
                     .Nothing | .Player => {},
                 },
             }
@@ -212,14 +211,9 @@ priv fn window(start: Start, asks: std.sync.Channel<media_client.Asked>, answers
             let _ = if hidden { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame()) }
         }
         // The keyboard can go only to a field that is on the screen.
-        if to_password && !(kind is ui.engine.FrameKind.Idle) {
-            to_password = false
-            w.input_with(mut s, .Focus { id: media_client.field_place(true) }, media_client.draw, media_client.on)
-            w.invalidate()
-        }
-        if to_search && !(kind is ui.engine.FrameKind.Idle) {
-            to_search = false
-            w.input_with(mut s, .Focus { id: if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Match { .. } { media_client.match_place() } else { media_client.search_place(s.opened) } }, media_client.draw, media_client.on)
+        if to_field && !(kind is ui.engine.FrameKind.Idle) {
+            to_field = false
+            w.input_with(mut s, .Focus { id: media_client.first_field(s) }, media_client.draw, media_client.on)
             w.invalidate()
         }
         if step < script.len() && s.now - step_at > script[step].seconds {

@@ -61,7 +61,7 @@ priv fn phone_wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
-            .Player | .People | .Match { .. } => {},
+            .Player | .People | .Unlock { .. } | .Match { .. } => {},
         }
     }
     if hero_of(s.home) is .Some(i) { out.push((tall_key(i.id), .Tall)) }
@@ -366,6 +366,7 @@ priv fn phone_draw(s: State, mut v: ui.View<Msg>, page: Page) {
         .Details { id } => phone_details(mut v, s, id),
         .Show { id } => phone_show(mut v, s, id),
         .People => phone_people(mut v, s),
+        .Unlock { id } => draw_unlock(mut v, s, id, s.size),
         .Wall { n } => phone_wall(mut v, s, n),
         .Match { .. } => draw_match(mut v, s, s.size),
         // The player of the phone is above the page.

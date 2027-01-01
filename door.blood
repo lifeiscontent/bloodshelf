@@ -1,0 +1,203 @@
+/// The part of the HTTP API that is for the accounts.
+namespace blood_media
+
+priv const ME_ROUTE: u32 = 29
+priv const LOGIN_ROUTE: u32 = 30
+priv const SETUP_ROUTE: u32 = 31
+priv const JOIN_ROUTE: u32 = 32
+priv const INVITATION_ROUTE: u32 = 33
+priv const JOIN_PAGE_ROUTE: u32 = 42
+
+/// What a device sends to sign in, to make the first owner, or to use an invitation.
+@derive(std.Json)
+priv struct Knock { token: str = "", name: str = "", password: str = "", device: str = "" }
+
+@derive(std.Json)
+priv struct NewPassword { old: str, new: str }
+
+@derive(std.Json)
+priv struct NewPin { password: str = "", pin: str }
+
+@derive(std.Json)
+priv struct Change { id: i64, secret: str = "" }
+
+@derive(std.Json)
+priv struct NewInvite { role: str = "home", person: i64 = 0 }
+
+/// The state of this device. `state` is `in`, `open` (there is no owner, and no sign-in), `setup` (the
+/// server waits for its first owner) or `closed`.
+@derive(std.Json)
+priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false }
+
+/// A person in the list. `need` is what this device must send to change to them: `nothing`, `pin`,
+/// `password` or `never`.
+@derive(std.Json)
+priv struct Face { id: i64, name: str, role: str, need: str, has_password: bool, has_pin: bool }
+
+@derive(sql.Row)
+priv struct FaceRow { id: i64, name: str, role: str, has_password: bool, has_pin: bool }
+
+priv fn faces(v: Visitor) -> Vec<Face> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, name, role, password <> '' AS has_password, pin <> '' AS has_pin FROM people ORDER BY id".query_as<FaceRow>()?
+    let account_role = "guest"
+    for r in rows { if r.id == v.account { account_role = r.role.clone() } }
+    let out: Vec<Face> = []
+    for r in rows {
+        let need = if v.device == 0 { Need.Nothing } else { need_for(v.account, account_role, r.id, r.role, r.has_password, r.has_pin) }
+        // Only the owner sees the guests.
+        if need == .Never && v.role != "owner" { continue }
+        let word = match need { .Nothing => "nothing", .Pin => "pin", .Password => "password", .Never => "never" }
+        out.push(Face { id: r.id, name: r.name.clone(), role: r.role.clone(), need: word.clone(), has_password: r.has_password, has_pin: r.has_pin })
+    }
+    out
+}
+
+priv fn bad_body() -> http.Response { http.Response.error_json(400, "bad_json", "The server does not understand this message.") }
+
+priv fn entry_response(e: Entry) -> http.Response {
+    match e {
+        .Welcome { cookie } => if cookie.is_empty() { http.Response.no_content() } else { http.Response.no_content().with_header("Set-Cookie", cookie) },
+        .Wrong => http.Response.error_json(403, "wrong", "That is not correct."),
+        .Paused => http.Response.error_json(429, "paused", "There were too many wrong guesses. Wait, then try again."),
+        .Refused { reason } => http.Response.error_json(409, "refused", reason),
+    }
+}
+
+/// The name of the host without its port.
+priv fn host_name(host: str) -> str {
+    if host.starts_with("[") { return host.split("]")[0].clone() }
+    host.split(":")[0].clone()
+}
+
+/// A web page from a different site must not use this server with the cookies of a visitor. A server
+/// without an owner has no cookies, thus it also checks the name of the host: a strange site can give
+/// its own name to this computer.
+priv fn is_foreign(req: http.Request, open: bool) -> bool {
+    let host = req.header("host") ?? ""
+    if open {
+        let name = host_name(host)
+        if name != "localhost" && name != "127.0.0.1" && name != "[::1" && !name.is_empty() { return true }
+    }
+    if req.head.method is .Get || req.head.method is .Head { return false }
+    let .Some(origin) = req.header("origin") else { return false }
+    origin != "http://$host" && origin != "https://$host"
+}
+
+/// Answers a request that needs no sign-in. The result is `None` for all other requests.
+priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    match req.route_id() {
+        ME_ROUTE => {
+            let cookies = req.header("cookie") ?? ""
+            let .Some(v) = visitor(cookies)? else {
+                return .Some(http.Response.json(200, Me { state: if has_owner()? { "closed" } else { "setup" } }))
+            }
+            let s = secrets_of(v.person)?
+            let (password, pin) = if s is .Some(x) { (x.password.len() > 0, x.pin.len() > 0) } else { (false, false) }
+            .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin }))
+        },
+        JOIN_PAGE_ROUTE => .Some(page(LOGIN_PAGE)),
+        LOGIN_ROUTE | SETUP_ROUTE | JOIN_ROUTE | INVITATION_ROUTE => {
+            let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }
+            if req.route_id() == INVITATION_ROUTE {
+                let .Some(i) = invite_of(k.token)? else { return .Some(http.Response.error_json(404, "old", "This invitation is old, or someone used it. Ask for a new one.")) }
+                return .Some(http.Response.json(200, NewPerson { name: i.name.clone() }))
+            }
+            let e = match req.route_id() {
+                LOGIN_ROUTE => sign_in(k.name, k.password, k.device)?,
+                SETUP_ROUTE => make_owner(k.token, k.name, k.password, k.device)?,
+                _ => join(k.token, k.name, k.password, k.device)?,
+            }
+            if e is .Wrong { return .Some(http.Response.error_json(403, "wrong", "The name or the password is not correct.")) }
+            .Some(entry_response(e))
+        },
+        _ => .None,
+    }
+}
+
+priv fn only_owner() -> http.Response { http.Response.error_json(403, "not_owner", "Only the owner of the server can do this.") }
+
+/// Answers a request about the accounts from a person who is signed in.
+priv fn answer_account(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, Guard } fails { sql.Error, std.os.Errno } {
+    match req.route_id() {
+        17 => http.Response.json(200, faces(v)?),
+        18 => {
+            if v.role != "owner" { return only_owner() }
+            let asked = std.json.decode_bytes<NewPerson>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            let .Some(person) = add_person(asked.name)? else {
+                return http.Response.error_json(409, "bad_name", "Use a new name of 1 to $MAX_NAME letters.")
+            }
+            http.Response.json(201, person)
+        },
+        19 => {
+            if v.role != "owner" { return only_owner() }
+            let .Some(id) = item_id(req) else { return not_found() }
+            if remove_person(id)? { http.Response.no_content() } else { http.Response.error_json(409, "last_person", "The owner and the last person must stay.") }
+        },
+        34 => {
+            let _ = remove_device(v, v.device)?
+            http.Response.no_content().with_header("Set-Cookie", "$TOKEN_COOKIE=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+        },
+        35 => {
+            let c = std.json.decode_bytes<Change>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            entry_response(change_person(v, c.id, c.secret)?)
+        },
+        36 => {
+            let p = std.json.decode_bytes<NewPassword>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            entry_response(change_password(v, p.old, p.new)?)
+        },
+        37 => {
+            let p = std.json.decode_bytes<NewPin>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            let e = confirm(v, p.password)?
+            if e is .Welcome { .. } && !set_pin(v.person, p.pin)? { return bad_pin() }
+            entry_response(e)
+        },
+        38 => http.Response.json(200, list_devices(v)?),
+        39 => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            if remove_device(v, id)? { http.Response.no_content() } else { not_found() }
+        },
+        40 => {
+            if v.role != "owner" || v.device == 0 { return only_owner() }
+            let i = std.json.decode_bytes<NewInvite>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            if i.role != "home" && i.role != "guest" { return bad_body() }
+            if i.person != 0 && secrets_of(i.person)?.is_none() { return not_found() }
+            http.Response.json(201, Knock { token: invite(i.role, i.person)? })
+        },
+        41 => {
+            if v.role != "owner" { return only_owner() }
+            let .Some(id) = item_id(req) else { return not_found() }
+            let p = std.json.decode_bytes<NewPin>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+            // A person with a password looks after their own PIN.
+            let .Some(s) = secrets_of(id)? else { return not_found() }
+            if s.password.len() > 0 { return http.Response.error_json(409, "refused", "This person changes their own PIN.") }
+            if set_pin(id, p.pin)? { http.Response.no_content() } else { bad_pin() }
+        },
+        _ => not_found(),
+    }
+}
+
+priv fn bad_pin() -> http.Response { http.Response.error_json(409, "bad_pin", "Use 4 to 8 digits for the PIN.") }
+
+priv fn page(text: str) -> http.Response {
+    http.Response.text(200, text.clone()).with_header("Content-Type", "text/html; charset=utf-8").with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn add_account_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/people", 17)?
+    b.add(.Post, "/api/people", 18)?
+    b.add(.Delete, "/api/people/{id}", 19)?
+    b.add(.Put, "/api/people/{id}/pin", 41)?
+    b.add(.Get, "/api/me", ME_ROUTE)?
+    b.add(.Post, "/api/login", LOGIN_ROUTE)?
+    b.add(.Post, "/api/setup", SETUP_ROUTE)?
+    b.add(.Post, "/api/join", JOIN_ROUTE)?
+    b.add(.Post, "/api/invitation", INVITATION_ROUTE)?
+    b.add(.Get, "/join", JOIN_PAGE_ROUTE)?
+    b.add(.Post, "/api/logout", 34)?
+    b.add(.Put, "/api/me/person", 35)?
+    b.add(.Put, "/api/me/password", 36)?
+    b.add(.Put, "/api/me/pin", 37)?
+    b.add(.Get, "/api/devices", 38)?
+    b.add(.Delete, "/api/devices/{id}", 39)?
+    b.add(.Post, "/api/invites", 40)?
+}

@@ -1,7 +1,8 @@
 /// Takes pictures of the pages for the tests. Usage: `shots ADDRESS DIRECTORY SHOW FILM`, with the ids
 /// of the first episode of a show and of a film. It makes no window, unless there is a fifth word. The
-/// variable `SHOTS_SETTINGS` is the file that keeps the settings. With the variable `SHOTS_PASSWORD`,
-/// the script only logs in: first with a wrong password, then with that one. With the variable
+/// variable `SHOTS_SETTINGS` is the file that keeps the settings. With the variables
+/// `SHOTS_NAME` and `SHOTS_PASSWORD`, the script only signs in: first with a wrong password, then with
+/// that one. With `SHOTS_PIN`, it changes to the person 2, and back to the person 1. With the variable
 /// `SHOTS_ACTOR`, it looks at the library: the walls of a genre and of that actor.
 /// With `SHOTS_FIX`, it looks for that name and gives the film the details of the work `SHOTS_WORK`.
 namespace media_mac.shots
@@ -19,10 +20,22 @@ pub fn main() -> u8 {
         let password = std.sys.Env.var("SHOTS_PASSWORD") ?? ""
         let script: Vec<media_mac.Step> = []
         if password.len() > 0 {
-            script.push(media_mac.Step { seconds: 1.0, text: "a wrong password", enter: true })
+            script.push(media_mac.Step { seconds: 1.0, text: std.sys.Env.var("SHOTS_NAME") ?? "", enter: true })
+            script.push(media_mac.Step { seconds: 0.5, text: "a wrong password", enter: true })
             script.push(media_mac.Step { seconds: 1.0, shot: "$dir/wrong.png", text: password.clone() })
             script.push(media_mac.Step { seconds: 0.3, shot: "$dir/sign.png", enter: true })
             script.push(media_mac.Step { seconds: 1.5, shot: "$dir/open.png" })
+        } else if std.sys.Env.var("SHOTS_PIN") is .Some(pin) {
+            for step in [
+                media_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                media_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 2 }) },
+                media_mac.Step { seconds: 1.5, shot: "$dir/child.png", msg: .Some(.People) },
+                media_mac.Step { seconds: 0.5, msg: .Some(.Person { id: 1 }) },
+                media_mac.Step { seconds: 0.5, text: "0000", enter: true },
+                media_mac.Step { seconds: 1.0, shot: "$dir/pin.png", text: pin.clone() },
+                media_mac.Step { seconds: 0.3, enter: true },
+                media_mac.Step { seconds: 1.5, shot: "$dir/back.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_FIX") is .Some(work) {
             // Corrects the film: the first work with the name `work`.
             let right: Option<i64> = try std.num.parse_i64(std.sys.Env.var("SHOTS_WORK") ?? "")

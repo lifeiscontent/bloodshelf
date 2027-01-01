@@ -1,0 +1,127 @@
+namespace blood_media
+
+const PASSWORD: str = "correct horse"
+
+priv fn ask(method: http.Method, path: str, cookie: str, body: str) -> http.TestReq {
+    http.TestReq.new(method, path).header("Cookie", cookie).header("Content-Type", "application/json").body_text(body)
+}
+
+priv fn cookie_in(e: Entry) -> str {
+    match e {
+        .Welcome { cookie } => cookie.split(";")[0].clone(),
+        _ => "",
+    }
+}
+
+test "each route needs a sign-in, and a device that signs out is a stranger again" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
+        GuardLive("123"), http.Client.Stub(.empty()), TmdbMatches("token"), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        assert std.text.from_utf8_lossy(s.get("/api/me").body).contains("setup")
+        assert s.call(ask(.Post, "/api/setup", "", "{\"token\":\"124\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}")).status == 409
+        let made = s.call(ask(.Post, "/api/setup", "", "{\"token\":\"123\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}"))
+        assert made.status == 204
+
+        let paths: Vec<str> = ["/api/items", "/api/people", "/api/devices", "/media/1", "/media/1/init", "/media/1/0", "/media/1/poster", "/media/1/subtitles/t1", "/media/1/film.m3u8", "/api/items/1/details", "/api/items/1/stream", "/api/items/1/subtitles"]
+        for p in paths { assert s.get(p).status == 401 }
+        assert s.call(ask(.Put, "/api/items/1/position", "", "{\"position_ms\":1}")).status == 401
+        assert s.call(ask(.Post, "/api/invites", "", "{}")).status == 401
+
+        assert s.call(ask(.Post, "/api/login", "", "{\"name\":\"Ada\",\"password\":\"wrong\"}")).status == 403
+        let res = s.call(ask(.Post, "/api/login", "", "{\"name\":\"ada\",\"password\":\"$PASSWORD\"}"))
+        let cookie = res.headers_all("set-cookie")[0].split(";")[0].clone()
+        assert s.call(ask(.Get, "/api/items", cookie, "")).status == 200
+        assert s.call(ask(.Get, "/api/items", "${cookie}0", "")).status == 401
+        assert s.call(ask(.Post, "/api/logout", cookie, "")).status == 204
+        assert s.call(ask(.Get, "/api/items", cookie, "")).status == 401
+    }
+}
+
+test "a page of a different site cannot use the server" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, SegmentsLive,
+        GuardLive(""), http.Client.Stub(.empty()), TmdbMatches("token"), MediaServer, http.Exchange.FromApp,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        assert s.call(http.TestReq.new(.Get, "/api/items").header("Host", "localhost:8666")).status == 200
+        assert s.call(http.TestReq.new(.Get, "/api/items").header("Host", "evil.example")).status == 403
+        for (origin, status) in [("http://evil.example", 403u16), ("http://localhost:8666", 201u16)] {
+            assert s.call(http.TestReq.new(.Post, "/api/people").header("Host", "localhost:8666").header("Origin", origin).body_text("{\"name\":\"Bo\"}")).status == status
+        }
+    }
+}
+
+test "the watch history of the first person goes to the owner, and there is one owner" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+        open_library()?
+        let first = person_of("")?
+        let .Some(v) = visitor(cookie_in(make_owner("", "Ada", PASSWORD, "")?))? else { fail std.NotFound {} }
+        assert v.person == first && v.role == "owner"
+        assert visitor("")? is .None
+        assert make_owner("", "Bo", PASSWORD, "")? is .Refused { .. }
+        assert !remove_person(first)?
+    }
+}
+
+test "a person in the home cannot become a person with a secret, and a guest stays who they are" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+        open_library()?
+        let .Some(ada) = visitor(cookie_in(make_owner("", "Ada", PASSWORD, "")?))? else { fail std.NotFound {} }
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        let bo_cookie = cookie_in(join(invite("home", 0)?, "Bo", "a second password", "Phone")?)
+        let .Some(bo) = visitor(bo_cookie)? else { fail std.NotFound {} }
+        assert bo.role == "home"
+
+        assert change_person(bo, ada.person, "")? is .Wrong
+        assert change_person(bo, ada.person, "a second password")? is .Wrong
+        assert change_person(bo, kid.id, "")? is .Welcome { .. }
+        let .Some(now) = visitor(bo_cookie)? else { fail std.NotFound {} }
+        assert now.person == kid.id && now.account == bo.account
+
+        // With a PIN, a child who watches on the device of Bo cannot go back to Bo.
+        assert set_pin(bo.person, "1234")?
+        assert !set_pin(bo.person, "12a4")?
+        assert change_person(now, bo.person, "")? is .Wrong
+        assert change_person(now, bo.person, "1234")? is .Welcome { .. }
+
+        let .Some(guest) = visitor(cookie_in(join(invite("guest", 0)?, "Gus", "a third password", "")?))? else { fail std.NotFound {} }
+        assert change_person(guest, kid.id, "")? is .Refused { .. }
+        assert change_person(ada, guest.person, "a third password")? is .Refused { .. }
+    }
+}
+
+test "an invitation works one time, and a new password signs the other devices out" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("") } {
+        open_library()?
+        let old = cookie_in(make_owner("", "Ada", PASSWORD, "Mac")?)
+        let token = invite("home", 0)?
+        // A bad name does not use the invitation.
+        assert join(token, "ada", "a second password", "")? is .Refused { .. }
+        assert join(token, "Bo", "a second password", "")? is .Welcome { .. }
+        assert join(token, "Cy", "a second password", "")? is .Refused { .. }
+
+        let here = cookie_in(sign_in("Ada", PASSWORD, "Phone")?)
+        let .Some(v) = visitor(here)? else { fail std.NotFound {} }
+        assert list_devices(v)?.len() == 2
+        assert change_password(v, "wrong", "a new password")? is .Wrong
+        assert change_password(v, PASSWORD, "a new password")? is .Welcome { .. }
+        assert visitor(old)? is .None
+        assert visitor(here)?.is_some()
+
+        assert join(invite("home", v.person)?, "", "one more password", "")? is .Welcome { .. }
+        assert visitor(here)? is .None
+        assert sign_in("Ada", "one more password", "")? is .Welcome { .. }
+    }
+}
+
+test "ten wrong guesses stop all guesses for a person, and not for the others" {
+    provide { std.sys.Clock.Live, GuardLive("") } {
+        for _ in 0..MAX_TRIES { assert Guard.try_once(1, PIN_PAUSE) }
+        assert !Guard.try_once(1, PIN_PAUSE)
+        assert Guard.try_once(2, PIN_PAUSE)
+    }
+}

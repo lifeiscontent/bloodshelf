@@ -3,7 +3,8 @@ namespace blood_media
 
 priv const MAX_PEOPLE: i64 = 20
 priv const MAX_NAME: u64 = 40
-/// The cookie that holds the id of the person. It is a choice and not a login.
+/// The cookie that holds the id of the person on a server without an owner. It is a choice and not a
+/// sign-in.
 priv const PERSON_COOKIE: str = "blood_media_person"
 
 @derive(sql.Row, std.Json, Eq, Show)
@@ -24,21 +25,31 @@ pub fn person_of(cookies: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT MIN(id) FROM people".scalar_opt<i64>()? ?? 1
 }
 
+/// Removes the spaces around a name. The result is `None` when the name is empty or too long.
+priv fn clean_name(name: str, longest: u64) -> Option<str> {
+    let clean = name.trim()
+    if clean.len() == 0 || clean.len() > longest { .None } else { .Some(clean.clone()) }
+}
+
 /// Adds a person. The result is `None` when the name is empty, too long or in use, or when there
 /// are too many people.
 pub fn add_person(name: str) -> Option<Person> needs { sql.Db } fails { sql.Error } {
-    let clean = name.trim()
-    if clean.len() == 0 || clean.len() > MAX_NAME { return .None }
+    let .Some(clean) = clean_name(name, MAX_NAME) else { return .None }
     let people = list_people()?
-    if people.len().to_i64() >= MAX_PEOPLE || people.any({ p => p.name == clean }) { return .None }
+    if people.len().to_i64() >= MAX_PEOPLE || people.any({ p => std.text.eq_ignore_ascii_case(p.name, clean) }) { return .None }
     let _ = sql"INSERT INTO people(name) VALUES($clean)".exec()?
     let id = sql"SELECT id FROM people WHERE name = $clean".scalar_opt<i64>()? ?? 0
     .Some(Person { id, name: clean.clone() })
 }
 
-/// Removes a person and their watch positions. The last person stays.
+/// Removes a person, their watch positions and their devices. The owner and the last person stay.
 pub fn remove_person(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     if list_people()?.len() < 2 { return false }
+    if sql"DELETE FROM people WHERE id = $id AND role <> 'owner'".exec()? == 0 { return false }
     let _ = sql"DELETE FROM watched WHERE person = $id".exec()?
-    sql"DELETE FROM people WHERE id = $id".exec()? > 0
+    let _ = sql"DELETE FROM invites WHERE person = $id".exec()?
+    // Another person can watch on a device of this person, and this person on a device of another one.
+    let _ = sql"DELETE FROM devices WHERE account = $id".exec()?
+    let _ = sql"UPDATE devices SET person = account WHERE person = $id".exec()?
+    true
 }

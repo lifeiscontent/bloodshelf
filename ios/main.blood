@@ -44,7 +44,7 @@ pub fn open(kept: [u8]) -> u64 {
     let settings = found ?? media_client.Settings {}
     let s = media_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 } }
     s.sign.address = settings.address.clone()
-    let line = media_client.Line { to: media_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person }, asked: std.Set.new() }
+    let line = media_client.Line { to: media_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
     // Without an address, there is no server to ask.
     if settings.address.is_empty() { s.sign.open = true } else { line.ask(.Home) }
     std.hot.box_new(App { s: move s, line: move line, surface: ui.ios.Surface.new<media_client.Msg>(256, ui.tokens.Theme.Dark) })
@@ -71,17 +71,6 @@ pub fn work(ticket: u64) -> u64 {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         if media_client.answer_to(move asked) is .Some(found) { std.hot.box_new_shared(move found) } else { 0u64 }
     }
-}
-
-/// The field that has the keyboard, and the message for its new text.
-priv fn typed(a: App, text: str) -> Option<media_client.Msg> {
-    let at = a.surface.window.focused()
-    if at.is_none() { return .None }
-    if at == media_client.field_place(false) { return .Some(.Address { text: text.clone() }) }
-    if at == media_client.field_place(true) { return .Some(.Password { text: text.clone() }) }
-    if at == media_client.match_place() { return .Some(.FixName { text: text.clone() }) }
-    if at == media_client.search_place(a.s.opened) { return .Some(.Search { text: text.clone() }) }
-    .None
 }
 
 /// A finger that moves to the side moves a row of cards, or goes back from the left edge. The result
@@ -142,7 +131,6 @@ priv fn at_position(mut a: App, ms: i32) {
 priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone } {
     let album = media_client.Album { host: handle }
     let to_field = false
-    let to_password = false
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
     if !a.fonts {
         a.fonts = true
@@ -163,7 +151,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
             if turn == a.line.to.turn {
                 let was_closed = a.s.sign.closed
                 if media_client.take(mut a.s, album, mut a.line, move answer) { a.changed = true }
-                to_password = a.s.sign.closed && !was_closed
+                if a.s.sign.closed && !was_closed { to_field = true }
                 a.surface.window.invalidate()
             }
         }
@@ -181,7 +169,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // UIKit has the whole text of the field, and not only the new letters.
         let text: Option<str> = try std.text.from_utf8(payload.to_vec())
-        if typed(a, text ?? "") is .Some(m) { ui.dispatch_with(mut a.surface.window, mut a.s, m, media_client.draw, media_client.on) }
+        if media_client.typed(a.s, a.surface.window.focused(), text ?? "") is .Some(m) { ui.dispatch_with(mut a.surface.window, mut a.s, m, media_client.draw, media_client.on) }
     } else {
         if ev.kind == ui.engine.EV_DOWN {
             a.down_x = ev.a.to_f32() / 16.0
@@ -203,16 +191,16 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     media_client.ask_missing(mut a.s, album, mut a.line)
     for asked in move std.mem.replace(mut a.line.waiting, []) { Phone.work(std.hot.box_new_shared(move asked)) }
     a.surface.frame_with(a.s, handle, media_client.draw)
-    if to_password || to_field {
+    if to_field {
         // The keyboard can go only to a field that is on the screen.
-        let to = if to_password { media_client.field_place(true) } else if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] is .Match { .. } { media_client.match_place() } else { media_client.search_place(a.s.opened) }
+        let to = media_client.first_field(a.s)
         a.surface.window.input_with(mut a.s, .Focus { id: to }, media_client.draw, media_client.on)
         a.surface.window.invalidate()
         a.surface.frame_with(a.s, handle, media_client.draw)
     }
     let changed = a.changed
     a.changed = false
-    a.surface.requests(if typed(a, "").is_some() { 2000u32 } else { 0u32 }, changed)
+    a.surface.requests(if media_client.typed(a.s, a.surface.window.focused(), "").is_some() { 2000u32 } else { 0u32 }, changed)
 }
 
 /// One touch, key or frame. The result tells UIKit what the app needs next.

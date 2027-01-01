@@ -132,6 +132,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 6, name: "stills", up: "CREATE TABLE stills(item INTEGER PRIMARY KEY, stamp TEXT NOT NULL, picture BLOB NOT NULL)" },
         sql.Migration { version: 7, name: "episodes", up: EPISODES.clone() },
         sql.Migration { version: 8, name: "facts", up: FACTS.clone() },
+        sql.Migration { version: 9, name: "accounts", up: ACCOUNTS.clone() },
     ]
 }
 

@@ -7,10 +7,12 @@ cd "$(dirname "$0")"
 server=$(cd .. && pwd)/blood_media
 bmpeg=${BMPEG:-bmpeg}
 url=http://127.0.0.1:8667
+private=http://127.0.0.1:8668
 work=$(mktemp -d)
 pid=
+private_pid=
 stop() { [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; } || :; pid=; }
-trap 'stop; rm -rf "$work"' EXIT
+trap 'stop; [ -z "$private_pid" ] || kill "$private_pid"; rm -rf "$work"' EXIT
 (cd client && blood build -o "$work/client")
 # The Mac app builds while the videos are made.
 mac=
@@ -45,9 +47,6 @@ printf '1\n00:00:01,000 --> 00:00:02,500\n<i>Look</i>, a zebra.\n' >"${card%.mp4
 printf '<movie><plot>Bars &amp; tones.</plot></movie>' >"${card%.mp4}.nfo"
 head -c 5000 "$card" >"$work/videos/broken.mp4"
 
-if BLOOD_MEDIA_PASSWORD='' "$server" --lan --port 8667 --database "$work/library.db" "$work/videos" 2>/dev/null; then
-    echo "The server opened to the network without a password." >&2; exit 1
-fi
 start
 id_of() { sed -E "s/.*\"id\":([0-9]+),\"title\":\"$1\".*/\1/" "$work/items.json"; }
 id=$(id_of "The Test Card")
@@ -166,21 +165,39 @@ while get /api/items | grep -q '"title":"Newcomer"'; do
 done
 echo "ok: the running server follows the changes in the directory"
 
-# The Mac app logs in to a server with a password. Then it starts again, and must not need the password
-# again. It plays the film for some seconds, goes 30 s forward, and leaves the player. The film must have
-# its true colours, and the server must know the position.
+# A server that other devices can use needs an owner first. Its output has the code for the owner.
+"$server" --lan --port 8668 --database "$work/private.db" "$work/videos" 2>"$work/private.log" &
+private_pid=$!
+n=0
+until grep -q '#setup=' "$work/private.log"; do
+    n=$((n + 1)); [ "$n" -lt 50 ] || { echo "The server shows no setup link." >&2; exit 1; }
+    sleep 0.2
+done
+if "$work/client" get "$private/api/home" >/dev/null 2>&1; then
+    echo "The server opened to the network without an account." >&2; exit 1
+fi
+code=$(sed -n 's/.*#setup=//p' "$work/private.log")
+MEDIA_COOKIE=$("$work/client" enter "$private/api/setup" "{\"token\":\"$code\",\"name\":\"Ada\",\"password\":\"correct-horse\"}")
+"$work/client" put "$private/api/me/pin" '{"password":"correct-horse","pin":"2468"}' 2>/dev/null && { echo "A stranger changed a PIN." >&2; exit 1; }
+export MEDIA_COOKIE
+"$work/client" put "$private/api/me/pin" '{"password":"correct-horse","pin":"2468"}'
+"$work/client" enter "$private/api/people" '{"name":"Kid"}'
+echo "ok: a server on the network needs an owner"
+
+# The Mac app signs in. Then it starts again, and must not need the password again. It plays the film for
+# some seconds, goes 30 s forward, and leaves the player. The film must have its true colours, and the
+# server must know the position.
 if [ -n "$mac" ]; then
     wait "$mac"
-    fractal=$(id_of Fractal)
-    stop
-    BLOOD_MEDIA_PASSWORD=correct-horse "$server" --port 8667 --database "$work/library.db" "$work/videos" &
-    pid=$!
-    sleep 1
+    "$work/client" get "$private/api/items" >"$work/private.json"
+    private_id() { sed -E "s/.*\"id\":([0-9]+),\"title\":\"$1\".*/\1/" "$work/private.json"; }
+    film_id=$(private_id "The Test Card")
+    fractal=$(private_id Fractal)
     export SHOTS_SETTINGS="$work/kept/settings.json"
-    SHOTS_PASSWORD=correct-horse "$work/mac" localhost:8667 shots "$fractal" "$id"
+    SHOTS_NAME=Ada SHOTS_PASSWORD=correct-horse "$work/mac" localhost:8668 shots "$fractal" "$film_id"
     [ "$(ls -ld "$work/kept" | cut -c 1-10)" = "drwx------" ]
     rm -f shots/player.png
-    "$work/mac" "" shots "$fractal" "$id"
+    "$work/mac" "" shots "$fractal" "$film_id"
     "$bmpeg" -v error -i shots/player.png "$work/player.ppm"
     set -- $(sed -n 2p "$work/player.ppm" | tr -d '\000')
     head=$(head -n 3 "$work/player.ppm" | wc -c)
@@ -188,12 +205,15 @@ if [ -n "$mac" ]; then
     at=$((head + ($2 * 2 / 5 * $1 + $1 / 4) * 3 + 1))
     green=$(od -An -tu1 -j "$at" -N 1 "$work/player.ppm" | tr -d ' ')
     [ "$green" -gt 205 ] && [ "$green" -lt 230 ] || { echo "The green in the Mac app is $green." >&2; exit 1; }
-    stop
-    start
-    saved=$(sed -E "s/.*\"id\":$id,[^}]*\"position_ms\":([0-9]+).*/\1/" "$work/items.json")
+    "$work/client" get "$private/api/items" >"$work/private.json"
+    saved=$(sed -E "s/.*\"id\":$film_id,[^}]*\"position_ms\":([0-9]+).*/\1/" "$work/private.json")
     [ "$saved" -gt 30000 ] && [ "$saved" -lt 40000 ] || { echo "The Mac app saved the position $saved." >&2; exit 1; }
-    echo "ok: the Mac app logs in, plays a film and saves its position"
+    # The app changed to the child, and went back with the PIN.
+    SHOTS_PIN=2468 "$work/mac" "" shots "$fractal" "$film_id"
+    grep -q '"person":1' "$SHOTS_SETTINGS"
+    echo "ok: the Mac app signs in, plays a film, saves its position and changes the person"
 fi
+unset MEDIA_COOKIE
 
 "$work/client" put "$url/api/items/$id/position" '{"position_ms":30000}'
 stop

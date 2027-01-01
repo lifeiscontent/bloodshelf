@@ -75,8 +75,13 @@ test "a new person starts with an empty history" {
         page.goto(HOME)?
         page.locator("#racks section:first-child h2").wait_for_text("Keep watching")?
         page.locator("#who").click()?
-        page.locator("#person-name").fill("Ada")?
-        page.locator("#add-person button").click()?
+        page.locator("#account-open").click()?
+        page.locator("#add-person").click()?
+        page.locator("#ask-fields input").fill("Ada")?
+        page.locator("#ask-go").click()?
+        page.locator("#crew-list li:nth-child(2)").wait_for_text("Ada")?
+        page.locator("#account-close").click()?
+        page.locator("#people-list li:nth-child(2) .person").click()?
         page.locator("#who").wait_for_text("Ada")?
         page.locator("#racks section:first-child h2").wait_for_text("Shows")?
         page.locator("#who").click()?
