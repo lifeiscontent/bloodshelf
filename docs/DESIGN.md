@@ -6,7 +6,8 @@ Bloodshelf looks like a shelf of media at home. All apps use the same rules. The
 
 - **The shelf.** Closed cases stand beside each other. The case of the title that you choose opens, and its picture fills the page. This is the one bold thing in the design. All other parts are quiet.
 - **The picture gives the colour.** The frame is dark and has no colour. The colour behind a page comes from the picture of the title.
-- **Few places.** Tonight helps you choose one thing. Library shows all films and shows, and Music shows all albums. A place without content is not in the bar. Your account, the people and the server are on one page, behind your tile.
+- **Few places.** Tonight helps you choose one thing. Library shows all films and shows, Music shows all albums, and Photos shows all photos, the newest first. A place without content is not in the bar. Your account, the people and the server are on one page, behind your tile.
+- **Photos keep their shape.** A row of photos fills the width, and no photo loses its edges. One photo has the whole window, and the words above it go away with one push.
 - **Music stays with you.** While a song plays, a bar with it is at the bottom of each page. It is the only part that is above a page. A push on it shows the cover in full size.
 - **One main action.** Each page has one white button. Other buttons are thin white over the picture.
 

@@ -234,6 +234,20 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/other.png", msg: .Some(.Silence) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/silent.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_PHOTOS") is .Some(_) {
+            // `show` is an album.
+            for step in [
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/first.png", msg: .Some(.Photos) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/photos.png", wheel: 1500.0 },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/photos-down.png", msg: .Some(.ByAlbum { yes: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/albums.png", msg: .Some(.Album { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/album.png", msg: .Some(.View { set: show ?? 0, n: 2, slides: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/photo.png", msg: .Some(.Turn1 { by: 1 }) },
+                bloodshelf_mac.Step { seconds: 0.12, shot: "$dir/photo-turns.png" },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/photo-next.png", msg: .Some(.Slides) },
+                bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.
             for step in [

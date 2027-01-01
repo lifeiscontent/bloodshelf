@@ -33,6 +33,9 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     take_music(mut s, [])
+    take_albums(mut s, [])
+    s.sets.clear()
+    close_viewer(mut s)
     silence(mut s)
     s.loaded = false
     s.viewings.clear()
@@ -60,6 +63,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if new {
                 l.ask(.People)
                 l.ask(.Music)
+                l.ask(.Albums)
             }
             return new
         },
@@ -164,7 +168,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { album.add(pixels, width, height) }
-            let _ = s.pictures.put(move key, Loaded { image })
+            let _ = s.pictures.put(move key, Loaded { image, shape: if height > 0 { width.to_f32() / height.to_f32() } else { 1.0 } })
         },
         .About { id, about } => { let _ = s.abouts.put(id, move about) },
         .Cast { name, ids } => {
@@ -199,6 +203,12 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             } else if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
         },
         .Music { music } => take_music(mut s, move music),
+        .Albums { albums } => {
+            take_albums(mut s, move albums)
+            // A library with only photos shows them at once.
+            if at_photos(s) { l.ask(.Photos { id: 0 }) }
+        },
+        .Photos { id, photos } => take_photos(mut s, id, move photos),
         .Viewings { list } => { s.viewings = move list },
         .Moment { moment, trip, told } => take_moment(mut s, move moment, trip, told),
         .Parted { id } => { if id == s.together.id { lose_place(mut s, mut l) } },
@@ -274,8 +284,9 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
 /// long movement, because they also have the rows close to the screen.
 pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     let size = w.vp()
+    let was = s.size
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }
-    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else { s.wall_at }
+    let wall_at = if top is .Some(.Wall { n }) { w.scroll_of(wall_place(n)) } else if at_music(s) { w.scroll_of(music_place()) } else if at_photos(s) { w.scroll_of(photos_place(0)) } else if top is .Some(.Album { id }) { w.scroll_of(photos_place(id)) } else { s.wall_at }
     let low = match top {
         .Some(.Details { id }) => w.scroll_of(details_place(s, id)) > 60.0,
         .Some(.Show { id }) => w.scroll_of(details_place(s, id)) > 60.0,
@@ -285,8 +296,9 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
         s.low = low
         w.invalidate()
     }
-    if size == s.size && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
     s.size = size
+    fit_photos(mut s)
+    if size == was && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
     s.wall_at = wall_at
     w.invalidate()
 }
@@ -371,6 +383,11 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Music => {
             l.ask(.Music)
+            .Nothing
+        },
+        .Photos { id } => {
+            if id == 0 { l.ask(.Albums) }
+            l.ask(.Photos { id })
             .Nothing
         },
         .Matches => {

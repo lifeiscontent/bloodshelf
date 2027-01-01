@@ -286,6 +286,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 w.invalidate()
             }
         }
+        if bloodshelf_client.slide(mut s) { w.invalidate() }
         if follow_song(mut s, mut l, script.len() > 0, mut songs) { w.invalidate() }
         let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
         if bloodshelf_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
@@ -356,13 +357,15 @@ priv fn choose_folder(given: str, now: str) -> Option<str> needs { ui.desktop.Ho
     if (asked ?? .None) is .Some(paths) && paths.len() > 0 { .Some(paths[0].clone()) } else { .None }
 }
 
-/// Asks the person for films and for directories with films. `given` is the answer of a script.
+/// Asks the person for files and for directories with media. A file keeps its directories, because they tell what it belongs to. `given` is the answer of a script.
 priv fn choose_films(given: str) -> Vec<bloodshelf_client.Sending> needs { ui.desktop.Host, std.sys.Fs } {
     let paths: Vec<str> = if given.len() > 0 { [given.clone()] } else {
         let asked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose files, or folders with media"), prompt: .Some("Add"), can_choose_directories: true, allows_multiple: true })
         (asked ?? .None) ?? []
     }
     let out: Vec<bloodshelf_client.Sending> = []
+    // The part of a path that is not for the library. All chosen files come from one window, thus from one directory.
+    let before = if paths.len() > 0 { (std.path.parent(paths[0]) ?? "").len() } else { 0 }
     while paths.len() > 0 {
         let path = paths.pop() ?? ""
         let name = std.path.file_name(path) ?? ""
@@ -372,13 +375,19 @@ priv fn choose_films(given: str) -> Vec<bloodshelf_client.Sending> needs { ui.de
         if stat.kind == .Dir {
             let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
             for e in entries ?? [] { if e.kind == .Dir || e.kind == .File { paths.push(std.path.join(path, e.name)) } }
-        } else if stat.kind == .File && bloodshelf_client.can_send(name) { out.push(bloodshelf_client.Sending { path, name, size: stat.len }) }
+        } else if stat.kind == .File && bloodshelf_client.can_send(name) { out.push(bloodshelf_client.Sending { path, name: inside(path, before), size: stat.len }) }
     }
     out.sort_by({ a, b => std.text.cmp(a.name, b.name) })
     out
 }
 
-/// The films on this Mac.
+priv fn inside(path: str, before: u64) -> str {
+    let rest = if before < path.len() { path[before..path.len()].clone() } else { path.clone() }
+    while rest.starts_with("/") { rest = rest[1..rest.len()].clone() }
+    rest
+}
+
+/// The files on this Mac.
 pub layer MacFiles: bloodshelf_client.Files needs { std.sys.Fs } {
     fn part(path: str, at: u64, size: u64) -> Vec<u8> {
         let got: Option<Vec<u8>> = try read_part(path, at, size)

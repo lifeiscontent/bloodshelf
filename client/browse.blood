@@ -170,8 +170,10 @@ priv const UNDER: f32 = 62.0
 pub fn grid_of(count: u64, wide: f32, high: f32, at: f32) -> Grid { grid_with(count, wide, high, at, 1.5) }
 
 /// The same for pictures that are `tall` times as high as they are wide.
-priv fn grid_with(count: u64, wide: f32, high: f32, at: f32, tall: f32) -> Grid {
-    let least: f32 = if wide < 600.0 { 104.0 } else { 148.0 }
+priv fn grid_with(count: u64, wide: f32, high: f32, at: f32, tall: f32) -> Grid { grid_least(count, wide, high, at, tall, if wide < 600.0 { 104.0 } else { 148.0 }) }
+
+/// The same for cards that are `least` wide or wider.
+priv fn grid_least(count: u64, wide: f32, high: f32, at: f32, tall: f32, least: f32) -> Grid {
     let gap = gap_of(wide)
     let room = std.f32.max(wide - side_for(wide) * 2.0, least)
     let columns = std.num.max(((room + gap) / (least + gap)).to_u64(), 1)

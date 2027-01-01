@@ -1,0 +1,170 @@
+/// Reads what a camera wrote into a picture: when it took it, how the camera was turned, and the pictures inside a
+/// RAW file. The data has the structure of a TIFF file.
+///
+/// Files are untrusted: each load is bounds-checked, because a trap stops the server.
+namespace bloodshelf
+
+@derive(Eq, Show)
+pub struct Exif {
+    /// The time on the clock of the camera, as Unix seconds without a time zone.
+    pub taken_at: Option<i64> = .None,
+    /// How to turn the picture, from 1 to 8 as in the EXIF standard. 1 is not turned.
+    pub turn: u64 = 1,
+    pub camera: str = "",
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    /// The places of JPEG pictures in the data, and their sizes in bytes.
+    pub inside: Vec<(u64, u64)> = [],
+}
+
+/// Files in a loop or with very many parts are damaged.
+priv const MOST_PARTS: u64 = 32
+priv const MOST_ENTRIES: u64 = 1024
+
+/// A number of 16 bits, or 0 after the end of the data.
+priv fn tiff_u16(data: [u8], at: u64, big: bool) -> u64 {
+    if data.len() < 2 || at > data.len() - 2 { return 0 }
+    let (a, b) = (data[at].to_u64(), data[at + 1].to_u64())
+    if big { a << 8 | b } else { b << 8 | a }
+}
+
+priv fn tiff_u32(data: [u8], at: u64, big: bool) -> u64 {
+    if data.len() < 4 || at > data.len() - 4 { return 0 }
+    let (a, b) = (tiff_u16(data, at, big), tiff_u16(data, at + 2, big))
+    if big { a << 16 | b } else { b << 16 | a }
+}
+
+priv fn tiff_text(data: [u8], at: u64, len: u64) -> str {
+    if at > data.len() || len > data.len() - at { return "" }
+    let end = data[at..at + len].find_index({ b => b == 0 }) ?? len
+    std.text.from_utf8_lossy(data[at..at + end]).trim().clone()
+}
+
+/// Changes `2023:05:14 10:11:12` to seconds. A camera without a clock writes zeros or spaces.
+pub fn taken_time(text: str) -> Option<i64> {
+    let part: Vec<i64> = []
+    let n: i64 = -1
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' { n = (if n < 0 { 0i64 } else { n }) * 10 + (c - '0').to_i64() } else if n >= 0 { part.push(n); n = -1 }
+        if n > 9999 || part.len() > 5 { break }
+    }
+    if n >= 0 && n <= 9999 { part.push(n) }
+    if part.len() < 3 { return .None }
+    while part.len() < 6 { part.push(0) }
+    seconds_of_day(part[0], part[1], part[2], part[3], part[4], part[5])
+}
+
+priv fn seconds_of_day(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Option<i64> {
+    if year < 1826 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 { return .None }
+    let date: Option<std.time.Date> = try std.time.parse_date("$year-${two_digits(month)}-${two_digits(day)}")
+    let .Some(d) = date else { return .None }
+    .Some(std.time.days_from_civil(d) * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Reads the TIFF structure at the start of `data`. Damaged data gives only what comes before the damage.
+pub fn read_exif(data: [u8]) -> Exif {
+    let out = Exif {}
+    if data.len() < 8 { return out }
+    let big = data[0] == 'M' && data[1] == 'M'
+    if !big && !(data[0] == 'I' && data[1] == 'I') { return out }
+    let maker = ""
+    let parts: Vec<u64> = [tiff_u32(data, 4, big)]
+    let seen: u64 = 0
+    while seen < parts.len() && seen < MOST_PARTS {
+        let at = parts[seen]
+        seen += 1
+        let count = std.num.min(tiff_u16(data, at, big), MOST_ENTRIES)
+        if at == 0 || count == 0 { continue }
+        let first = seen == 1
+        let (jpeg_at, jpeg_len, strip_at, strip_len, packed) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        let (wide, high) = (0u64, 0u64)
+        for n in 0..count {
+            let entry = at + 2 + n * 12
+            if entry + 12 > data.len() { break }
+            let tag = tiff_u16(data, entry, big)
+            let kind = tiff_u16(data, entry + 2, big)
+            let many = tiff_u32(data, entry + 4, big)
+            let value = if kind == 3 && many == 1 { tiff_u16(data, entry + 8, big) } else { tiff_u32(data, entry + 8, big) }
+            match tag {
+                0x0100 => { wide = value },
+                0x0101 => { high = value },
+                0x0103 => { packed = value },
+                0x010f if first => { maker = tiff_text(data, if many > 4 { value } else { entry + 8 }, many) },
+                0x0110 if first => { out.camera = tiff_text(data, if many > 4 { value } else { entry + 8 }, many) },
+                0x0111 => { strip_at = value },
+                0x0112 if first => { if value >= 1 && value <= 8 { out.turn = value } },
+                0x0117 => { strip_len = value },
+                // More pictures in the same file.
+                0x014a => { if many == 1 { parts.push(value) } else { for i in 0..std.num.min(many, 8) { parts.push(tiff_u32(data, value + i * 4, big)) } } },
+                0x0201 => { jpeg_at = value },
+                0x0202 => { jpeg_len = value },
+                0x8769 => parts.push(value),
+                0x9003 => { if out.taken_at.is_none() { out.taken_at = taken_time(tiff_text(data, value, many)) } },
+                _ => {},
+            }
+        }
+        if wide * high > out.width * out.height { out.width = wide; out.height = high }
+        for (from, len) in [(jpeg_at, jpeg_len), (if packed == 6 || packed == 7 { strip_at } else { 0u64 }, strip_len)] { if from > 0 && len > 0 { out.inside.push((from, len)) } }
+        // The next part of the chain. The EXIF part has none.
+        let next = tiff_u32(data, at + 2 + count * 12, big)
+        if next > 0 && !parts.contains(next) { parts.push(next) }
+    }
+    // Many cameras have the name of their maker two times.
+    if maker.len() > 0 && !std.text.ascii_lower_str(out.camera).starts_with(std.text.ascii_lower_str(maker.split(" ")[0])) { out.camera = "$maker ${out.camera}".trim().clone() }
+    out
+}
+
+/// Finds the EXIF data and the size in the first part of a JPEG file. The size is 0 when it comes later.
+pub fn read_jpeg_exif(data: [u8]) -> Exif {
+    let out = Exif {}
+    let (wide, high) = (0u64, 0u64)
+    let at: u64 = 2
+    while at + 9 < data.len() && data[at] == 0xff {
+        let kind = data[at + 1]
+        if kind == 0xff { at += 1; continue }
+        let len = tiff_u16(data, at + 2, true)
+        if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc {
+            high = tiff_u16(data, at + 5, true)
+            wide = tiff_u16(data, at + 7, true)
+            break
+        }
+        if kind == 0xda || len < 2 { break }
+        let end = std.num.min(at + 2 + len, data.len())
+        if kind == 0xe1 && end > at + 18 && tiff_text(data, at + 4, 4) == "Exif" { out = read_exif(data[at + 10..end]) }
+        at += 2 + len
+    }
+    out.width = wide
+    out.height = high
+    out.inside = []
+    out
+}
+
+/// Gets the date from a file name such as `IMG_20230514_101112` or `Screenshot 2023-05-14 at 10.11.12`.
+pub fn date_in_name(name: str) -> Option<i64> {
+    let digits: Vec<(i64, u64)> = [((name.byte(n) - '0').to_i64(), n) for n in 0..name.len() if name.byte(n) >= '0' && name.byte(n) <= '9']
+    if digits.len() < 8 { return .None }
+    for n in 0..digits.len() - 7 {
+        // A date starts a number, and its parts have at most one sign between them.
+        if n > 0 && digits[n - 1].1 + 1 == digits[n].1 { continue }
+        if digits[n + 7].1 - digits[n].1 > 9 { continue }
+        let (year, month, day) = (digits_at(digits, n, 4), digits_at(digits, n + 4, 2), digits_at(digits, n + 6, 2))
+        // An old photo on paper can have its date, but eight digits without signs are then only a number.
+        if year < (if digits[n + 7].1 - digits[n].1 > 7 { 1826 } else { 1990 }) { continue }
+        if digits.len() >= n + 14 && digits[n + 13].1 - digits[n + 7].1 <= 12 {
+            let full = seconds_of_day(year, month, day, digits_at(digits, n + 8, 2), digits_at(digits, n + 10, 2), digits_at(digits, n + 12, 2))
+            if full.is_some() { return full }
+        }
+        let plain = seconds_of_day(year, month, day, 0, 0, 0)
+        if plain.is_some() { return plain }
+    }
+    .None
+}
+
+priv fn digits_at(digits: [(i64, u64)], at: u64, count: u64) -> i64 {
+    let sum: i64 = 0
+    for i in at..at + count { sum = sum * 10 + digits[i].0 }
+    sum
+}

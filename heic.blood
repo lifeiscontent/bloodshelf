@@ -1,0 +1,289 @@
+/// Opens HEIC pictures, which an iPhone makes. The file has boxes as an MP4 file has. The picture is a grid of
+/// small HEVC keyframes, and each one decodes alone.
+///
+/// Files are untrusted: each load is bounds-checked, because a trap stops the server.
+namespace bloodshelf
+
+priv const PITM: u32 = 0x7069746d
+priv const IINF: u32 = 0x69696e66
+priv const INFE: u32 = 0x696e6665
+priv const IREF: u32 = 0x69726566
+priv const DIMG: u32 = 0x64696d67
+priv const IPRP: u32 = 0x69707270
+priv const IPCO: u32 = 0x6970636f
+priv const IPMA: u32 = 0x69706d61
+priv const ILOC: u32 = 0x696c6f63
+priv const IDAT: u32 = 0x69646174
+priv const ISPE: u32 = 0x69737065
+priv const IROT: u32 = 0x69726f74
+priv const PROF: u32 = 0x70726f66
+priv const HVC1: u32 = 0x68766331
+priv const GRID: u32 = 0x67726964
+priv const EXIF: u32 = 0x45786966
+priv const MOST_TILES: u64 = 1024
+/// The largest picture that the server opens, in pixels. The newest phones make pictures of 48 million.
+priv const MOST_PIXELS: u64 = 120_000_000
+
+/// One part of the file: a tile, the grid or the EXIF data.
+priv struct Piece { id: u64, kind: u32 = 0, at: u64 = 0, len: u64 = 0, props: Vec<u64> = [], tiles: Vec<u64> = [] }
+
+/// Two numbers that belong together: a start and an end, or a width and a height.
+@derive(Copy)
+priv struct Two { a: u64 = 0, b: u64 = 0 }
+
+pub struct Heic {
+    /// The size before the turn.
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    pub exif: Exif = Exif {},
+    /// The place of the colour profile in the file, or nothing.
+    priv profile: Two = Two {},
+    priv columns: u64 = 1,
+    priv tile: Two = Two {},
+    priv config: Two = Two {},
+    priv tiles: Vec<(u64, u64)> = [],
+    priv matrix: u64 = 6,
+    priv full: bool = true,
+}
+
+priv fn bad_heic(reason: str) -> BadMedia { BadMedia { reason: "HEIC: $reason" } }
+
+/// A number of `bytes` bytes, and 0 after the end of the data.
+priv fn heic_number(data: [u8], at: u64, bytes: u64) -> u64 {
+    if bytes > data.len() || at > data.len() - bytes || bytes > 8 { return 0 }
+    let n: u64 = 0
+    for i in 0..bytes { n = n << 8 | data[at + i].to_u64() }
+    n
+}
+
+priv fn boxes_in(data: [u8], from: u64, end: u64) -> Vec<Mp4Box> fails { BadMedia } {
+    let out: Vec<Mp4Box> = []
+    let at = from
+    while at + 8 <= end {
+        let b = box_header(data[at..end], at, end)?
+        out.push(b)
+        at = b.end
+    }
+    out
+}
+
+priv fn piece_of(pieces: [Piece], id: u64) -> Option<u64> { pieces.find_index({ p => p.id == id }) }
+
+/// Reads the table of the file. `data` has the full file, or at least all that comes before the pictures.
+pub fn read_heic(data: [u8], size: u64) -> Heic fails { BadMedia } {
+    let meta: Option<Mp4Box> = .None
+    let at: u64 = 0
+    while at + 16 <= data.len() {
+        let b = box_header(data[at..], at, size)?
+        if b.kind == META { meta = .Some(b); break }
+        at = b.end
+    }
+    let .Some(m) = meta else { fail bad_heic("it has no table") }
+    if m.end > data.len() || m.end - m.body < 4 { fail bad_heic("its table is too long") }
+    let pieces: Vec<Piece> = []
+    let props: Vec<Mp4Box> = []
+    let main: u64 = 0
+    let inner: (u64, u64) = (0, 0)
+    let boxes = boxes_in(data, m.body + 4, m.end)?
+    for b in boxes {
+        let version = heic_number(data, b.body, 1)
+        if b.kind == PITM { main = heic_number(data, b.body + 4, if version == 0 { 2 } else { 4 }) }
+        if b.kind == IDAT { inner = (b.body, b.end) }
+        if b.kind == IINF {
+            for e in boxes_in(data, b.body + (if version == 0 { 6u64 } else { 8u64 }), b.end)? {
+                let wide: u64 = if heic_number(data, e.body, 1) == 3 { 4 } else { 2 }
+                if e.kind == INFE && pieces.len() < MOST_TILES * 4 { pieces.push(Piece { id: heic_number(data, e.body + 4, wide), kind: heic_number(data, e.body + 6 + wide, 4).to_u32() }) }
+            }
+        }
+    }
+    for b in boxes {
+        if b.kind == ILOC { read_places(data, b, inner, mut pieces) }
+        if b.kind == IREF {
+            let wide: u64 = if heic_number(data, b.body, 1) == 0 { 2 } else { 4 }
+            for r in boxes_in(data, b.body + 4, b.end)? {
+                if r.kind != DIMG { continue }
+                let .Some(n) = piece_of(pieces, heic_number(data, r.body, wide)) else { continue }
+                for i in 0..std.num.min(heic_number(data, r.body + wide, 2), MOST_TILES) { pieces[n].tiles.push(heic_number(data, r.body + wide + 2 + i * wide, wide)) }
+            }
+        }
+        if b.kind == IPRP {
+            for p in boxes_in(data, b.body, b.end)? {
+                if p.kind == IPCO { props = boxes_in(data, p.body, p.end)? }
+                if p.kind == IPMA { read_links(data, p, mut pieces) }
+            }
+        }
+    }
+    let .Some(top) = piece_of(pieces, main) else { fail bad_heic("it has no main picture") }
+    let out = Heic {}
+    if pieces.find_index({ p => p.kind == EXIF }) is .Some(n) {
+        let (from, end) = (pieces[n].at, pieces[n].at + pieces[n].len)
+        if end <= data.len() && end - from > 8 {
+            let skip = heic_number(data, from, 4)
+            if skip < end - from - 4 { out.exif = read_exif(data[from + 4 + skip..end]) }
+        }
+    }
+    // The boxes of the picture tell the turn. The EXIF data has it a second time.
+    out.exif.turn = 1
+    out.exif.inside = []
+    for p in pieces[top].props {
+        if p == 0 || p > props.len() { continue }
+        let b = props[p - 1]
+        if b.kind == ISPE { out.width = heic_number(data, b.body + 4, 4); out.height = heic_number(data, b.body + 8, 4) }
+        if b.kind == IROT { out.exif.turn = [1u64, 8, 3, 6][heic_number(data, b.body, 1) & 3] }
+        if b.kind == COLR { read_colours(data, b, mut out) }
+    }
+    if pieces[top].kind == GRID {
+        let g = pieces[top].at
+        out.columns = heic_number(data, g + 3, 1) + 1
+        let rows = heic_number(data, g + 2, 1) + 1
+        let wide: u64 = if heic_number(data, g + 1, 1) & 1 == 1 { 4 } else { 2 }
+        out.width = heic_number(data, g + 4, wide)
+        out.height = heic_number(data, g + 4 + wide, wide)
+        if pieces[top].tiles.len() != rows * out.columns { fail bad_heic("its grid is not complete") }
+        for id in pieces[top].tiles {
+            let .Some(n) = piece_of(pieces, id) else { fail bad_heic("a tile is absent") }
+            take_tile(data, pieces[n], props, mut out)?
+        }
+    } else {
+        take_tile(data, pieces[top], props, mut out)?
+        out.width = out.tile.a
+        out.height = out.tile.b
+    }
+    if out.width == 0 || out.height == 0 || out.width > 65535 || out.height > 65535 || out.width * out.height > MOST_PIXELS { fail bad_heic("its size is not correct") }
+    if out.config.a == 0 || out.tile.a * out.columns < out.width || out.tile.b * (out.tiles.len() / out.columns) < out.height { fail bad_heic("its tiles are too small") }
+    out
+}
+
+priv fn take_tile(data: [u8], p: Piece, props: [Mp4Box], mut out: Heic) fails { BadMedia } {
+    if p.kind != HVC1 { fail bad_heic("the server does not know its codec") }
+    for n in p.props {
+        if n == 0 || n > props.len() { continue }
+        let b = props[n - 1]
+        // All tiles have the same size and the same settings.
+        if b.kind == ISPE { out.tile = Two { a: heic_number(data, b.body + 4, 4), b: heic_number(data, b.body + 8, 4) } }
+        if b.kind == HVCC { out.config = Two { a: b.body, b: b.end } }
+        if b.kind == COLR { read_colours(data, b, mut out) }
+    }
+    out.tiles.push((p.at, p.at + p.len))
+}
+
+priv fn read_colours(data: [u8], b: Mp4Box, mut out: Heic) {
+    let kind = heic_number(data, b.body, 4).to_u32()
+    if kind == PROF { out.profile = Two { a: b.body + 4, b: b.end } }
+    if kind == NCLX {
+        out.matrix = heic_number(data, b.body + 8, 2)
+        out.full = heic_number(data, b.body + 10, 1) >= 128
+    }
+}
+
+/// Reads where each part is in the file. A part that is in pieces is not usual, and the server does not open it.
+priv fn read_places(data: [u8], b: Mp4Box, inner: (u64, u64), mut pieces: Vec<Piece>) {
+    let version = heic_number(data, b.body, 1)
+    let sizes = heic_number(data, b.body + 4, 2)
+    let (offset, length, base, index) = (sizes >> 12, sizes >> 8 & 15, sizes >> 4 & 15, if version > 0 { sizes & 15 } else { 0u64 })
+    let wide: u64 = if version < 2 { 2 } else { 4 }
+    let at = b.body + 6 + wide
+    for _ in 0..std.num.min(heic_number(data, b.body + 6, wide), MOST_TILES * 4) {
+        if at >= b.end { return }
+        let id = heic_number(data, at, wide)
+        at += wide
+        let way: u64 = 0
+        if version > 0 { way = heic_number(data, at, 2) & 15; at += 2 }
+        let from = heic_number(data, at + 2, base)
+        let count = heic_number(data, at + 2 + base, 2)
+        at += 4 + base
+        let place = heic_number(data, at + index, offset)
+        let len = heic_number(data, at + index + offset, length)
+        at += count * (index + offset + length)
+        let .Some(n) = piece_of(pieces, id) else { continue }
+        if count != 1 || way > 1 || from > 1 << 48 || place > 1 << 48 || len > 1 << 48 { continue }
+        pieces[n].at = from + place + (if way == 1 { inner.0 } else { 0u64 })
+        pieces[n].len = len
+    }
+}
+
+/// Reads which properties belong to each part.
+priv fn read_links(data: [u8], b: Mp4Box, mut pieces: Vec<Piece>) {
+    let wide: u64 = if heic_number(data, b.body, 1) < 1 { 2 } else { 4 }
+    let long = heic_number(data, b.body + 3, 1) & 1 == 1
+    let at = b.body + 8
+    for _ in 0..std.num.min(heic_number(data, b.body + 4, 4), MOST_TILES * 4) {
+        if at >= b.end { return }
+        let n = piece_of(pieces, heic_number(data, at, wide))
+        let count = heic_number(data, at + wide, 1)
+        at += wide + 1
+        for _ in 0..count {
+            let p = if long { heic_number(data, at, 2) & 0x7fff } else { heic_number(data, at, 1) & 0x7f }
+            at += if long { 2u64 } else { 1u64 }
+            if n is .Some(i) { pieces[i].props.push(p) }
+        }
+    }
+}
+
+/// Decodes the picture. Each pixel of the result is the mean of `step` times `step` pixels. The work uses all cores.
+pub fn open_heic(data: [u8], h: Heic, step: u64) -> image.Image needs { std.tasks.Tasks } fails { BadMedia } {
+    if h.config.b > data.len() { fail bad_heic("its settings are absent") }
+    for t in h.tiles { if t.1 > data.len() || t.0 > t.1 { fail bad_heic("a tile is absent") } }
+    let made = std.tasks.par_map(h.tiles, { t => try heic_tile(data[h.config.a..h.config.b], data[t.0..t.1], h, step) })
+    let (w, high) = (h.width / step, h.height / step)
+    let (tile_w, tile_h) = (h.tile.a / step, h.tile.b / step)
+    let pixels: Vec<u8> = Vec.filled(w * high * 4, 255u8)
+    for n in 0..made.len() {
+        match made[n] {
+            .Err(e) => fail BadMedia { reason: e.reason.clone() },
+            .Ok(tile) => {
+                let (left, top) = (n % h.columns * tile_w, n / h.columns * tile_h)
+                if left >= w { continue }
+                let wide = std.num.min(tile_w, w - left) * 4
+                for y in 0..tile_h {
+                    if top + y >= high { break }
+                    let to = ((top + y) * w + left) * 4
+                    pixels.copy_from_slice(to, tile, y * tile_w * 4, wide)
+                }
+            },
+        }
+    }
+    image.Image { w: w.to_u32(), h: high.to_u32(), pixels }
+}
+
+priv fn heic_tile(config: [u8], data: [u8], h: Heic, step: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { BadMedia } {
+    let planes = try {
+        let d = hevcdec.Decoder.new()
+        for (from, to) in hevc_sets(config) { d.unit(config[from..to], 0)? }
+        for (from, to) in units_of(data, if config.len() > 21 { (config[21] & 3).to_u64() + 1 } else { 4 }) { d.unit(data[from..to], 0)? }
+        d.finish()?
+        let .Some(p) = d.take() else { fail bad_heic("a tile has no picture") }
+        if p.width < h.tile.a || p.height < h.tile.b { fail bad_heic("a tile is too small") }
+        (p.width, p.height, p.take_8bit())
+    } catch {
+        hevcdec.Error { reason } => fail bad_heic(reason),
+        BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+    }
+    if planes.2.len() < planes.0 * planes.1 * 3 / 2 { fail bad_heic("a tile is too small") }
+    colour_tile(planes.2, planes.0, planes.1, h, step)
+}
+
+/// Changes light and colour to red, green and blue.
+@overflow(wrap)
+priv fn colour_tile(planes: [u8], w: u64, high: u64, h: Heic, step: u64) -> Vec<u8> {
+    let (to_w, to_h) = (h.tile.a / step, h.tile.b / step)
+    let out: Vec<u8> = Vec.with_capacity(to_w * to_h * 4)
+    let half = w / 2
+    let (blue_at, red_at) = (w * high, w * high + half * (high / 2))
+    // The numbers of BT.709, BT.2020 and BT.601, times 65536.
+    let (rv, gu, gv, bu) = match h.matrix { 1 => (103206i32, 12276i32, 30679i32, 121609i32), 9 => (96639i32, 10784i32, 37444i32, 123299i32), _ => (91881i32, 22554i32, 46802i32, 116130i32) }
+    let area = (step * step).to_i32()
+    for y in 0..to_h {
+        for x in 0..to_w {
+            let light: i32 = 0
+            for sy in y * step..(y + 1) * step { for sx in x * step..(x + 1) * step { light += planes[sy * w + sx].to_i32() } }
+            let at = (y * step + step / 2) / 2 * half + (x * step + step / 2) / 2
+            let (u, v) = (planes[blue_at + at].to_i32() - 128, planes[red_at + at].to_i32() - 128)
+            light = light * 256 / area * 256
+            if !h.full { light = (light - 16 * 65536) / 219 * 255; u = u * 255 / 224; v = v * 255 / 224 }
+            for c in [light + v * rv, light - u * gu - v * gv, light + u * bu] { out.push((std.num.clamp(c + 32768, 0i32, 16_711_680i32) >> 16).to_u8()) }
+            out.push(255u8)
+        }
+    }
+    out
+}

@@ -143,6 +143,9 @@ final class Walk: XCTestCase {
     }
 
     /// The music goes on, and goes to the next song, while the person uses a different app.
+    /// Without this, the music of a test goes on after it.
+    override func tearDown() { app.terminate() }
+
     func testMusic() {
         app.launch()
         touch("For example")
@@ -181,6 +184,48 @@ final class Walk: XCTestCase {
         touch("Tonight")
         sleep(2)
         picture("tonight-music")
+    }
+
+    /// The server must have an album "Long beach" with five or more photos.
+    func testPhotos() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Photos")
+        sleep(4)
+        picture("photos")
+        app.swipeUp()
+        sleep(2)
+        picture("photos-down")
+        app.swipeDown()
+        app.swipeDown()
+        touch("Albums")
+        sleep(3)
+        picture("albums")
+        touch("Long beach, ")
+        sleep(3)
+        picture("album")
+        touch("Photo of ")
+        sleep(3)
+        picture("photo")
+        app.swipeLeft()
+        sleep(2)
+        picture("photo-next")
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(1)
+        picture("photo-bare")
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(1)
+        touch("Slideshow")
+        sleep(7)
+        picture("photo-slides")
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(1)
+        touch("Back")
+        sleep(1)
+        picture("album-again")
     }
 
     /// A person uses an invitation, signs out and signs in again. The server at localhost:8668 must have an

@@ -43,7 +43,7 @@ priv const HEARD: u32 = 1008
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
-priv enum Swipe { None, Down, Roll { tabs: bool }, Edge }
+priv enum Swipe { None, Down, Roll { tabs: bool }, Edge, Photo, Done }
 
 priv struct App {
     s: bloodshelf_client.State
@@ -55,6 +55,8 @@ priv struct App {
     down_x: f32 = 0.0
     down_y: f32 = 0.0
     far: f32 = 0.0
+    /// How far the finger moved last.
+    pace: f32 = 0.0
     /// The player at the last tick, the time of that tick, and the speed that the app wants.
     glance: bloodshelf_client.Glance = bloodshelf_client.Glance { position: 0.0, rate: 0.0 }
     glance_at: f64 = 0.0
@@ -109,7 +111,8 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
         a.far = 0.0
         a.swipe = .Down
         if std.f32.abs(dx) > std.f32.abs(dy) {
-            if a.s.pages.len() > 0 && a.down_x < 30.0 { a.swipe = .Edge }
+            if bloodshelf_client.drag_photo(mut a.s, 0.0) { a.swipe = .Photo }
+            else if a.s.pages.len() > 0 && a.down_x < 30.0 { a.swipe = .Edge }
             else if bloodshelf_client.rolls_at(a.s, a.down_y) is .Some(tabs) { a.swipe = .Roll { tabs } }
         }
     }
@@ -120,7 +123,19 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
             a.surface.window.invalidate()
             true
         },
-        .Edge => true,
+        .Edge | .Done => true,
+        .Photo => {
+            if ui.engine.wheel_phase(mods) is .Ended {
+                bloodshelf_client.drop_photo(mut a.s, a.pace)
+                // The phone tells more movement after the finger left.
+                a.swipe = .Done
+            } else {
+                let _ = bloodshelf_client.drag_photo(mut a.s, dx)
+                a.pace = dx
+            }
+            a.surface.window.invalidate()
+            true
+        },
         .None | .Down => false,
     }
 }
@@ -245,6 +260,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         }
     } else if ev.kind == TICK {
         tick(mut a, ev.a, ev.b)
+        if bloodshelf_client.slide(mut a.s) { a.surface.window.invalidate() }
     } else if ev.kind == SONG {
         at_song(mut a, ev.a, ev.b, payload)
     } else if ev.kind == HEARD {
@@ -279,7 +295,10 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
                 ui.dispatch_with(mut a.surface.window, mut a.s, bloodshelf_client.Msg.Back, bloodshelf_client.draw, bloodshelf_client.on)
             }
         }
-        if !held { ui.ios.route_with(mut a.surface.window, mut a.s, ev, bloodshelf_client.draw, bloodshelf_client.on) }
+        // While a finger or its glide moves, the phone sends these events in place of ticks. An
+        // event that the page does not get must thus still move the clock, or a spring stands still.
+        let told = if held { ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: ev.t_ns } } else { ev }
+        ui.ios.route_with(mut a.surface.window, mut a.s, told, bloodshelf_client.draw, bloodshelf_client.on)
     }
     bloodshelf_client.look(mut a.s, mut a.surface.window)
     if carry(mut a, album) { to_field = true }

@@ -1,0 +1,86 @@
+namespace bloodshelf
+
+/// An iPhone-like picture of 64 by 48 pixels: the upper half is red, and the lower half is blue.
+priv const HEIC_FILE: str = "AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAABhm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAADnBpdG0AAAAAAAEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOZpcHJwAAAAxWlwY28AAAATY29scm5jbHgAAgACAAaAAAAADGNsbGkAywBAAAAAFGlzcGUAAAAAAAAAQAAAADAAAAAJaXJvdAAAAAAQcGl4aQAAAAADCAgIAAAAcWh2Y0MBA3AAAACwAAAAAAAe8AD8/fj4AAALA6AAAQAXQAEMAf//A3AAAAMAsAAAAwAAAwAecCShAAEAI0IBAQNwAAADALAAAAMAAAMAHqAUIEHBjE4h7kWVTcCAgYAgogABAAlEAcBhcshEU2QAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAboAAABfAAAAAW1kYXQAAAAAAAAAbwAAAFsoAa+jeSq0//yIf/6/Wy7R5vJ0W+Iqhe1b7/IDq67ZNszvDlx/pCzlEv4d0kV/pzuxH/87UH/3Fw/+IfWb/1HNMG8wGumR+hj//6ehH/iHcf8uCsmQ8oZmL3OA"
+
+/// A JPEG file that says when and how a camera took it. It is red at the top and blue at the bottom before the turn.
+priv fn camera_file(taken: str, turn: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for n in 0..64 * 48u64 { pixels.push_bytes(if n < 64 * 24 { [200u8, 30, 30, 255] } else { [30u8, 30, 200, 255] }) }
+    let plain = image.jpeg_encode(image.Image { w: 64, h: 48, pixels }, 95)?
+    let facts = std.bytes.of_str("Exif")
+    // The turn, and a pointer to the part with the time.
+    facts.push_bytes([0u8, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 2, 1, 18, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 38, 0, 0, 0, 0])
+    facts.push_bytes([0u8, 1, 0x90, 3, 0, 2, 0, 0, 0, 20, 0, 0, 0, 56, 0, 0, 0, 0])
+    facts.push_bytes(std.bytes.of_str(taken))
+    facts.push(0)
+    let out: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, (facts.len() + 2).to_u8()]
+    out.push_bytes(facts)
+    out.push_bytes(plain[2..])
+    out
+}
+
+/// The colour at a place of a JPEG file, as `red`, `blue` or something else.
+priv fn colour_at(file: [u8], x: u64, y: u64) -> str fails { image.Error } {
+    let i = image.decode(file, image.Caps.default())?
+    let at = (y * i.w.to_u64() + x) * 4
+    let (r, b) = (i.pixels[at], i.pixels[at + 2])
+    if r > 180 && b < 60 { "red" } else if b > 180 && r < 60 { "blue" } else { "$r $b" }
+}
+
+test "a file name can have the date" {
+    let day: i64 = 1_684_022_400
+    assert date_in_name("IMG_20230514_101112.jpg") == .Some(day + 36672)
+    assert date_in_name("Screenshot 2023-05-14 at 10.11.12.png") == .Some(day + 36672)
+    assert date_in_name("1987-06-12 garden.png") == .Some(550_454_400)
+    assert date_in_name("19870612.png").is_none()
+    assert date_in_name("IMG_20231514.jpg").is_none()
+    assert taken_time("0000:00:00 00:00:00").is_none()
+}
+
+test "photos become albums, the pictures of films do not, and a person sees only their libraries" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, MediaServer, MediaExchange,
+    } {
+        open_library()?
+        for dir in ["/v/Photos/2024/Harbour", "/v/Films/Tide", "/v/Songs/Scans"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("/v/Photos/2024/Harbour/b.jpg", camera_file("2024:04:02 09:00:00", 6)?)?
+        std.sys.Fs.write("/v/Photos/2024/Harbour/a.HEIC", std.enc.base64_decode_vec(std.bytes.of_str(HEIC_FILE), .Standard)?)?
+        std.sys.Fs.write("/v/Photos/2024/Harbour/plain.jpg", camera_file("2024:04:01 09:00:00", 1)?)?
+        // A video beside photos does not change them to pictures of a film.
+        std.sys.Fs.write("/v/Photos/2024/Harbour/c.avi", [0u8].to_vec())?
+        let drawing = camera_file("", 1)?
+        std.sys.Fs.write("/v/Films/Tide/Tide.avi", [0u8].to_vec())?
+        std.sys.Fs.write("/v/Films/Tide/scene.jpg", drawing)?
+        std.sys.Fs.write("/v/Films/Tide/poster.jpg", drawing)?
+        std.sys.Fs.write("/v/Songs/a.flac", flac_file(1, ["ARTIST=Bo"]))?
+        std.sys.Fs.write("/v/Songs/Scans/1.jpg", drawing)?
+        std.sys.Fs.write("/v/Photos/bad.heic", [0u8].to_vec())?
+        assert scan("/v")?.photos == 3
+        let albums = list_albums(1)?
+        assert [(a.name.clone(), a.place.clone(), a.photos) for a in albums] == [("Harbour", "2024", 3)]
+        let photos = list_photos(albums[0].id, 1)?
+        assert [p.name.clone() for p in photos if p.name != "a.HEIC"] == ["plain.jpg", "b.jpg"]
+        assert list_photos(0, 1)?.len() == 3
+
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        for p in photos {
+            let small = s.call(ask(.Get, "/photos/${p.id}/small", ada, ""))
+            assert small.status == 200
+            // The top of the picture goes to the right when the camera was turned.
+            let turned = p.name == "b.jpg"
+            assert (p.width, p.height) == (if turned { (48, 64) } else { (64, 48) })
+            assert colour_at(small.body, if turned { 40 } else { 32 }, if turned { 32 } else { 6 })? == "red"
+            assert colour_at(small.body, if turned { 6 } else { 32 }, if turned { 32 } else { 40 })? == "blue"
+        }
+        // The original file goes out as it is.
+        for p in photos { assert s.call(ask(.Get, "/photos/${p.id}", ada, "")).header("content-type") == .Some(if p.name == "a.HEIC" { "image/heic" } else { "image/jpeg" }) }
+
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        assert s.call(ask(.Put, "/api/people/${kid.id}/limits", ada, "{\"age\":-1,\"all\":false,\"sees\":[]}")).status == 204
+        assert list_albums(kid.id)?.is_empty() && list_photos(0, kid.id)?.is_empty()
+        assert photo_file(photos[0].id, kid.id)?.is_none()
+    }
+}

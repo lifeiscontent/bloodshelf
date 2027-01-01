@@ -1,6 +1,6 @@
 # Bloodshelf
 
-Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows and music now, photos and live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
+Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music and photos now, live TV later. Your accounts stay on your own server: no company takes part in a sign-in.
 
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
 
@@ -55,7 +55,11 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 ## Names of files
 
-Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it. To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
+Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and `.srt` files that are beside a video. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it.
+
+For photos, each directory is an album. The date comes from the camera, or from the name or the time of the file. Pictures beside a film are its artwork, unless a camera made them.
+
+To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## What it does
 
@@ -67,9 +71,10 @@ Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It us
 - It continues where you stopped, and plays the next episode.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It plays music: MP3, AAC, ALAC and FLAC, always with the original sound. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
+- It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It shows subtitles, and lets you choose the language of the sound.
 - It finds new and removed files while it runs.
-- The Mac app copies media to a server on a different computer. A copy continues after the connection was gone.
+- The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the media directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
@@ -91,8 +96,8 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 ## What it cannot do yet
 
-- It has no photos or live TV.
-- The web app has no music, and the keys for media on the keyboard of a Mac do not work yet.
+- It has no live TV.
+- The web app has no music and no photos, and the keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.

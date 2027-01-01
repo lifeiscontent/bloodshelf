@@ -155,7 +155,7 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
         std.sys.Net.close(http.listen_on(place.host, place.port)?)?
         let r = scan(args.directory)?
         drop_old_parts() ?? ()
-        say("Found ${r.found} videos and ${r.songs} songs. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
+        say("Found ${r.found} videos, ${r.songs} songs and ${r.photos} photos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer signals.close() ?? ()
         say_address(args, recover)

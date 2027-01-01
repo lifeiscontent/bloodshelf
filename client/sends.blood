@@ -15,6 +15,7 @@ pub enum Stage { Waits, Goes, Done, Failed }
 /// A file that goes to the server.
 pub struct Sending {
     pub path: str,
+    /// The name in the library, with the directories that the person chose.
     pub name: str,
     pub size: u64,
     pub at: u64 = 0,
@@ -42,10 +43,16 @@ priv const AWAY_PAUSE: i64 = 3
 /// The page shows only this number of files.
 priv const MOST_ROWS: u64 = 6
 
+priv const SENDS: [str; 33] = [
+    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".srt", ".nfo", ".mp3", ".m4a", ".flac",
+    ".jpg", ".jpeg", ".jpe", ".tbn", ".png", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".heic", ".heif",
+    ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw",
+]
+
 /// Tells if the library can use a file with this name.
 pub fn can_send(name: str) -> bool {
     let n = std.text.ascii_lower_str(name)
-    !n.starts_with(".") && [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".mp3", ".m4a", ".flac", ".srt", ".nfo"].any({ end => n.ends_with(end) })
+    !n.starts_with(".") && SENDS.any({ end => n.ends_with(end) })
 }
 
 /// The server inside the app uses a folder of this Mac, thus nothing must be copied.
@@ -81,8 +88,8 @@ priv fn send_file(to: Server, path: str, name: str, size: u64, from: Option<u64>
     while !now.done && t.elapsed_ns() < SHOW_EVERY_NS {
         let piece = Files.part(path, now.at, std.num.min(PIECE, size - now.at))
         if piece.is_empty() { now.note = "The app cannot read this file."; return now }
-        let address = "${to.address}/api/uploads/$size/${now.at}/"
-        std.url.encode_component(mut address, name)
+        let address = ""
+        std.url.push_with_query(mut address, "${to.address}/api/uploads/$size/${now.at}", "name", name)
         let res = send(to, http.ClientRequest.put(address).with_bytes_body(move piece))?
         if res.status != 200 { now.note = problem_of(res); return now }
         let p = res.json<Progress>()?
@@ -130,6 +137,7 @@ priv fn take_sent(mut s: State, mut l: Line, now: Sent) {
         if now.done {
             l.ask(.Home)
             l.ask(.Music)
+            l.ask(.Albums)
         }
         next_send(mut s, mut l)
         return

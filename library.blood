@@ -122,6 +122,7 @@ pub struct ScanReport {
     pub unsupported: u64 = 0,
     /// Songs that the library can play.
     pub songs: u64 = 0,
+    pub photos: u64 = 0,
     /// Directories that the server could not read.
     pub unreadable: u64 = 0,
 }
@@ -145,6 +146,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         // server could not read HEVC pictures before.
         sql.Migration { version: 13, name: "hdr", up: "ALTER TABLE items ADD COLUMN hdr INTEGER NOT NULL DEFAULT 0; UPDATE items SET stamp = ''; DELETE FROM stills" },
         sql.Migration { version: 14, name: "music", up: MUSIC.clone() },
+        sql.Migration { version: 15, name: "photos", up: PHOTOS.clone() },
     ]
 }
 
@@ -223,6 +225,8 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
     let present: Vec<bool> = Vec.filled(known.len(), false)
     let closed: Vec<str> = []
     let songs: Vec<str> = []
+    let pictures: Vec<str> = []
+    let films: Vec<str> = []
     let dirs: Vec<str> = [root.clone()]
     while dirs.len() > 0 {
         let dir = dirs.pop() ?? ""
@@ -243,9 +247,10 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
             if e.kind != .File { continue }
             let class = classify(e.name)
             if class is .Other {
-                if song_kind(e.name).is_some() { songs.push(path) }
+                if song_kind(e.name).is_some() { songs.push(path) } else if picture_kind(e.name).is_some() { pictures.push(path) }
                 continue
             }
+            films.push(path.clone())
             if class is .Unsupported {
                 report.unsupported += 1
                 continue
@@ -288,6 +293,7 @@ pub fn scan(root: str) -> ScanReport needs { std.sys.Fs, sql.Db } fails { std.sy
         report.changed += 1
     }
     keep_songs(root, songs, closed, mut report)?
+    keep_photos(root, pictures, films, songs, closed, mut report)?
     report
 }
 

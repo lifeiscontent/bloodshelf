@@ -1,0 +1,273 @@
+/// Opens photos of each kind, and makes the smaller copies that the apps show: turned the correct way, and with the
+/// colours of a usual screen.
+namespace bloodshelf
+
+@derive(Copy, Eq, Show)
+pub enum PictureKind { Jpeg, Heic, Raw, Other }
+
+/// A file with more bytes than this is not a photo.
+priv const MOST_PHOTO_BYTES: u64 = 268_435_456
+/// A JPEG file has its facts here. A HEIC file also has its table here.
+priv const PHOTO_HEAD: u64 = 524_288
+/// The longest side of the copies, in pixels.
+priv const SMALL_SIDE: u64 = 512
+priv const LARGE_SIDE: u64 = 2560
+
+/// The result is `None` when the file is not a picture that the server knows.
+pub fn picture_kind(name: str) -> Option<PictureKind> {
+    let n = std.text.ascii_lower_str(name)
+    let dot = n.len()
+    for i in 0..n.len() { if n.byte(i) == '.' { dot = i } }
+    match n[dot..n.len()] {
+        ".jpg" | ".jpeg" | ".jpe" | ".tbn" => .Some(.Jpeg),
+        ".heic" | ".heif" => .Some(.Heic),
+        ".dng" | ".cr2" | ".cr3" | ".nef" | ".nrw" | ".arw" | ".sr2" | ".orf" | ".rw2" | ".raf" | ".pef" | ".srw" => .Some(.Raw),
+        ".png" | ".webp" | ".gif" | ".tif" | ".tiff" | ".bmp" => .Some(.Other),
+        _ => .None,
+    }
+}
+
+/// The type of the original file, for a browser.
+priv fn picture_type(name: str) -> str {
+    let n = std.text.ascii_lower_str(name)
+    for (end, kind) in [(".png", "image/png"), (".webp", "image/webp"), (".gif", "image/gif"), (".tif", "image/tiff"), (".tiff", "image/tiff"), (".bmp", "image/bmp"), (".heic", "image/heic"), (".heif", "image/heif"), (".dng", "image/x-adobe-dng")] { if n.ends_with(end) { return kind.clone() } }
+    if picture_kind(name) == .Some(.Raw) { "application/octet-stream" } else { "image/jpeg" }
+}
+
+priv fn bad_picture_file(e: image.Error) -> BadMedia { BadMedia { reason: "picture: ${std.text.show(e)}" } }
+
+priv fn photo_caps() -> image.Caps { image.Caps { max_pixels: image.MAX_RASTER_PIXELS } }
+
+/// Reads the facts of a photo. The size is the size after the turn.
+pub fn read_photo(path: str, kind: PictureKind) -> Exif needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.stat_fd(fd)?.len
+    if size > MOST_PHOTO_BYTES { fail BadMedia { reason: "the picture is too large" } }
+    let data = std.sys.Fs.read_exact_at(fd, 0, if kind == .Raw || kind == .Other { size } else { std.num.min(size, PHOTO_HEAD) })?
+    let out = match kind {
+        .Heic => {
+            let h = read_heic(data, size)?
+            Exif { width: h.width, height: h.height, ..h.exif }
+        },
+        .Jpeg => read_jpeg_exif(data),
+        .Raw => {
+            let (at, end, facts) = raw_picture(data)?
+            let shown = image.inspect(data[at..end], photo_caps()) catch { e => fail bad_picture_file(e) }
+            Exif { width: shown.w.to_u64(), height: shown.h.to_u64(), ..facts }
+        },
+        .Other => read_exif(data),
+    }
+    if kind == .Other || out.width == 0 || out.height == 0 {
+        let all = if data.len() == size { data } else { std.sys.Fs.read_exact_at(fd, 0, size)? }
+        let h = image.inspect(all, photo_caps()) catch { e => fail bad_picture_file(e) }
+        out.width = h.w.to_u64()
+        out.height = h.h.to_u64()
+    }
+    if out.turn > 4 { let w = out.width; out.width = out.height; out.height = w }
+    out
+}
+
+/// Finds the largest JPEG picture in a RAW file, and the facts of the file. The camera puts it there for a screen.
+priv fn raw_picture(data: [u8]) -> (u64, u64, Exif) fails { BadMedia } {
+    let facts = read_exif(data)
+    let places: Vec<(u64, u64)> = [(p.0, p.0 + p.1) for p in facts.inside if p.0 + p.1 <= data.len()]
+    if places.is_empty() {
+        // Canon and Fujifilm use their own structures, thus look for the start of a picture.
+        let at: u64 = 0
+        while at + 4 < data.len() && places.len() < 64 {
+            if data[at] == 0xff && data[at + 1] == 0xd8 && data[at + 2] == 0xff && data[at + 3] != 0xff { places.push((at, data.len())) }
+            at += 1
+        }
+    }
+    let best: Option<(u64, u64)> = .None
+    let most: u64 = 0
+    for p in places {
+        // A RAW picture can also have the JPEG format, but with a method that no screen uses.
+        let found: Option<image.Header> = try image.inspect(data[p.0..p.1], photo_caps())
+        let .Some(h) = found else { continue }
+        if h.w.to_u64() * h.h.to_u64() > most { most = h.w.to_u64() * h.h.to_u64(); best = .Some(p) }
+    }
+    let .Some(b) = best else { fail BadMedia { reason: "the RAW file has no picture for a screen" } }
+    if facts.taken_at.is_none() {
+        let inner = read_jpeg_exif(data[b.0..b.1])
+        if inner.turn > 1 { facts.turn = inner.turn }
+        if inner.camera.len() > 0 { facts.camera = inner.camera.clone() }
+        facts.taken_at = inner.taken_at
+    }
+    // A CR3 file has its facts in two boxes near its start.
+    for n in 0..if facts.taken_at.is_none() { std.num.min(data.len(), 65_536).saturating_sub(4) } else { 0u64 } {
+        if data[n] != 'C' || data[n + 1] != 'M' || data[n + 2] != 'T' || !(data[n + 3] == '1' || data[n + 3] == '2') { continue }
+        let part = read_exif(data[n + 4..std.num.min(data.len(), 65_536)])
+        if part.camera.len() > 0 { facts.camera = part.camera.clone(); facts.turn = part.turn }
+        if part.taken_at.is_some() { facts.taken_at = part.taken_at; break }
+    }
+    (b.0, b.1, facts)
+}
+
+/// How many pixels become one, when the longest side must have `most` or more.
+priv fn step_for(w: u64, h: u64, most: u64) -> u64 {
+    for step in [8u64, 4, 2] { if std.num.max(w, h) / step >= most { return step } }
+    1
+}
+
+/// Makes a JPEG copy of a photo. Its longest side has at most `most` pixels.
+pub fn copy_photo(path: str, kind: PictureKind, most: u64) -> Vec<u8> needs { std.sys.Fs, std.tasks.Tasks } fails { BadMedia, std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_PHOTO_BYTES)?.into_vec()
+    let turn: u64 = 1
+    let profile: Vec<u8> = []
+    let found = try {
+        match kind {
+            .Heic => {
+                let h = read_heic(data, data.len())?
+                turn = h.exif.turn
+                if h.profile.b <= data.len() { profile = data[h.profile.a..h.profile.b].to_vec() }
+                open_heic(data, h, std.num.min(step_for(h.width, h.height, most), 4))?
+            },
+            .Jpeg | .Raw => {
+                let (from, end, facts) = if kind == .Raw { raw_picture(data)? } else { (0u64, data.len(), read_jpeg_exif(data)) }
+                turn = facts.turn
+                profile = jpeg_profile(data[from..end])
+                let h = image.inspect(data[from..end], photo_caps())?
+                let scale = 8 / step_for(h.w.to_u64(), h.h.to_u64(), most)
+                // A file can have the wrong ending for its format.
+                if h.format is .Jpeg { image.jpeg_decode_with(data[from..end], photo_caps(), image.JpegOptions { scale: scale.to_u32() })? } else { image.decode(data, photo_caps())? }
+            },
+            .Other => {
+                turn = read_exif(data).turn
+                image.flatten_rgba(image.decode(data, photo_caps())?, 0x00ff_ffff)?
+            },
+        }
+    } catch {
+        BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+        e => fail BadMedia { reason: "picture: ${std.text.show(e)}" },
+    }
+    let (w, h) = (found.w.to_u64(), found.h.to_u64())
+    let long = std.num.max(w, h)
+    if long > most {
+        if w * h > image.DEFAULT_MAX_PIXELS { found = halve(found) }
+        let (to_w, to_h) = (std.num.max(w * most / long, 1), std.num.max(h * most / long, 1))
+        found = image.resample(found, to_w.to_u32(), to_h.to_u32(), .Lanczos) catch { e => fail bad_picture_file(e) }
+    }
+    usual_colours(mut found.pixels, profile)
+    found = turned(move found, turn)
+    image.jpeg_encode_420(found, if most > SMALL_SIDE { 88 } else { 80 }) catch { e => fail bad_picture_file(e) }
+}
+
+/// Makes a very large picture smaller, because the next step has a limit.
+@overflow(wrap)
+priv fn halve(from: view image.Image) -> image.Image {
+    let (w, h, wide) = (from.w.to_u64() / 2, from.h.to_u64() / 2, from.w.to_u64())
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h { for x in 0..w { for c in 0..4u64 {
+        let at = (y * 2 * wide + x * 2) * 4 + c
+        out.push(((from.pixels[at].to_u32() + from.pixels[at + 4].to_u32() + from.pixels[at + wide * 4].to_u32() + from.pixels[at + wide * 4 + 4].to_u32()) / 4).to_u8())
+    } } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+}
+
+/// Turns a picture as its camera was turned.
+@overflow(wrap)
+priv fn turned(move from: image.Image, turn: u64) -> image.Image {
+    if turn < 2 || turn > 8 { return from }
+    let (w, h) = (from.w.to_u64(), from.h.to_u64())
+    let (to_w, to_h) = if turn > 4 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..to_h {
+        for x in 0..to_w {
+            let (sx, sy) = match turn {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let at = (sy * w + sx) * 4
+            out.push_bytes(from.pixels[at..at + 4])
+        }
+    }
+    image.Image { w: to_w.to_u32(), h: to_h.to_u32(), pixels: out }
+}
+
+/// Collects the colour profile of a JPEG file. It can be in some parts.
+priv fn jpeg_profile(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 2
+    while at + 4 < data.len() && data[at] == 0xff && data[at + 1] != 0xda {
+        let len = tiff_u16(data, at + 2, true)
+        if len < 2 || len > data.len() - at - 2 { break }
+        if data[at + 1] == 0xe2 && len > 16 && tiff_text(data, at + 4, 11) == "ICC_PROFILE" { out.push_bytes(data[at + 18..at + 2 + len]) }
+        at += 2 + len
+    }
+    out
+}
+
+/// A signed number with 16 bits after the point.
+priv fn fixed(data: [u8], at: u64) -> f64 {
+    let n = tiff_u32(data, at, true).to_i64()
+    (if n >= 2_147_483_648 { n - 4_294_967_296 } else { n }).to_f64() / 65536.0
+}
+
+/// The place and the size of a part of a colour profile.
+priv fn profile_part(data: [u8], name: str) -> Option<(u64, u64)> {
+    for n in 0..std.num.min(tiff_u32(data, 128, true), 100) {
+        let at = 132 + n * 12
+        if tiff_text(data, at, 4) != name { continue }
+        let (from, len) = (tiff_u32(data, at + 4, true), tiff_u32(data, at + 8, true))
+        if from + len <= data.len() && len >= 12 { return .Some((from, len)) }
+    }
+    .None
+}
+
+/// How much light the value `x` of a profile is, from 0 to 1.
+priv fn light_of(data: [u8], at: u64, x: f64) -> f64 {
+    if tiff_text(data, at, 4) == "para" {
+        let kind = tiff_u16(data, at + 8, true)
+        let p: Vec<f64> = [fixed(data, at + 12 + n * 4) for n in 0..5u64]
+        if kind == 0 { return std.f64.pow(x, p[0]) }
+        if kind == 3 { return if x >= p[4] { std.f64.pow(std.f64.max(p[1] * x + p[2], 0.0), p[0]) } else { p[3] * x } }
+        return usual_light(x)
+    }
+    let count = tiff_u32(data, at + 8, true)
+    if count == 0 { return x }
+    if count == 1 { return std.f64.pow(x, tiff_u16(data, at + 12, true).to_f64() / 256.0) }
+    let place = x * (count - 1).to_f64()
+    let low = place.floor().to_u64()
+    let (a, b) = (tiff_u16(data, at + 12 + low * 2, true).to_f64(), tiff_u16(data, at + 12 + std.num.min(low + 1, count - 1) * 2, true).to_f64())
+    (a + (b - a) * (place - low.to_f64())) / 65535.0
+}
+
+/// The curve of sRGB, and its opposite.
+priv fn usual_light(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+priv fn usual_value(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+
+/// From the colours of a profile to those of sRGB.
+priv const TO_USUAL: [f64; 9] = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427]
+
+/// Changes the colours of a picture to sRGB, which the apps and the browsers expect. A phone uses more colours, and
+/// without this change they look weak.
+@overflow(wrap)
+priv fn usual_colours(mut pixels: Vec<u8>, profile: [u8]) {
+    if profile.len() < 200 { return }
+    let parts: Vec<(u64, u64)> = []
+    for name in ["rXYZ", "gXYZ", "bXYZ", "rTRC"] { if profile_part(profile, name) is .Some(p) { parts.push(p) } }
+    if parts.len() != 4 { return }
+    let m: [f32; 9] = [0.0; 9]
+    let far = 0.0
+    for row in 0..3u64 { for column in 0..3u64 {
+        let sum = 0.0
+        for k in 0..3u64 { sum += TO_USUAL[row * 3 + k] * fixed(profile, parts[column].0 + 8 + k * 4) }
+        m[row * 3 + column] = sum.to_f32()
+        far = std.f64.max(far, (sum - (if row == column { 1.0 } else { 0.0 })).abs())
+    } }
+    if far < 0.02 && (light_of(profile, parts[3].0, 0.5) - 0.2140).abs() < 0.01 { return }
+    let light: Vec<f32> = [light_of(profile, parts[3].0, n.to_f64() / 255.0).to_f32() for n in 0..256u64]
+    let value: Vec<u8> = [(std.f64.clamp(usual_value(n.to_f64() / 4095.0), 0.0, 1.0) * 255.0 + 0.5).to_u8() for n in 0..4096u64]
+    for n in 0..pixels.len() / 4 {
+        let at = n * 4
+        let (r, g, b) = (light[pixels[at].to_u64()], light[pixels[at + 1].to_u64()], light[pixels[at + 2].to_u64()])
+        for c in 0..3u64 { pixels[at + c] = value[(std.f32.clamp(m[c * 3] * r + m[c * 3 + 1] * g + m[c * 3 + 2] * b, 0.0, 1.0) * 4095.0 + 0.5).to_u64()] }
+    }
+}

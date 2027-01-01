@@ -1,0 +1,213 @@
+/// The photos of the library: finds them, keeps them in albums, and gives them to the apps.
+///
+/// An album is all photos in one directory. Films and albums of music have pictures too, and those are not photos.
+/// The camera tells the difference: a picture that says when it was taken is a photo, and so is each picture beside
+/// it. A directory with no videos has only photos. The limits for libraries are also correct for photos.
+namespace bloodshelf
+
+priv const ALBUMS_ROUTE: u32 = 84
+priv const ALBUM_ROUTE: u32 = 85
+priv const PHOTO_ROUTE: u32 = 86
+priv const SMALL_PHOTO_ROUTE: u32 = 87
+priv const LARGE_PHOTO_ROUTE: u32 = 88
+
+/// `album` is the directory inside the library. `dated` tells that the camera wrote the time. `art` is a picture
+/// that belongs to a film. `photo_copies` has the small copies.
+priv const PHOTOS: str = """
+CREATE TABLE photos(
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  stamp TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  album TEXT NOT NULL,
+  name TEXT NOT NULL,
+  taken_at INTEGER NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  camera TEXT NOT NULL,
+  dated INTEGER NOT NULL,
+  art INTEGER NOT NULL DEFAULT 0,
+  missing INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX photos_album ON photos(album, taken_at);
+CREATE TABLE photo_copies(photo INTEGER PRIMARY KEY, stamp TEXT NOT NULL, picture BLOB NOT NULL);
+DROP VIEW titles;
+CREATE VIEW titles AS SELECT folder, lower(title) AS title, missing FROM items UNION ALL SELECT folder, lower(title), missing FROM songs UNION ALL SELECT folder, path, missing FROM photos WHERE art = 0;
+CREATE VIEW seen_by AS
+SELECT p.id AS person, x.id AS photo FROM people p JOIN photos x
+WHERE x.art = 0 AND x.missing = 0 AND (p.sees = '' OR instr(p.sees, char(10) || CASE WHEN x.folder IN (SELECT folder FROM libraries) THEN x.folder ELSE '/' END || char(10)) > 0)
+"""
+
+/// The times are on the clock of the camera, in seconds. They have no time zone.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct PhotoAlbum {
+    /// Its first photo in the catalogue.
+    pub id: i64,
+    pub name: str,
+    /// The directories between it and its library, or nothing.
+    pub place: str,
+    pub photos: i64,
+    /// The photo that the apps show for the album.
+    pub cover: i64,
+    pub from_at: i64,
+    pub to_at: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Photo { pub id: i64, pub name: str, pub taken_at: i64, pub width: i64, pub height: i64, pub camera: str }
+
+/// Lists the albums that `person` can see, the newest first.
+pub fn list_albums(person: i64) -> Vec<PhotoAlbum> needs { sql.Db } fails { sql.Error } {
+    let out = sql"""
+        SELECT MIN(x.id) AS id, album AS name, '' AS place, COUNT(*) AS photos, 0 AS cover, MIN(taken_at) AS from_at, MAX(taken_at) AS to_at
+        FROM photos x JOIN seen_by s ON s.photo = x.id AND s.person = $person GROUP BY album ORDER BY to_at DESC, album
+        """.query_as<PhotoAlbum>()?
+    for n in 0..out.len() {
+        let path = out[n].name.clone()
+        out[n].cover = sql"SELECT id FROM photos WHERE album = $path AND art = 0 AND missing = 0 ORDER BY width > height DESC, taken_at, id LIMIT 1".scalar<i64>()?
+        out[n].name = if path.is_empty() { "Photos" } else { (std.path.file_name(path) ?? path).clone() }
+        // The first directory is the library.
+        let parts = path.split("/")
+        out[n].place = if parts.len() > 2 { std.text.join(parts[1..parts.len() - 1].to_vec(), ", ") } else { "" }
+    }
+    out
+}
+
+/// Lists the photos of an album in the order of their times. The album 0 is all photos, the newest first.
+pub fn list_photos(album: i64, person: i64) -> Vec<Photo> needs { sql.Db } fails { sql.Error } {
+    if album == 0 { return sql"SELECT x.id, name, taken_at, width, height, camera FROM photos x JOIN seen_by s ON s.photo = x.id AND s.person = $person ORDER BY taken_at DESC, x.id DESC".query_as<Photo>()? }
+    sql"""
+        SELECT x.id, name, taken_at, width, height, camera FROM photos x JOIN seen_by s ON s.photo = x.id AND s.person = $person
+        WHERE album = (SELECT album FROM photos WHERE id = $album) ORDER BY taken_at, name, x.id
+        """.query_as<Photo>()?
+}
+
+@derive(sql.Row)
+priv struct PhotoFile { path: str, name: str, stamp: str }
+
+/// The result is `None` when `person` cannot see the photo.
+priv fn photo_file(id: i64, person: i64) -> Option<PhotoFile> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT path, name, stamp FROM photos x JOIN seen_by s ON s.photo = x.id AND s.person = $person WHERE x.id = $id".query_as<PhotoFile>()?
+    let first: Option<PhotoFile> = try rows.pop()
+    first
+}
+
+/// Names of pictures that belong to a film, a show or an album of music.
+priv const ART_NAMES: [str; 22] = ["poster", "folder", "cover", "front", "back", "fanart", "backdrop", "background", "banner", "logo", "clearlogo", "clearart", "landscape", "thumb", "disc", "cd", "art", "album", "albumart", "season", "show", "movie"]
+priv const ART_ENDS: [str; 10] = ["-poster", "-fanart", "-thumb", "-banner", "-logo", "-landscape", "-backdrop", "-clearart", "-clearlogo", "-disc"]
+
+priv fn is_art_name(name: str) -> bool {
+    let n = std.text.ascii_lower_str(stem(name))
+    while n.len() > 0 && (n.byte(n.len() - 1) >= '0' && n.byte(n.len() - 1) <= '9') { n = n[0..n.len() - 1].clone() }
+    std.text.ascii_lower_str(name).ends_with(".tbn") || ART_NAMES.any({ a => a == n }) || ART_ENDS.any({ a => n.ends_with(a) }) || n.starts_with("season")
+}
+
+@derive(sql.Row)
+priv struct KnownPhoto { id: i64, path: str, stamp: str, folder: str, missing: bool, dated: bool, art: bool }
+
+/// Puts one picture into the catalogue. The result is false when the server cannot open the file.
+priv fn keep_photo(root: str, path: str, kind: PictureKind, stamp: str) -> bool needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let facts = read_photo(path, kind) catch { BadMedia { .. } | std.sys.IoError { .. } => return false }
+    let name = std.path.file_name(path) ?? ""
+    let dir = std.path.parent(path) ?? ""
+    let inside = if dir.len() > root.len() { dir[root.len()..dir.len()].clone() } else { "" }
+    while inside.starts_with("/") { inside = inside[1..inside.len()].clone() }
+    let taken = facts.taken_at ?? date_in_name(name) ?? changed_at(path)
+    let _ = sql"""
+        INSERT INTO photos(path, stamp, folder, album, name, taken_at, width, height, camera, dated)
+        VALUES($path, $stamp, ${folder_of(root, path)}, $inside, $name, $taken, ${facts.width.to_i64()}, ${facts.height.to_i64()}, ${facts.camera}, ${facts.taken_at.is_some()})
+        ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, folder = excluded.folder, album = excluded.album, name = excluded.name, taken_at = excluded.taken_at,
+        width = excluded.width, height = excluded.height, camera = excluded.camera, dated = excluded.dated, missing = 0
+        """.exec()?
+    true
+}
+
+/// Puts the pictures at `paths` into the catalogue. `films` and `songs` have the other files of the library, and
+/// `closed` has the directories that the scan could not read.
+priv fn keep_photos(root: str, paths: [str], films: [str], songs: [str], closed: [str], mut report: ScanReport) needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let known = sql"SELECT id, path, stamp, folder, missing FROM photos ORDER BY path".query_as<KnownFile>()?
+    let present: Vec<bool> = Vec.filled(known.len(), false)
+    let music: std.Set<str> = std.Set.new()
+    for s in songs { let _ = music.insert((std.path.parent(s) ?? "").clone()) }
+    for path in paths {
+        let name = std.path.file_name(path) ?? ""
+        let dir = std.path.parent(path) ?? ""
+        let .Some(kind) = picture_kind(name) else { continue }
+        // A directory with scans of a booklet is inside the album of music.
+        if is_art_name(name) || music.contains(dir) || music.contains(std.path.parent(dir) ?? "") { continue }
+        let at = find_known(known, path)
+        let folder = folder_of(root, path)
+        let stamp = file_stamp(path) ?? ""
+        if at is .Some(n) { present[n] = true }
+        if at is .Some(n) && stamp.len() > 0 && known[n].stamp == stamp && !known[n].missing && known[n].folder == folder { continue }
+        if !keep_photo(root, path, kind, stamp)? {
+            report.damaged += 1
+            if at is .Some(n) { present[n] = false }
+            continue
+        }
+        report.changed += 1
+    }
+    for n in 0..known.len() {
+        if present[n] || known[n].missing || closed.any({ d => known[n].path.starts_with(d) }) { continue }
+        let _ = sql"UPDATE photos SET missing = 1 WHERE id = ${known[n].id}".exec()?
+        report.changed += 1
+    }
+    sort_out_art(films)?
+    report.photos = sql"SELECT COUNT(*) FROM photos WHERE missing = 0 AND art = 0".scalar<i64>()?.to_u64()
+}
+
+/// Finds the pictures that belong to films: those beside a video, when no camera made one of them.
+priv fn sort_out_art(films: [str]) needs { sql.Db } fails { sql.Error } {
+    let with_film: std.Set<str> = std.Set.new()
+    for f in films { let _ = with_film.insert((std.path.parent(f) ?? "").clone()) }
+    let all = sql"SELECT id, path, stamp, folder, missing, dated, art FROM photos WHERE missing = 0".query_as<KnownPhoto>()?
+    let camera: std.Set<str> = std.Set.new()
+    for p in all { if p.dated { let _ = camera.insert((std.path.parent(p.path) ?? "").clone()) } }
+    for p in all {
+        let dir = std.path.parent(p.path) ?? ""
+        let art = with_film.contains(dir) && !camera.contains(dir)
+        if art != p.art { let _ = sql"UPDATE photos SET art = $art WHERE id = ${p.id}".exec()? }
+    }
+}
+
+priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
+    let ns: Option<i64> = try { std.sys.Fs.stat(path)?.modified.ns }
+    (ns ?? 0) / 1_000_000_000
+}
+
+/// Gives the small copy of a photo. The server makes it once and keeps it until the file changes. It is empty when
+/// the server cannot open the file.
+priv fn small_photo(id: i64, f: PhotoFile, kind: PictureKind) -> Vec<u8> needs { std.sys.Fs, sql.Db, std.tasks.Tasks } fails { std.sys.IoError, sql.Error } {
+    if sql"SELECT picture FROM photo_copies WHERE photo = $id AND stamp = ${f.stamp}".scalar_opt<Vec<u8>>()? is .Some(kept) { return kept.clone() }
+    let picture = copy_photo(f.path, kind, SMALL_SIDE) catch {
+        BadMedia { .. } => [],
+        std.sys.IoError { kind: why, path } => fail std.sys.IoError { kind: why, path: path.clone() },
+    }
+    let _ = sql"INSERT OR REPLACE INTO photo_copies(photo, stamp, picture) VALUES($id, ${f.stamp}, $picture)".exec()?
+    picture
+}
+
+priv fn answer_photos(req: http.Request, v: Visitor) -> http.Response needs { Files, std.sys.Fs, sql.Db, std.tasks.Tasks } fails { std.sys.IoError, sql.Error } {
+    if req.route_id() == ALBUMS_ROUTE { return http.Response.json(200, list_albums(v.person)?) }
+    let .Some(id) = item_id(req) else { return not_found() }
+    if req.route_id() == ALBUM_ROUTE { return http.Response.json(200, list_photos(id, v.person)?) }
+    let .Some(f) = photo_file(id, v.person)? else { return not_found() }
+    if req.route_id() == PHOTO_ROUTE { return stream(f.path, picture_type(f.name), req)? }
+    let .Some(kind) = picture_kind(f.name) else { return not_found() }
+    let picture = if req.route_id() == SMALL_PHOTO_ROUTE { small_photo(id, f, kind)? } else {
+        copy_photo(f.path, kind, LARGE_SIDE) catch {
+            BadMedia { .. } => [],
+            std.sys.IoError { kind: why, path } => fail std.sys.IoError { kind: why, path: path.clone() },
+        }
+    }
+    if picture.is_empty() { return http.Response.no_content() }
+    http.Response.bytes(200, move picture).with_header("Content-Type", "image/jpeg").with_header("Cache-Control", "private, max-age=86400")
+}
+
+priv fn add_photo_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/photos", ALBUMS_ROUTE)?
+    b.add(.Get, "/api/photos/{album}", ALBUM_ROUTE)?
+    b.add(.Get, "/photos/{id}", PHOTO_ROUTE)?
+    b.add(.Get, "/photos/{id}/small", SMALL_PHOTO_ROUTE)?
+    b.add(.Get, "/photos/{id}/large", LARGE_PHOTO_ROUTE)?
+}

@@ -1,0 +1,486 @@
+/// The photos: all of them by month, the albums, the page of one album, and one photo on the full window.
+namespace bloodshelf_client
+
+@derive(std.Json, Eq, Show)
+pub struct PhotoAlbum {
+    pub id: i64,
+    pub name: str,
+    /// The directories between it and its library, or nothing.
+    pub place: str,
+    pub photos: i64,
+    pub cover: i64,
+    /// The times are on the clock of the camera. They have no time zone.
+    pub from_at: i64,
+    pub to_at: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Photo { pub id: i64, pub name: str, pub taken_at: i64, pub width: i64, pub height: i64, pub camera: str }
+
+/// A line of photos that fills the width, or the name of a month. A name has no photos.
+@derive(Copy, Eq, Show)
+pub struct PhotoLine { pub y: f32, pub high: f32, pub first: u64, pub end: u64, pub taken_at: i64 }
+
+/// The photos of an album, or all photos for the id 0, and their lines for a window of the width `wide`.
+pub struct PhotoSet { pub id: i64, pub photos: Vec<Photo>, pub lines: Vec<PhotoLine> = [], pub wide: f32 = 0.0 }
+
+/// The photo on the full window.
+pub struct Viewer {
+    pub set: i64,
+    pub at: u64,
+    /// The photo that was the first one here. The places of the others start from it.
+    pub base: u64,
+    /// How far a finger moved the photo to the right, in points.
+    pub drag: f32 = 0.0,
+    pub held: bool = false,
+    /// Only the photo is on the window.
+    pub bare: bool = false,
+    /// The slideshow goes to the next photo at this time. 0 is no slideshow.
+    pub next_at: f64 = 0.0,
+}
+
+priv const SLIDE_SECONDS: f64 = 5.0
+/// A photo that is much wider or higher than others shows only its middle in a line.
+priv const WIDEST: f32 = 2.4
+priv const NARROWEST: f32 = 0.56
+priv const MONTH_HIGH: f32 = 58.0
+
+priv fn small_key(id: i64) -> str { "/photos/$id/small" }
+priv fn large_key(id: i64) -> str { "/photos/$id/large" }
+
+pub fn photos_place(id: i64) -> ui.Id { ui.key("root").child("photos-$id") }
+
+/// True when the page on top has all the photos or the albums. A library with only photos has no other first page.
+priv fn at_photos(s: State) -> bool {
+    if s.pages.len() > 0 { s.pages[s.pages.len() - 1] == .Photos } else { s.shelves.is_empty() && s.music.is_empty() && s.albums.len() > 0 }
+}
+
+/// The photos that the page on top shows. `None` is a page without photos.
+pub fn set_on_page(s: State) -> Option<i64> {
+    if at_photos(s) { return if s.by_album || s.photo_text.len() > 0 { .None } else { .Some(0) } }
+    if s.pages.is_empty() { return .None }
+    match s.pages[s.pages.len() - 1] { .Album { id } => .Some(id), _ => .None }
+}
+
+priv fn set_at(s: State, id: i64) -> Option<u64> { s.sets.find_index({ x => x.id == id }) }
+
+priv fn find_album(s: State, id: i64) -> Option<PhotoAlbum> {
+    for a in s.albums { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+
+priv fn civil(at: i64) -> std.time.Date { std.time.civil_from_days((std.num.clamp(at, -60_000_000_000, 60_000_000_000) + 86400 * 1_000_000) / 86400 - 1_000_000) }
+/// The same number for all days of one month.
+priv fn month_number(at: i64) -> i64 { let d = civil(at); d.year.to_i64() * 12 + d.month.to_i64() }
+priv fn month_text(at: i64) -> str { let d = civil(at); "${std.time.month_long(d.month)} ${d.year}" }
+priv fn day_text(at: i64) -> str { let d = civil(at); "${d.day.to_i64()} ${std.time.month_long(d.month)} ${d.year}" }
+priv fn hour_text(at: i64) -> str { let t = (at % 86400 + 86400) % 86400; "${two(t / 3600)}:${two(t / 60 % 60)}" }
+
+/// The time of an album in few words, such as `May 2024` or `2019 to 2024`.
+priv fn span_text(a: PhotoAlbum) -> str {
+    let (from, to) = (civil(a.from_at), civil(a.to_at))
+    if from.year != to.year { return "${from.year} to ${to.year}" }
+    if from.month == to.month { month_text(a.to_at) } else { "${std.time.month_long(from.month)} to ${month_text(a.to_at)}" }
+}
+
+priv fn shape_of(p: Photo) -> f32 { if p.width <= 0 || p.height <= 0 { 1.0 } else { std.f32.clamp(p.width.to_f32() / p.height.to_f32(), NARROWEST, WIDEST) } }
+
+/// Puts photos in lines. Each line fills `wide`, and it is about `target` high. With `months`, each month starts a new line.
+pub fn lines_of(photos: [Photo], wide: f32, target: f32, gap: f32, months: bool) -> Vec<PhotoLine> {
+    let out: Vec<PhotoLine> = []
+    let y: f32 = 0.0
+    let first: u64 = 0
+    let sum: f32 = 0.0
+    let month = -1i64
+    for n in 0..photos.len() {
+        let own = month_number(photos[n].taken_at)
+        if months && own != month {
+            month = own
+            out.push(PhotoLine { y, high: MONTH_HIGH, first: n, end: n, taken_at: photos[n].taken_at })
+            y += MONTH_HIGH
+        }
+        sum += shape_of(photos[n])
+        let count = n + 1 - first
+        let high = (wide - gap * (count - 1).to_f32()) / sum
+        let last = n + 1 == photos.len()
+        let ends = last
+        if !last && months { ends = month_number(photos[n + 1].taken_at) != own }
+        if high > target && !ends { continue }
+        // The last line of a month does not fill the width.
+        let used = std.f32.min(high, target * 1.15)
+        out.push(PhotoLine { y, high: used, first, end: n + 1, taken_at: 0 })
+        y += used + gap
+        first = n + 1
+        sum = 0.0
+    }
+    out
+}
+
+priv fn photo_gap(size: ui.Size) -> f32 { if is_phone(size) { 3.0 } else { 6.0 } }
+
+/// Makes the lines again when the window has a different width.
+pub fn fit_photos(mut s: State) {
+    let .Some(id) = set_on_page(s) else { return }
+    let .Some(n) = set_at(s, id) else { return }
+    let wide = s.size.w - photo_side(s.size) * 2.0
+    if s.sets[n].wide == wide { return }
+    let months = id == 0
+    if id != 0 && find_album(s, id) is .Some(a) { months = a.photos > 40 && a.to_at - a.from_at > 40 * 86400 }
+    s.sets[n].lines = lines_of(s.sets[n].photos, wide, if is_phone(s.size) { 112.0 } else if s.size.w > 1500.0 { 230.0 } else { 190.0 }, photo_gap(s.size), months)
+    s.sets[n].wide = wide
+}
+
+/// On a phone, the photos use the full width.
+priv fn photo_side(size: ui.Size) -> f32 { if is_phone(size) { 0.0 } else { side_of(size) } }
+
+/// The lines close to the screen.
+priv fn lines_near(s: State, lines: [PhotoLine]) -> (u64, u64) {
+    let (from, to) = (s.wall_at - HEAD - s.size.h * 0.8, s.wall_at + s.size.h * 1.8)
+    (lines.partition_point({ l => l.y + l.high < from }), lines.partition_point({ l => l.y < to }))
+}
+
+pub fn take_albums(mut s: State, move albums: Vec<PhotoAlbum>) {
+    s.albums = move albums
+    s.pages.retain({ p => match p { .Album { id } => s.albums.any({ a => a.id == id }), _ => true } })
+}
+
+pub fn take_photos(mut s: State, id: i64, move photos: Vec<Photo>) {
+    if set_at(s, id) is .Some(n) {
+        if s.sets[n].photos == photos { return }
+        if s.viewer.len() > 0 && s.viewer[0].set == id {
+            // The photo on the window stays the same one.
+            let shown = s.sets[n].photos[s.viewer[0].at].id
+            let found: Option<u64> = photos.find_index({ p => p.id == shown })
+            if found is .Some(at) { s.viewer[0].at = at; s.viewer[0].base = at } else { close_viewer(mut s) }
+        }
+        s.sets[n] = PhotoSet { id, photos: move photos }
+    } else { s.sets.push(PhotoSet { id, photos: move photos }) }
+}
+
+pub fn close_viewer(mut s: State) {
+    s.viewer.clear()
+    s.pages.retain({ p => p != .Photo })
+}
+
+/// Opens the photo `n` of a set. With `slides`, it starts a slideshow.
+priv fn view_photo(mut s: State, set: i64, n: u64, slides: bool) {
+    let .Some(at) = set_at(s, set) else { return }
+    if n >= s.sets[at].photos.len() { return }
+    s.viewer = [Viewer { set, at: n, base: n, bare: slides, next_at: if slides { s.now + SLIDE_SECONDS } else { 0.0 } }]
+    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Photo { s.pages.push(.Photo) }
+}
+
+priv fn viewed(s: State) -> Option<Photo> {
+    if s.viewer.is_empty() { return .None }
+    let .Some(n) = set_at(s, s.viewer[0].set) else { return .None }
+    if s.viewer[0].at >= s.sets[n].photos.len() { return .None }
+    .Some(s.sets[n].photos[s.viewer[0].at].clone())
+}
+
+priv fn viewed_count(s: State) -> u64 { if s.viewer.is_empty() { 0 } else if set_at(s, s.viewer[0].set) is .Some(n) { s.sets[n].photos.len() } else { 0 } }
+
+/// Goes this many photos forward. A person who does this does not want the slideshow any more.
+priv fn turn_photo(mut s: State, by: i64) {
+    let count = viewed_count(s)
+    if count == 0 { return }
+    s.viewer[0].at = moved(s.viewer[0].at, by, count)
+    s.viewer[0].next_at = 0.0
+}
+
+/// A finger moves the photo on the window. The result is false when there is none.
+pub fn drag_photo(mut s: State, by: f32) -> bool {
+    if s.viewer.is_empty() || s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Photo { return false }
+    let at = s.viewer[0].at
+    // After the last photo, the finger needs more force.
+    let edge = (at == 0 && s.viewer[0].drag + by > 0.0) || (at + 1 >= viewed_count(s) && s.viewer[0].drag + by < 0.0)
+    s.viewer[0].drag += if edge { by * 0.3 } else { by }
+    s.viewer[0].held = true
+    true
+}
+
+/// The finger left the window. `speed` is how far it moved last.
+pub fn drop_photo(mut s: State, speed: f32) {
+    if s.viewer.is_empty() || !s.viewer[0].held { return }
+    let far = s.viewer[0].drag + speed * 8.0
+    let drag = s.viewer[0].drag
+    s.viewer[0].held = false
+    s.viewer[0].drag = 0.0
+    if far < s.size.w * -0.33 && drag < 0.0 { turn_photo(mut s, 1) } else if far > s.size.w * 0.33 && drag > 0.0 { turn_photo(mut s, -1) }
+}
+
+/// Moves the slideshow. The result is true when the page looks different now.
+pub fn slide(mut s: State) -> bool {
+    if s.viewer.is_empty() || s.viewer[0].next_at == 0.0 || s.now < s.viewer[0].next_at { return false }
+    let .Some(p) = viewed(s) else { return false }
+    let count = viewed_count(s)
+    let next = (s.viewer[0].at + 1) % count
+    // A slow network must not make the slideshow show a photo that is not sharp yet.
+    if picture_of(s, large_key(p.id)).is_none() && s.now < s.viewer[0].next_at + 10.0 { return false }
+    s.viewer[0].at = next
+    s.viewer[0].next_at = s.now + SLIDE_SECONDS
+    true
+}
+
+/// The pictures that the photo pages need now.
+priv fn want_photos(mut out: Vec<(str, Shape)>, s: State) {
+    if s.viewer.len() > 0 && set_at(s, s.viewer[0].set) is .Some(n) {
+        let at = s.viewer[0].at
+        for i in [at, at + 1, at.saturating_sub(1)] {
+            if i < s.sets[n].photos.len() && (i != at || i == at) {
+                out.push((small_key(s.sets[n].photos[i].id), .Small))
+                out.push((large_key(s.sets[n].photos[i].id), .Whole))
+            }
+        }
+    }
+    if at_photos(s) && set_on_page(s).is_none() {
+        let shown = albums_shown(s)
+        let g = albums_grid(shown.len(), s, s.size)
+        for i in g.first * g.columns..std.num.min(g.end * g.columns, shown.len()) { out.push((small_key(s.albums[shown[i]].cover), .Small)) }
+    }
+    let .Some(id) = set_on_page(s) else { return }
+    let .Some(n) = set_at(s, id) else { return }
+    let (from, to) = lines_near(s, s.sets[n].lines)
+    for l in s.sets[n].lines[from..to] { for i in l.first..l.end { out.push((small_key(s.sets[n].photos[i].id), .Small)) } }
+}
+
+/// The albums with the text that the person looks for in their names.
+priv fn albums_shown(s: State) -> Vec<u64> {
+    let text = s.photo_text.trim()
+    [n for n in 0..s.albums.len() if text.is_empty() || contains_fold(s.albums[n].name, text) || contains_fold(s.albums[n].place, text) || contains_fold(span_text(s.albums[n]), text)]
+}
+
+priv const ALBUM_TALL: f32 = 0.75
+priv fn albums_grid(count: u64, s: State, size: ui.Size) -> Grid { grid_least(count, size.w, size.h, s.wall_at, ALBUM_TALL, if is_phone(size) { 140.0 } else { 220.0 }) }
+
+priv fn count_text(n: i64) -> str { if n == 1 { "1 photo" } else { "$n photos" } }
+
+/// A picture that fills its box. The box hides what does not fit.
+priv fn filled(mut v: ui.View<Msg>, s: State, id: i64, w: f32, h: f32, shape: f32, radius: f32) {
+    let picture = picture_of(s, small_key(id))
+    if picture.is_none() { return }
+    let (pw, ph) = if shape > w / h { (h * shape, h) } else { (w, w / shape) }
+    // Half of the hidden part is on each side. See `spine`.
+    v.row("across", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.col("down", ui.Box { w: .Fixed { pt: (pw + w) / 2.0 }, h: .Fixed { pt: h } }) { mut v => v.image_styled("picture", ui.Size { w: pw, h: ph }, picture, v.style(ui.Style { radius, fade_enter: true })) }
+    }
+}
+
+priv fn album_card(mut v: ui.View<Msg>, s: State, n: u64, a: PhotoAlbum, w: f32) {
+    let hover = v.is_hovered(v.id_at("album", n))
+    let key = "lift-$n"
+    let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
+    v.col_at("album", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
+        v.on_click(.Album { id: a.id })
+        v.describe_label("${a.name}, ${count_text(a.photos)}")
+        v.stack("cover", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * ALBUM_TALL }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 10.0, clip_children: true }) }) { mut v => filled(mut v, s, a.cover, w, w * ALBUM_TALL, shape_in(s, a.cover), 0.0) }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
+        line_of(mut v, "name", a.name, w, face(BOLD, 14.5), INK)
+        line_of(mut v, "under", "${count_text(a.photos)}, ${span_text(a)}", w, face(REGULAR, 13.0), QUIET)
+    }
+}
+
+/// The shape of a picture that the app has. The album does not tell it.
+priv fn shape_in(s: State, id: i64) -> f32 {
+    let found: Option<Loaded> = try s.pictures.get(small_key(id))
+    if found is .Some(p) { p.shape } else { 1.0 }
+}
+
+priv fn draw_photos(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let phone = is_phone(size)
+    let side = side_of(size)
+    let albums = s.by_album || s.photo_text.len() > 0
+    let high: f32 = if phone || s.touch { 38.0 } else { 32.0 }
+    v.scroll("photos-0", ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 14.0, side, if albums { 20.0 } else { 0.0 }) }) { mut v =>
+            if phone { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
+            v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v => write(mut v, "text", "Photos", face(BOLD, 28.0), INK) }
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                button_as(mut v, "days", "", "By month", if albums { .Small } else { .Chosen }, .Hug, high, .ByAlbum { yes: false })
+                button_as(mut v, "albums", "", "Albums", if albums { .Chosen } else { .Small }, .Hug, high, .ByAlbum { yes: true })
+            }
+        }
+        if !albums { photo_lines(mut v, s, 0, size); return }
+        let shown = albums_shown(s)
+        if shown.is_empty() { v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.albums.is_empty() { "There are no photos here." } else { "No album has that name or month." }, face(REGULAR, 15.0), QUIET) } }
+        let g = albums_grid(shown.len(), s, size)
+        let row = g.card * ALBUM_TALL + UNDER
+        v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
+        for y in g.first..g.end {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap: gap_of(size.w), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                for x in 0..g.columns { if y * g.columns + x < shown.len() { album_card(mut v, s, x, s.albums[shown[y * g.columns + x]], g.card) } }
+            }
+        }
+        v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: row * (g.rows - g.end).to_f32() + 30.0 + foot(s) })
+    }
+}
+
+/// The lines of a set that are close to the screen.
+priv fn photo_lines(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(n) = set_at(s, id) else { return }
+    let set = s.sets[n]
+    if set.lines.is_empty() { return }
+    let gap = photo_gap(size)
+    let side = photo_side(size)
+    let (from, to) = lines_near(s, set.lines)
+    let last = set.lines[set.lines.len() - 1]
+    let (top, bottom) = (if from < set.lines.len() { set.lines[from].y } else { last.y }, if to < set.lines.len() { set.lines[to].y } else { last.y + last.high })
+    v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: top })
+    for y in from..to {
+        let l = set.lines[y]
+        if l.first == l.end {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: l.high }, align: .End, pad: insets(side_of(size), 0.0, side_of(size), 10.0) }) { mut v => write(mut v, "month", month_text(l.taken_at), face(BOLD, 17.0), INK) }
+            continue
+        }
+        v.row_ix(y, ui.Box { h: .Fixed { pt: l.high + gap }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            for i in l.first..l.end {
+                let p = set.photos[i]
+                let w = l.high * shape_of(p)
+                v.stack_at("photo", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: l.high }, style: v.style(ui.Style { bg: .Some(LIFT), radius: if is_phone(size) { 0.0 } else { 5.0 }, clip_children: true, hover_bg: .Some(LIFT2) }) }) { mut v =>
+                    v.on_click(.View { set: id, n: i, slides: false })
+                    v.describe_label("Photo of ${day_text(p.taken_at)}")
+                    filled(mut v, s, p.id, w, l.high, if p.height > 0 { p.width.to_f32() / p.height.to_f32() } else { 1.0 }, 0.0)
+                }
+            }
+        }
+    }
+    v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: last.y + last.high - bottom + 30.0 + foot(s) })
+}
+
+priv fn draw_album(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
+    let .Some(a) = find_album(s, id) else { return }
+    let side = side_of(size)
+    let phone = is_phone(size)
+    let key = "photos-$id"; v.scroll(key, ui.Box.fill()) { mut v =>
+        v.col("top", ui.Box { pad: insets(side, s.over + BAR + (if phone { 10.0 } else { 24.0 }), side, 22.0) }) { mut v =>
+            title(mut v, a.name, if phone { 40.0 } else { 56.0 }, size.w - side * 2.0)
+            v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+            let facts: Vec<str> = [count_text(a.photos), span_text(a)]
+            if a.place.len() > 0 && !span_text(a).contains(a.place) { facts.push(a.place.clone()) }
+            facts_line(mut v, facts, 14.0, QUIET)
+            v.row("actions", ui.Box { pad: insets(0.0, 16.0, 0.0, 0.0) }) { mut v => button_as(mut v, "slides", "play.fill", "Slideshow", .Main, if phone { .Fill } else { .Hug }, button_height(s, size), .View { set: id, n: 0, slides: true }) }
+        }
+        photo_lines(mut v, s, id, size)
+    }
+}
+
+/// One photo on the full window, and the photos beside it while it moves.
+priv fn draw_viewer(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if s.viewer.is_empty() { return }
+    let w = s.viewer[0]
+    let .Some(n) = set_at(s, w.set) else { return }
+    let photos = s.sets[n].photos
+    let .Some(now) = viewed(s) else { return }
+    let slides = w.next_at > 0.0
+    let target = w.at.to_i64().to_f32() - w.base.to_i64().to_f32() - w.drag / size.w
+    // A slideshow fades from one photo to the next one.
+    let place = v.spring("turn", target, if w.held || slides { motion.INSTANT } else { motion.REFLOW })
+    v.stack("viewer", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) }), ..ui.Box.fill() }) { mut v =>
+        v.on_click(.Bare)
+        let first = place.floor()
+        track(mut v, "line", (first - place) * size.w, size, size.h, 0.0) { mut v =>
+            for i in 0..2u64 {
+                let at = first.to_i64() + w.base.to_i64() + i.to_i64()
+                let key = "slot-$at"
+                v.row(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center }) { mut v =>
+                    if at >= 0 && at.to_u64() < photos.len() && (i == 0 || place > first) { whole_photo(mut v, s, photos[at.to_u64()], size) }
+                }
+            }
+        }
+        if !w.bare { viewer_bar(mut v, s, now, w.at, photos.len(), size) }
+    }
+    v.key(.Left, ui.Mods {}, .Turn1 { by: -1 })
+    v.key(.Right, ui.Mods {}, .Turn1 { by: 1 })
+    v.key(.Space, ui.Mods {}, .Slides)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
+    v.key(.Escape, ui.Mods {}, .Back)
+}
+
+priv fn whole_photo(mut v: ui.View<Msg>, s: State, p: Photo, size: ui.Size) {
+    let shape = if p.width > 0 && p.height > 0 { p.width.to_f32() / p.height.to_f32() } else { 1.0 }
+    let (w, h) = if shape > size.w / size.h { (size.w, size.w / shape) } else { (size.h * shape, size.h) }
+    // A small photo does not get larger than two points for one pixel.
+    let most = std.f32.max(p.width.to_f32(), 200.0) * 2.0
+    let fit = std.f32.min(1.0, most / w)
+    let box = ui.Size { w: w * fit, h: h * fit }
+    v.stack("photo", ui.Box { w: .Fixed { pt: box.w }, h: .Fixed { pt: box.h } }) { mut v =>
+        let (small, large) = (picture_of(s, small_key(p.id)), picture_of(s, large_key(p.id)))
+        if !small.is_none() { let key = "small-${p.id}"; v.image(key, box, small) }
+        if !large.is_none() { let key = "large-${p.id}"; v.image_styled(key, box, large, v.style(ui.Style { fade_enter: true })) }
+    }
+}
+
+priv fn viewer_bar(mut v: ui.View<Msg>, s: State, p: Photo, at: u64, count: u64, size: ui.Size) {
+    let phone = is_phone(size)
+    let side: f32 = if phone { 16.0 } else { 24.0 }
+    let big: f32 = if phone || s.touch { 40.0 } else { 34.0 }
+    let fill = ui.Color.from_rgb(0x111012, 0.78)
+    let shade = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(0.0)), gradient: .Some(ui.Gradient { from: GROUND.with_alpha(0.88), to: GROUND.with_alpha(0.0), vertical: true }) })
+    v.rect("shade", ui.Box { w: .Fill, h: .Fixed { pt: s.over + 96.0 }, style: shade })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true })
+    v.row("viewer-bar", ui.Box { h: .Fixed { pt: s.over + BAR + 8.0 }, align: .Center, gap: 12.0, pad: insets(side, s.over, side, 0.0), style: st }) { mut v =>
+        icon_button(mut v, "back", "Back", "chevron.left", big, fill, .Back)
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            write(mut v, "day", "${day_text(p.taken_at)}, ${hour_text(p.taken_at)}", face(BOLD, 15.0), INK)
+            let facts: Vec<str> = [if count > 1 { "${at + 1} of $count" } else { cut(p.name, 30) }]
+            if p.camera.len() > 0 { facts.push(cut(p.camera, if phone { 24 } else { 40 })) }
+            if !phone && count > 1 { facts.push(cut(p.name, 40)) }
+            facts_line(mut v, facts, 13.0, TEXT)
+        }
+        if count > 1 { icon_button(mut v, "slides", "Slideshow", "play.fill", big, fill, .Slides) }
+    }
+    if phone || s.touch || count < 2 { return }
+    v.row("sides", ui.Box { align: .Center, pad: ui.Insets.xy(side, 0.0), ..ui.Box.fill() }) { mut v =>
+        if at > 0 { icon_button(mut v, "before", "Previous photo", "chevron.left", 44.0, fill, .Turn1 { by: -1 }) }
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        if at + 1 < count { icon_button(mut v, "next", "Next photo", "chevron.right", 44.0, fill, .Turn1 { by: 1 }) }
+    }
+}
+
+/// Cuts a name that is too long.
+priv fn cut(text: str, most: u64) -> str { if text.len() > most { shorten_hard(text, most) } else { text.clone() } }
+
+priv fn photo_for_test(id: i64, taken_at: i64, width: i64, height: i64) -> Photo { Photo { id, name: "", taken_at, width, height, camera: "" } }
+
+test "the lines of photos fill the width, and each month has its own lines" {
+    let day: i64 = 86400
+    // 10 photos in January 1970, then 1 in February.
+    let photos: Vec<Photo> = [photo_for_test(n, n * day, if n % 3 == 0 { 300 } else { 400 }, if n % 3 == 0 { 400 } else { 300 }) for n in 0..10i64]
+    photos.push(photo_for_test(11, 40 * day, 9000, 300))
+    let lines = lines_of(photos, 1000.0, 190.0, 6.0, true)
+    assert lines[0].first == lines[0].end && month_text(lines[0].taken_at) == "January 1970"
+    let next: u64 = 0
+    for n in 0..lines.len() {
+        let l = lines[n]
+        assert l.first == next
+        next = l.end
+        if l.first == l.end { continue }
+        let used: f32 = 6.0 * (l.end - l.first - 1).to_f32()
+        for i in l.first..l.end { used += shape_of(photos[i]) * l.high }
+        assert used < 1000.5
+        if l.end < 10 { assert used > 999.5 && l.high <= 190.0 }
+    }
+    assert day_text(40 * day) == "10 February 1970" && hour_text(-60) == "23:59"
+    assert next == 11 && lines.any({ l => l.first == l.end && month_text(l.taken_at) == "February 1970" })
+}
+
+test "a finger turns to the next photo, and the last one stays" {
+    let s = State { size: ui.Size { w: 400.0, h: 800.0 } }
+    take_photos(mut s, 0, [photo_for_test(1, 0, 4, 3), photo_for_test(2, 0, 4, 3)])
+    view_photo(mut s, 0, 0, false)
+    assert drag_photo(mut s, -30.0)
+    drop_photo(mut s, 0.0)
+    assert s.viewer[0].at == 0
+    let _ = drag_photo(mut s, -30.0)
+    drop_photo(mut s, -20.0)
+    assert s.viewer[0].at == 1 && s.viewer[0].drag == 0.0
+    let _ = drag_photo(mut s, -390.0)
+    assert s.viewer[0].drag > -120.0
+    drop_photo(mut s, -40.0)
+    assert s.viewer[0].at == 1
+    // A photo that is new does not change the one on the window.
+    take_photos(mut s, 0, [photo_for_test(3, 9, 4, 3), photo_for_test(1, 0, 4, 3), photo_for_test(2, 0, 4, 3)])
+    assert s.viewer[0].at == 2
+    take_photos(mut s, 0, [photo_for_test(1, 0, 4, 3)])
+    assert s.viewer.is_empty() && s.pages.is_empty()
+}
