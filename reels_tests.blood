@@ -88,9 +88,9 @@ test "packets that are shorter than a millisecond follow each other" {
         for n in 0i64..400 {
             let told = ((first + n) * 40 + 24).div_floor(48) * 48
             let at = run.place(told, 40, 48_000)
-            if first == 0 || n > 12 { assert at == (first + n) * 40 }
+            assert first > 0 && n <= 12 || at == (first + n) * 40
         }
         // After a hole, the packets start at a new place.
-        for n in 0i64..40 { let at = run.place(((first + n + 1000) * 40 + 24).div_floor(48) * 48, 40, 48_000); if n > 12 { assert at == (first + n + 1000) * 40 } }
+        for n in 0i64..40 { let at = run.place(((first + n + 1000) * 40 + 24).div_floor(48) * 48, 40, 48_000); assert n <= 12 || at == (first + n + 1000) * 40 }
     }
 }
