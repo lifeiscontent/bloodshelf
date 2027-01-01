@@ -61,3 +61,7 @@ sh e2e/run.sh
 ```
 
 `e2e/run.sh` tells which tools it needs.
+
+## License
+
+[MIT](LICENSE)
