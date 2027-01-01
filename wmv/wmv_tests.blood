@@ -1,0 +1,64 @@
+namespace wmv
+
+/// Three pictures of a disc that moves in front of a wall. FFmpeg made them.
+priv const SECOND: [str; 3] = [
+    "B3vwysW9BWLfrgMAXwB47LwUasIH2+CUIwGqqVYtmsqx8wr1OrXAyzA/1pqjZphb2ZravQG9cHHwQx+IwB4+8kb40O0qQfF7GrtNtNsz3bnYBlgtuqm4vl7F2vt+FvzPOH0FYt6CsW/NFYt0KxaeoDgggwIEAwR9gyYCX0FYt6CsW6FYt0KxaepfABwhg4HAYB6h+Dh+IzLSoetqMHuJdbD5mNNTzTPr7zOtM5nvNb6YOG858DDefBkH56oIQOCA2JA7wehDVpmwRN82kYH32bKry9z7O/aVWYxZNz2dHOh3Z7K0A3zSsW9BWLQD0KxboVi3oKxboVi0AcEEGBAgGCPsGTAS9CsW6FYt0KxboVi0MjDA",
+    "R0wkxK+bBkAILsHYr5CYQFCBxKBgAZB//BxLBxKCAD0vVQuViX5WPfe1QpLi9WJX77ez36qUz11RqhSrxS9UDs+B0isrB3PaYWY+Ug52D1wlfNgyAEC6B/A4kA/vA4lA8EgHnldL4JXqB3/FP1av5eruRqD1XVHuqPZL/9Hb1QOz4HSKysHc9A==",
+    "R0wkxK+bBkAJEr5tUPF+oRkIDBQQB+DiSDqQcA9WCAXqgcDvwQAYB8aJZd5UXKlakIasfF8pcqUeLlco8wELw8/7dnlftBwz9QN+B0isrB3Uw5iQGflOrQjEr5sGQAkGHMffsBrZoGQAkGQAkGQAgIReDAfuEAHSBDBkwFew",
+]
+priv const THIRD: [str; 3] = [
+    "B3uwFVasWpCsWg80pgGAL4A8dl4KNWED7fBKEYDVVKsWzWVY+YV6nVrgZZgf601Rs0wt7M1tXoDUsDj4IY/EYA8feSN8aHaVIPi9jV2m2m2Z7tzsAywW3VTcXy9i7X2/C3Hv8K5IVi1IVi0Hml3Vi0ArFpnS0xtOCS07fbT5apIVi1IVi0ArFoBWLTOkDkHCGDgcBgHqH4OH4jMtKh62owe4l1sPmY01PNM+vvM60zme81vpg4bznwMN58GQfk7AhA4IDYkDvB6ENWmbBE3zaRgffZsqvL3Ps79pVZjFk3PZ0c6HdnsrQDTP1YtSFYtBcAVi0ArFqQrFoBWLQtMbTgktO320+WqAKxaAVi0ArFoBWLQyMOA=",
+    "R/FwsJXzYMgBBdg7FfITIKySDiUDAAyD/+DiWDiUEAHpeqhcrEvyse+9qhSXF6sSv329nv1UpnrqjVClXil6oHZ8DpFZWDuMi5CHykHOweuEr5sGQAhKkQfwOJAP7wOJQPBIB55XS+CV6gd/xT9Wr+Xq7kag9V1R7qj2S//R29UDs+B0isrB3GI=",
+    "R7FwtdHjgui6PGtCcS4PZIKYVwU/wWW5TBda8MilYndnhktO2jdqFllCy/qsr/lICoW8MoXAYRFsNCHMlIGXMnmtYSKmuMuRejkWsKJVN6ngF+6PHBdAC6w/HELSlxQXRBdFvytxTaZLtwnKVm0+WoyA",
+]
+
+priv fn bytes(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? }
+
+/// The light of the picture `t` before FFmpeg made it smaller.
+priv fn light(t: i64, x: i64, y: i64) -> i64 {
+    let (a, b) = (x - 8 - 3 * t, y - 14 - t)
+    if a * a + b * b < 49 { 210 } else { 60 + x * 2 + y }
+}
+
+test "a disc moves, and the pictures are near the original" {
+    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD)] {
+        let d = Decoder.new(version, 48, 32)?
+        for t in 0..3u64 {
+            let p = d.decode(bytes(all[t])?)?
+            assert d.trouble == "" && p.len() == 48 * 32 * 3 / 2
+            let wrong: i64 = 0
+            for y in 0..32u64 { for x in 0..48u64 { wrong += (p[y * 48 + x].to_i64() - light(t.to_i64(), x.to_i64(), y.to_i64())).abs() } }
+            assert wrong < 48 * 32 * 3
+            for n in 0..384u64 {
+                assert (p[1536 + n].to_i64() - 90).abs() < 5
+                assert (p[1920 + n].to_i64() - (if n % 24 > 11 { 160 } else { 120 })).abs() < 5
+            }
+        }
+    }
+}
+
+test "the oldest version counts the light from the middle" {
+    // One macroblock with a difference of 16 in its first block.
+    let d = Decoder.new(.V1, 16, 16)?
+    let p = d.decode(bytes("AAAAAABAz6EkAA==")?)?
+    assert p[0..256].all({ v => v == 144 }) && p[256..].all({ v => v == 128 })
+}
+
+test "damage does not stop the pictures after it" {
+    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD)] {
+        let first = Decoder.new(version, 48, 32)?
+        let good = first.decode(bytes(all[0])?)?
+        for t in 0..2u64 {
+            let d = bytes(all[t])?
+            for n in 0..d.len() {
+                let bad = d.clone()
+                bad[n] = bad[n] ^ 0x5A
+                let x = Decoder.new(version, 48, 32)?
+                if t > 0 { let _ = x.decode(bytes(all[0])?)? }
+                let _: Option<Vec<u8>> = try x.decode(bad)
+                let _: Option<Vec<u8>> = try x.decode(bytes(all[1])?)
+                assert x.decode(bytes(all[0])?)? == good
+            }
+        }
+    }
+}

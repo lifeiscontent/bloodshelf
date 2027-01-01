@@ -129,7 +129,7 @@ priv fn walk_avi(mut t: Tape, mut avi: Avi) needs { remux.Source } fails { BadMe
             if size > to - at - 8 { break }
             if stream is .Some(s) && s < avi.streams.len() {
                 let start = if size > 0 { t.bytes(at + 8, std.num.min(size, 64))? } else { [] }
-                avi.streams[s].chunks.push(AviChunk { at: at + 8, size, key: starts_picture_group(start) })
+                avi.streams[s].chunks.push(AviChunk { at: at + 8, size, key: starts_picture_group(avi.streams[s].format, start) })
             }
             at += 8 + size + (size & 1)
         }
@@ -137,7 +137,9 @@ priv fn walk_avi(mut t: Tape, mut avi: Avi) needs { remux.Source } fails { BadMe
 }
 
 /// Tells if an MPEG-4 picture needs no other picture. It has the start code B6, and then two bits with its kind.
-priv fn starts_picture_group(d: [u8]) -> bool {
+priv fn starts_picture_group(format: [u8], d: [u8]) -> bool {
+    let name = four(format, 16)
+    if avi_picture_codec(name) == "msmpeg4" { return wmv.is_whole(microsoft_version(name), d) }
     for n in 0..d.len().saturating_sub(4) {
         if d[n] == 0 && d[n + 1] == 0 && d[n + 2] == 1 && d[n + 3] == 0xB6 { return d[n + 4] >> 6 == 0 }
     }
@@ -149,6 +151,7 @@ priv fn avi_picture_codec(name: str) -> str {
     match name {
         "XVID" | "DIVX" | "DX50" | "FMP4" | "MP4V" | "MP4S" | "M4S2" | "XVIX" | "3IV2" | "RMP4" | "ZMP4" | "SIPP" | "BLZ0" | "DXGM" | "H263" | "U263" | "X263" => "mpeg4",
         "MPG2" | "MPEG" | "MPG1" | "MMES" | "DVR." | "M2V1" | "M1V1" => "mpeg2",
+        "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" => "msmpeg4",
         "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",
         "MJPG" | "AVRN" | "JPEG" | "LJPG" | "DMB1" | "MJPA" => "mjpeg",
         _ => "",

@@ -2,9 +2,11 @@
 
 Bloodshelf has parts of the projects below. Their licenses apply to those parts.
 
-## oxideav-wma
+## oxideav-wma and oxideav-msmpeg4
 
 https://github.com/OxideAV/oxideav-wma. The tables in `wma/tables.blood` come from it.
+
+https://github.com/OxideAV/oxideav-msmpeg4. The tables in `wmv/mstables.blood` come from it.
 
 ```text
 MIT License

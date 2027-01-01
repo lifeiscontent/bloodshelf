@@ -1,0 +1,472 @@
+/// Decodes MS-MPEG4, versions 1, 2 and 3: the format of Windows Media before WMV, and of many films with the name DivX 3.
+///
+/// A picture is complete (I), or it changes the picture before it (P). It has macroblocks of 16 x 16 points: four blocks of
+/// light and two blocks of colour. A block has its average, and then the numbers of its spectrum.
+namespace wmv
+
+@derive(Copy, Eq, Show)
+pub enum Old { V1, V2, V3 }
+
+/// The codes for the numbers of a block. `most` has the largest number for each count of zeros, and `far` the most zeros for
+/// each number. Their first half is for the numbers that are not the last one.
+priv struct Runs { codes: Codes, values: Vec<u16>, most: Vec<u64>, far: Vec<u64> }
+
+priv fn Runs.new(codes: [u32], values: [u16]) -> Runs {
+    let (most, far): (Vec<u64>, Vec<u64>) = (Vec.filled(128, 0), Vec.filled(512, 0))
+    for v in values {
+        let (last, run, level) = ((v >> 14).to_u64(), (v >> 8 & 63).to_u64(), (v & 255).to_u64())
+        most[last * 64 + run] = std.num.max(most[last * 64 + run], level)
+        far[last * 256 + level] = std.num.max(far[last * 256 + level], run)
+    }
+    Runs { codes: Codes.new(codes), values: values.to_vec(), most, far }
+}
+
+priv struct Moves { codes: Codes, values: Vec<u16> }
+
+/// A plane of a picture. Its sides are multiples of the macroblock.
+struct Plane { wide: u64, high: u64, d: Vec<u8> }
+
+/// What blocks tell to the blocks after them: the average, and the first row and the first column. `here` is false for a
+/// block that is not complete in itself.
+priv struct Near { wide: u64, here: Vec<bool>, average: Vec<i64>, edge: Vec<i64> }
+
+/// The blocks of colour that are not empty, in a complete picture of version 1. These are the codes of H.263.
+priv const WHOLE_KINDS_1: [u32; 8] = [1 << 27 | 1, 3 << 27 | 1, 3 << 27 | 2, 3 << 27 | 3, 4 << 27 | 1, 6 << 27 | 1, 6 << 27 | 2, 6 << 27 | 3]
+/// The same for version 2.
+priv const WHOLE_KINDS_2: [u32; 4] = [1 << 27 | 1, 3 << 27, 3 << 27 | 1, 2 << 27 | 1]
+
+/// Tells if a picture needs no other picture.
+pub fn is_whole(version: Old, d: [u8]) -> bool {
+    let b = Bits { d: d.to_vec(), at: if version is .V1 { 37 } else { 0 } }
+    b.left() >= 2 && b.read(2) == 0
+}
+
+pub struct Decoder {
+    version: Old, width: u64, height: u64
+    /// The macroblocks in a line, and the lines.
+    across: u64, down: u64
+    now: Vec<Plane>, before: Vec<Plane>
+    near: Vec<Near>
+    /// The last average of each plane. Version 1 uses this one and not `near`.
+    last: [i64; 3]
+    /// The movement of each block of light.
+    moves: Vec<(i64, i64)>
+    /// The blocks of light that are not empty.
+    full: Vec<bool>
+    has_picture: bool
+    /// Why the last picture is not complete. It is empty for a good one.
+    pub trouble: str
+    /// The lines of macroblocks that know each other.
+    slice: u64
+    /// The pictures take turns with the direction in which they round.
+    turns: bool, down_next: bool
+    runs: Vec<Runs>, joint: Vec<Moves>
+    blocks_i: Codes, blocks_p: Codes, averages: Vec<Codes>
+    kinds: Codes, whole_kinds: Codes, old_blocks: Codes, old_moves: Codes
+}
+
+priv fn planes(across: u64, down: u64) -> Vec<Plane> {
+    let light = Plane { wide: across * 16, high: down * 16, d: Vec.filled(across * down * 256, 128u8) }
+    let colour = Plane { wide: across * 8, high: down * 8, d: Vec.filled(across * down * 64, 128u8) }
+    [light, colour.clone(), colour]
+}
+
+priv fn near(wide: u64, high: u64) -> Near {
+    Near { wide, here: Vec.filled(wide * high, false), average: Vec.filled(wide * high, 0), edge: Vec.filled(wide * high * 16, 0) }
+}
+
+pub fn Decoder.new(version: Old, width: u64, height: u64) -> Decoder fails { Error } {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { fail bad("the size of the picture is not possible") }
+    let (across, down) = ((width + 15) / 16, (height + 15) / 16)
+    Decoder {
+        version, width, height, across, down,
+        now: planes(across, down), before: planes(across, down),
+        near: [near(across * 2, down * 2), near(across, down), near(across, down)], last: [128, 128, 128],
+        moves: Vec.filled(across * down * 4, (0, 0)),
+        full: Vec.filled(across * down * 4, false), has_picture: false, trouble: "", slice: down, turns: false, down_next: false,
+        runs: [Runs.new(RUNS_0, RUN_VALUES_0), Runs.new(RUNS_1, RUN_VALUES_1), Runs.new(RUNS_2, RUN_VALUES_2), Runs.new(RUNS_3, RUN_VALUES_3), Runs.new(RUNS_4, RUN_VALUES_4), Runs.new(RUNS_5, RUN_VALUES_5)],
+        joint: [Moves { codes: Codes.new(MOVES_0), values: MOVE_VALUES_0.to_vec() }, Moves { codes: Codes.new(MOVES_1), values: MOVE_VALUES_1.to_vec() }],
+        blocks_i: Codes.new(BLOCKS_I), blocks_p: Codes.new(BLOCKS_P),
+        averages: if version is .V3 { [Codes.new(LIGHT_DC_0), Codes.new(COLOUR_DC_0), Codes.new(LIGHT_DC_1), Codes.new(COLOUR_DC_1)] } else { [Codes.new(OLD_LIGHT_DC), Codes.new(OLD_COLOUR_DC)] },
+        kinds: if version is .V1 { Codes.new(OLD_KINDS_1) } else { Codes.new(OLD_KINDS_2) },
+        whole_kinds: if version is .V1 { Codes.new(WHOLE_KINDS_1) } else { Codes.new(WHOLE_KINDS_2) },
+        old_blocks: Codes.new(OLD_BLOCKS), old_moves: Codes.new(OLD_MOVES),
+    }
+}
+
+/// The header of a picture, and what it selects.
+@derive(Copy)
+priv struct Head { is_whole: bool, quality: i64, skips: bool, light: u64, colour: u64, averages: u64, moves: u64, rounds_down: bool }
+
+/// 0, 10 or 11.
+priv fn one_of_three(mut b: Bits) -> u64 { if !b.flag() { 0 } else if b.flag() { 2 } else { 1 } }
+
+fn Decoder.head(mut x: Decoder, mut b: Bits) -> Head fails { Error } {
+    if x.version is .V1 { b.at += 37 }
+    let (kind, quality) = (b.read(2), b.read(5).to_i64())
+    if kind > 1 { fail bad("the picture has a kind that does not exist") }
+    if quality == 0 { fail bad("the picture has no quality") }
+    let h = Head { is_whole: kind == 0, quality, skips: true, light: 2, colour: 2, averages: 0, moves: 0, rounds_down: false }
+    if h.is_whole {
+        x.down_next = false
+        let parts = b.read(5)
+        if x.version is .V1 { x.slice = std.num.max(parts, 1) } else {
+            if parts < 23 || parts - 22 > x.down { fail bad("the picture has lines that do not exist") }
+            x.slice = x.down / (parts - 22)
+        }
+        if x.version is .V3 {
+            h.colour = one_of_three(mut b)
+            h.light = one_of_three(mut b)
+            h.averages = b.read(1)
+        }
+        return h
+    }
+    if !x.has_picture { fail bad("the first picture is absent") }
+    if !(x.version is .V1) { h.skips = b.flag() }
+    if x.version is .V3 {
+        h.colour = one_of_three(mut b)
+        h.light = h.colour
+        h.averages = b.read(1)
+        h.moves = b.read(1)
+    }
+    h.rounds_down = x.down_next
+    if x.turns { x.down_next = !x.down_next }
+    h
+}
+
+/// Decodes one picture. The result has the light, then the two colours with a quarter of the points. After an error, the
+/// next complete picture is correct again.
+pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
+    let b = Bits { d: d.to_vec(), at: 0 }
+    let h = x.head(mut b)?
+    // What the picture does not tell stays as it was.
+    let old = std.mem.replace(mut x.now, [])
+    x.now = std.mem.replace(mut x.before, old)
+    for p in 0..3u64 { for n in 0..x.now[p].d.len() { x.now[p].d[n] = x.before[p].d[n] } }
+    for n in 0..x.moves.len() { x.moves[n] = (0, 0) }
+    x.trouble = ""
+    x.macroblocks(h, mut b) catch { e => { x.trouble = e.reason } }
+    x.has_picture = true
+    if h.is_whole && x.version is .V3 { x.tail(mut b) }
+    x.visible()
+}
+
+/// The last bits of a complete picture: the pictures of a second, the bits of a second, and the way to round.
+fn Decoder.tail(mut x: Decoder, mut b: Bits) {
+    if b.left() < 17 { x.turns = false; return }
+    b.at += 16
+    x.turns = b.flag()
+}
+
+fn Decoder.visible(x: Decoder) -> Vec<u8> {
+    let (w, h) = (x.width, x.height)
+    let out: Vec<u8> = Vec.with_capacity(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2)
+    for p in 0..3u64 {
+        let (pw, ph) = if p == 0 { (w, h) } else { ((w + 1) / 2, (h + 1) / 2) }
+        for y in 0..ph { out.push_bytes(x.now[p].d[y * x.now[p].wide..y * x.now[p].wide + pw]) }
+    }
+    out
+}
+
+fn Decoder.macroblocks(mut x: Decoder, h: Head, mut b: Bits) fails { Error } {
+    for y in 0..x.down {
+        if y % x.slice == 0 { for p in 0..3u64 { for n in 0..x.near[p].here.len() { x.near[p].here[n] = false } } }
+        x.last = [128, 128, 128]
+        for at in 0..x.across {
+            if b.left() <= 0 { fail bad("the picture is cut short") }
+            x.macroblock(h, at, y, mut b)?
+        }
+    }
+}
+
+/// What the start of a macroblock tells. `blocks` has a bit for each block that is not empty, the first block in the highest
+/// bit.
+@derive(Copy)
+priv struct Kind { is_whole: bool, blocks: u64, is_near: bool, moves: u64 }
+
+fn Decoder.kind(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) -> Kind fails { Error } {
+    match x.version {
+        .V3 => {
+            if !h.is_whole {
+                let code = x.blocks_p.read(mut b)?
+                let is_whole = code < 64
+                return Kind { is_whole, blocks: code & 63, is_near: is_whole && b.flag(), moves: 1 }
+            }
+            let code = x.blocks_i.read(mut b)?
+            // The blocks of light tell their bits as a difference from the blocks around them.
+            for n in 0..4u64 {
+                let (wide, here) = (x.across * 2, x.spot(at, y, n))
+                let (column, line) = (at * 2 + n % 2, y * 2 + n / 2)
+                let left = column > 0 && x.full[here - 1]
+                let top = line > 0 && x.full[here - wide]
+                let corner = column > 0 && line > 0 && x.full[here - wide - 1]
+                if if top == left { top } else { !corner } { code = code ^ (32u64 >> n) }
+                x.full[here] = code >> (5 - n) & 1 == 1
+            }
+            Kind { is_whole: true, blocks: code, is_near: b.flag(), moves: 0 }
+        },
+        .V2 => {
+            let code = if h.is_whole { x.whole_kinds.read(mut b)? + 4 } else { x.kinds.read(mut b)? }
+            let is_whole = code >= 4
+            let is_near = is_whole && b.flag()
+            let light = x.old_blocks.read(mut b)?
+            if !is_whole && code & 3 != 3 { light = 15 - light }
+            Kind { is_whole, blocks: light << 2 | code & 3, is_near, moves: 1 }
+        },
+        .V1 => {
+            let code = if h.is_whole { x.whole_kinds.read(mut b)? + 12 } else { x.kinds.read(mut b)? }
+            if code > 19 { fail bad("the macroblock has a kind that does not exist") }
+            let light = x.old_blocks.read(mut b)?
+            if !h.is_whole { light = 15 - light }
+            Kind { is_whole: code >= 12, blocks: light << 2 | code & 3, is_near: false, moves: if code / 4 == 2 { 4 } else { 1 } }
+        },
+    }
+}
+
+fn Decoder.macroblock(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) fails { Error } {
+    // The points of the picture before are there already.
+    if h.skips && !h.is_whole && b.flag() { return }
+    let k = x.kind(h, at, y, mut b)?
+    if k.is_whole {
+        for n in 0..6u64 { x.whole_block(h, k, at, y, n, mut b)? }
+        return
+    }
+    for n in 0..k.moves {
+        let guess = x.guess(at, y, n)
+        let m = x.move_of(h, guess, mut b)?
+        if k.moves == 1 { for i in 0..4u64 { x.moves[x.spot(at, y, i)] = m } } else { x.moves[x.spot(at, y, n)] = m }
+    }
+    x.carry(at, y, k.moves, h.rounds_down)
+    for n in 0..6u64 {
+        if k.blocks >> (5 - n) & 1 == 0 { continue }
+        let block: [i64; 64] = [0; 64]
+        let _ = x.numbers(x.inter_runs(h), mut b, 0, ZIGZAG, false, mut block)?
+        for i in 0..64u64 { block[i] = scaled(block[i], h.quality) }
+        x.put(at, y, n, block, true)
+    }
+}
+
+/// The place of the block `n` of a macroblock in `moves`.
+fn Decoder.spot(x: Decoder, at: u64, y: u64, n: u64) -> u64 { (y * 2 + n / 2) * x.across * 2 + at * 2 + n % 2 }
+
+fn Decoder.inter_runs(x: Decoder, h: Head) -> u64 { [2u64, 0, 4][h.colour] }
+
+priv fn middle(a: i64, b: i64, c: i64) -> i64 { std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c)) }
+
+/// The movement that the blocks around the block `n` have.
+fn Decoder.guess(x: Decoder, at: u64, y: u64, n: u64) -> (i64, i64) {
+    let wide = x.across * 2
+    let (column, line) = (at * 2 + n % 2, y * 2 + n / 2)
+    let here = line * wide + column
+    let is_top = n < 2 && y % x.slice == 0
+    let left: Option<(i64, i64)> = if column > 0 { .Some(x.moves[here - 1]) } else { .None }
+    if is_top { return left ?? (0, 0) }
+    let (a, top) = (left ?? (0, 0), x.moves[if n == 3 { here - wide - 1 } else { here - wide }])
+    // The third one is above to the right.
+    let c: (i64, i64) = match n {
+        0 | 1 => if at + 1 < x.across { x.moves[(line - 1) * wide + at * 2 + 2] } else { (0, 0) },
+        2 => x.moves[here - wide + 1],
+        _ => x.moves[here - wide],
+    }
+    if left.is_none() && n < 2 && at + 1 == x.across { return top }
+    (middle(a.0, top.0, c.0), middle(a.1, top.1, c.1))
+}
+
+priv fn wrapped(v: i64) -> i64 { if v > 63 { v - 64 } else if v < -63 { v + 64 } else { v } }
+
+fn Decoder.move_of(x: Decoder, h: Head, guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
+    if !(x.version is .V3) {
+        let across = x.old_moves.read(mut b)?.to_i64()
+        let down = x.old_moves.read(mut b)?.to_i64()
+        return (wrapped(across - 32 + guess.0), wrapped(down - 32 + guess.1))
+    }
+    let code = x.joint[h.moves].codes.read(mut b)?
+    let (across, down) = if code < 1099 { ((x.joint[h.moves].values[code] >> 8).to_i64(), (x.joint[h.moves].values[code] & 255).to_i64()) } else { (b.read(6).to_i64(), b.read(6).to_i64()) }
+    (wrapped(across - 32 + guess.0), wrapped(down - 32 + guess.1))
+}
+
+/// Copies the points of a macroblock from the places in the picture before.
+fn Decoder.carry(mut x: Decoder, at: u64, y: u64, moves: u64, down: bool) {
+    let sum: (i64, i64) = (0, 0)
+    if moves == 1 {
+        let m = x.moves[x.spot(at, y, 0)]
+        copy_block(x.before[0], mut x.now[0], at * 16, y * 16, 16, m, down)
+        sum = (half(m.0), half(m.1))
+    } else {
+        for n in 0..4u64 {
+            let m = x.moves[x.spot(at, y, n)]
+            copy_block(x.before[0], mut x.now[0], at * 16 + n % 2 * 8, y * 16 + n / 2 * 8, 8, m, down)
+            sum = (sum.0 + m.0, sum.1 + m.1)
+        }
+        sum = (quarter(sum.0), quarter(sum.1))
+    }
+    for p in 1..3u64 { copy_block(x.before[p], mut x.now[p], at * 8, y * 8, 8, sum, down) }
+}
+
+/// Half of a movement. A place between two half points goes to the half point.
+priv fn half(v: i64) -> i64 {
+    let m = v.abs()
+    let r = m >> 1 | m & 1
+    if v < 0 { -r } else { r }
+}
+
+/// The middle of four movements, in steps of half a point of colour.
+priv fn quarter(sum: i64) -> i64 {
+    let m = sum.abs()
+    let r = (m >> 3) * 2 + [0i64, 0, 1, 1, 1, 1, 1, 2][(m & 7).to_u64()]
+    if sum < 0 { -r } else { r }
+}
+
+/// Copies a square with the side `size` to (`left`, `top`). The movement counts half points. The points past the sides of
+/// the picture are the same as those at the sides.
+fn copy_block(from: Plane, mut to: Plane, left: u64, top: u64, size: u64, m: (i64, i64), down: bool) {
+    let (x0, y0) = (left.to_i64() + (m.0 >> 1), top.to_i64() + (m.1 >> 1))
+    let (fx, fy) = ((m.0 & 1).to_u64(), (m.1 & 1).to_u64())
+    let (w, h) = (from.wide.to_i64(), from.high.to_i64())
+    let n = size.to_i64()
+    let wide = from.wide
+    let inside = x0 >= 0 && y0 >= 0 && x0 + n < w && y0 + n < h
+    let own: Vec<u8> = []
+    let (base, step) = (0u64, wide)
+    if inside { base = y0.to_u64() * wide + x0.to_u64() } else {
+        step = size + 1
+        for y in 0..n + 1 {
+            let line = std.num.clamp(y0 + y, 0, h - 1).to_u64() * wide
+            for x in 0..n + 1 { own.push(from.d[line + std.num.clamp(x0 + x, 0, w - 1).to_u64()]) }
+        }
+    }
+    let d = if inside { from.d[0..] } else { own[0..] }
+    let round: u32 = if down { 0 } else { 1 }
+    for y in 0..size {
+        let (a, t) = (base + y * step, (top + y) * to.wide + left)
+        if fx == 0 && fy == 0 {
+            for i in 0..size { to.d[t + i] = d[a + i] }
+        } else if fy == 0 {
+            for i in 0..size { to.d[t + i] = ((d[a + i].to_u32() + d[a + i + 1].to_u32() + round) >> 1).to_u8() }
+        } else if fx == 0 {
+            for i in 0..size { to.d[t + i] = ((d[a + i].to_u32() + d[a + step + i].to_u32() + round) >> 1).to_u8() }
+        } else {
+            for i in 0..size {
+                let sum = d[a + i].to_u32() + d[a + i + 1].to_u32() + d[a + step + i].to_u32() + d[a + step + i + 1].to_u32()
+                to.d[t + i] = ((sum + 1 + round) >> 2).to_u8()
+            }
+        }
+    }
+}
+
+/// Reads the numbers of a block. They go to their places in `block`.
+fn Decoder.numbers(x: Decoder, table: u64, mut b: Bits, first: u64, order: [u8; 64], is_whole: bool, mut block: [i64; 64]) -> u64 fails { Error } {
+    let r = x.runs[table]
+    let escape = r.values.len()
+    let at = first
+    loop {
+        let code = r.codes.read(mut b)?
+        let (last, run, level) = (0u64, 0u64, 0i64)
+        if code < escape {
+            let v = taken(r.values[code]); last = v.0; run = v.1; level = v.2
+            if b.flag() { level = -level }
+        } else if !(x.version is .V1) && b.flag() {
+            // A larger number.
+            let c = r.codes.read(mut b)?
+            if c >= escape { fail bad("an escape has an escape in it") }
+            let v = taken(r.values[c]); last = v.0; run = v.1; level = v.2
+            level += r.most[last * 64 + run].to_i64()
+            if b.flag() { level = -level }
+        } else if !(x.version is .V1) && b.flag() {
+            // More zeros.
+            let c = r.codes.read(mut b)?
+            if c >= escape { fail bad("an escape has an escape in it") }
+            let v = taken(r.values[c]); last = v.0; run = v.1; level = v.2
+            run += r.far[last * 256 + level.to_u64()] + (if !is_whole && x.version is .V3 { 1 } else { 0 })
+            if b.flag() { level = -level }
+        } else {
+            last = b.read(1)
+            run = b.read(6)
+            level = b.read(8).to_u8().to_i8().to_i64()
+        }
+        at += run
+        if at > 63 { fail bad("a block has too many numbers") }
+        block[order[at].to_u64()] = level
+        at += 1
+        if last == 1 { return at }
+        if at > 63 { fail bad("a block has too many numbers") }
+    }
+}
+
+@inline
+priv fn taken(v: u16) -> (u64, u64, i64) { ((v >> 14).to_u64(), (v >> 8 & 63).to_u64(), (v & 255).to_i64()) }
+
+/// Multiplies a number with the quality.
+@inline
+priv fn scaled(v: i64, quality: i64) -> i64 {
+    if v == 0 { return 0 }
+    let size = v.abs() * 2 * quality + quality - (if quality & 1 == 0 { 1 } else { 0 })
+    std.num.clamp(if v < 0 { -size } else { size }, -2048, 2047)
+}
+
+/// The difference of an average.
+fn Decoder.difference(x: Decoder, h: Head, is_light: bool, mut b: Bits) -> i64 fails { Error } {
+    let table: u64 = (if is_light { 0 } else { 1 }) + h.averages * 2
+    let code = x.averages[table].read(mut b)?
+    if code == 0 { return 0 }
+    if !(x.version is .V3) {
+        let v = b.read(code).to_i64()
+        return if v >> (code - 1).to_i64() == 0 { v - (1i64 << code.to_i64()) + 1 } else { v }
+    }
+    let size = if code == 119 { b.read(8) } else { code }
+    if b.flag() { -(size.to_i64()) } else { size.to_i64() }
+}
+
+fn Decoder.whole_block(mut x: Decoder, h: Head, k: Kind, at: u64, y: u64, n: u64, mut b: Bits) fails { Error } {
+    let p: u64 = if n < 4 { 0 } else { n - 3 }
+    let (column, line) = if p == 0 { (at * 2 + n % 2, y * 2 + n / 2) } else { (at, y) }
+    let wide = x.near[p].wide
+    let here = line * wide + column
+    let step: i64 = if !(x.version is .V3) { 8 } else if p == 0 { LIGHT_STEPS[h.quality.to_u64()].to_i64() } else { COLOUR_STEPS[h.quality.to_u64()].to_i64() }
+    let usual = (2048 + step) / (2 * step)
+    let is_full = k.blocks >> (5 - n) & 1 == 1
+    let a = if column > 0 { x.near[p].told(here - 1, usual) } else { usual }
+    let t = if line > 0 { x.near[p].told(here - wide, usual) } else { usual }
+    let c = if column > 0 && line > 0 { x.near[p].told(here - wide - 1, usual) } else { usual }
+    let from_top = (a - c).abs() <= (c - t).abs()
+    let guess = if x.version is .V1 { x.last[p] } else if from_top { t } else { a }
+    let average = guess + x.difference(h, p == 0, mut b)?
+    let block: [i64; 64] = [0; 64]
+    if is_full {
+        let order = if !k.is_near { ZIGZAG } else if from_top { BY_ROW } else { BY_COLUMN }
+        let table = if p == 0 { [3u64, 1, 5][h.light] } else { [2u64, 0, 4][h.colour] }
+        let _ = x.numbers(table, mut b, 1, order, true, mut block)?
+    }
+    if k.is_near && (if from_top { line > 0 } else { column > 0 }) {
+        let other = if from_top { here - wide } else { here - 1 }
+        if x.near[p].here[other] {
+            for i in 1..8u64 {
+                if from_top { block[i] += x.near[p].edge[other * 16 + i] } else { block[i * 8] += x.near[p].edge[other * 16 + 8 + i] }
+            }
+        }
+    }
+    x.last[p] = average
+    x.near[p].here[here] = true
+    x.near[p].average[here] = average
+    for i in 1..8u64 { x.near[p].edge[here * 16 + i] = block[i]; x.near[p].edge[here * 16 + 8 + i] = block[i * 8] }
+    for i in 1..64u64 { block[i] = scaled(block[i], h.quality) }
+    block[0] = std.num.clamp(average * step, -4096, 4095)
+    x.put(at, y, n, block, false)
+}
+
+fn Near.told(n: Near, at: u64, usual: i64) -> i64 { if n.here[at] { n.average[at] } else { usual } }
+
+/// Changes a spectrum to points, and puts them in the picture, or adds them to it.
+fn Decoder.put(mut x: Decoder, at: u64, y: u64, n: u64, block: [i64; 64], adds: bool) {
+    let p: u64 = if n < 4 { 0 } else { n - 3 }
+    let (left, top) = if p == 0 { (at * 16 + n % 2 * 8, y * 16 + n / 2 * 8) } else { (at * 8, y * 8) }
+    let points = points_of(block)
+    let wide = x.now[p].wide
+    for j in 0..8u64 {
+        let line = (top + j) * wide + left
+        for i in 0..8u64 {
+            let v = points[j * 8 + i] + (if adds { x.now[p].d[line + i].to_i64() } else { 0 })
+            x.now[p].d[line + i] = std.num.clamp(v, 0, 255).to_u8()
+        }
+    }
+}

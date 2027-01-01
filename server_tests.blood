@@ -20,11 +20,11 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
         std.sys.Fs.make_dir_all("/v/sub")?
         std.sys.Fs.write("/v/sub/Alien.1979.mp4", tiny_mp4(10))?
         std.sys.Fs.write("/v/bad.mp4", [1, 2, 3])?
-        std.sys.Fs.write("/v/later.wmv", [1])?
+        std.sys.Fs.write("/v/later.rmvb", [1])?
         let report = scan("/v")?
         assert (report.found, report.changed, report.damaged, report.unsupported) == (1, 1, 1, 1)
         // The order is the one of the drive.
-        for p in ["/v/bad.mp4: no moov box", "/v/later.wmv: the server does not know this kind of file"] { assert report.problems.contains(p) }
+        for p in ["/v/bad.mp4: no moov box", "/v/later.rmvb: the server does not know this kind of file"] { assert report.problems.contains(p) }
         assert scan("/v")?.changed == 0
         let id = list_items(1)?[0].id
         assert save_position(id, 1, 5000)?

@@ -1,0 +1,2 @@
+/// Decodes the pictures of Windows Media. It knows nothing about the server.
+Package { name: "wmv", deps: [] }

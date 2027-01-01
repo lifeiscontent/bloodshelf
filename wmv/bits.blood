@@ -1,0 +1,71 @@
+namespace wmv
+
+@derive(Show, Eq)
+pub struct Error { pub reason: str }
+
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// Bits from the most significant end. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+/// The next 32 bits. It does not go past them.
+@inline
+fn Bits.look(b: Bits) -> u64 {
+    let (byte, v) = (b.at >> 3, 0u64)
+    for n in 0u64..5 { v = v << 8 | (if byte + n < b.d.len() { b.d[byte + n].to_u64() } else { 0 }) }
+    v >> (8 - (b.at & 7)) & 0xFFFF_FFFF
+}
+
+/// `count` is 32 or less.
+@inline
+fn Bits.read(mut b: Bits, count: u64) -> u64 {
+    let out = b.look() >> (32 - count)
+    b.at += count
+    out
+}
+
+@inline
+fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+/// The bits that are not read yet. The result is negative past the end.
+fn Bits.left(b: Bits) -> i64 { (b.d.len() * 8).to_i64() - b.at.to_i64() }
+
+/// A table for codes of different lengths. The first ten bits select an entry, which has the symbol and the length. Longer
+/// codes select a place where the search starts.
+struct Codes { fast: Vec<u32>, long: Vec<(u32, u32)> }
+
+priv const FAST: u64 = 10
+
+/// Each code has its length in the high 5 bits.
+fn Codes.new(codes: [u32]) -> Codes {
+    let fast: Vec<u32> = Vec.filled(1u64 << FAST, 0u32)
+    let long: Vec<(u32, u32)> = []
+    for n in 0..codes.len() {
+        let (size, code) = ((codes[n] >> 27).to_u64(), (codes[n] & 0x7FF_FFFF).to_u64())
+        if size == 0 { continue }
+        if size <= FAST {
+            let first = code << (FAST - size)
+            for k in first..first + (1u64 << (FAST - size)) { fast[k] = (n << 8 | size).to_u32() }
+        } else { long.push(((code << (32 - size)).to_u32(), (n << 8 | size).to_u32())) }
+    }
+    long.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    Codes { fast, long }
+}
+
+fn Codes.read(c: Codes, mut b: Bits) -> u64 fails { Error } {
+    let next = b.look()
+    let found = c.fast[next >> (32 - FAST)]
+    if found == 0 {
+        // The last code that is not after these bits.
+        let (from, to) = (0u64, c.long.len())
+        while from < to {
+            let middle = (from + to) / 2
+            if c.long[middle].0.to_u64() <= next { from = middle + 1 } else { to = middle }
+        }
+        if from == 0 { fail bad("a code does not exist") }
+        found = c.long[from - 1].1
+        if (next ^ c.long[from - 1].0.to_u64()) >> (32 - (found & 255).to_u64()) != 0 { fail bad("a code does not exist") }
+    }
+    b.at += (found & 255).to_u64()
+    (found >> 8).to_u64()
+}

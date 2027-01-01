@@ -1,0 +1,38 @@
+namespace wmv
+
+/// One step of the change from a spectrum to points, for one row or one column. The parts of a turn are multiples of
+/// 1/2048, as in the decoder of Microsoft.
+@inline
+priv fn turned(c: [i64; 8], is_row: bool) -> [i64; 8] {
+    let (up, half, odd, less, out): (i64, i64, i64, i64, i64) = if is_row { (11, 128, 0, 0, 8) } else { (8, 8192, 4, 3, 14) }
+    let (a, b) = ((c[0] << up) + half, c[4] << up)
+    let s = 565 * (c[1] + c[7]) + odd
+    let (d, e) = ((s + 2276 * c[1]) >> less, (s - 3406 * c[7]) >> less)
+    let u = 2408 * (c[3] + c[5]) + odd
+    let (f, g) = ((u - 799 * c[5]) >> less, (u - 4017 * c[3]) >> less)
+    let v = 1108 * (c[2] + c[6]) + odd
+    let (i, j) = ((v - 3784 * c[6]) >> less, (v + 1568 * c[2]) >> less)
+    let (k, l, m, n) = (d + f, d - f, e + g, e - g)
+    let (q, r, w, z) = (a + b + j, a + b - j, a - b + i, a - b - i)
+    let (o, p) = ((181 * (l + n) + 128) >> 8, (181 * (l - n) + 128) >> 8)
+    [(q + k) >> out, (w + o) >> out, (z + p) >> out, (r + m) >> out, (r - m) >> out, (z - p) >> out, (w - o) >> out, (q - k) >> out]
+}
+
+fn points_of(block: [i64; 64]) -> [i64; 64] {
+    let (half, out): ([i64; 64], [i64; 64]) = ([0; 64], [0; 64])
+    for y in 0..8u64 {
+        let c: [i64; 8] = [0; 8]
+        let some: i64 = 0
+        for n in 0..8u64 { c[n] = block[y * 8 + n]; if n > 0 { some = some | c[n] } }
+        if some == 0 { for n in 0..8u64 { half[y * 8 + n] = c[0] << 3 }; continue }
+        let r = turned(c, true)
+        for n in 0..8u64 { half[y * 8 + n] = r[n] }
+    }
+    for n in 0..8u64 {
+        let c: [i64; 8] = [0; 8]
+        for y in 0..8u64 { c[y] = half[y * 8 + n] }
+        let r = turned(c, false)
+        for y in 0..8u64 { out[y * 8 + n] = r[y] }
+    }
+    out
+}
