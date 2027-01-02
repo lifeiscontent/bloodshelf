@@ -319,7 +319,9 @@ pub enum Ask {
     Forget { download: Download }
     /// The same for an album.
     StepRecord { kept: KeptRecord }
-    ForgetRecord { kept: KeptRecord }
+    ForgetSongs { gone: GoneSongs }
+    /// Keeps what changed. `lists` is absent when the playlists are the same.
+    NoteRecords { records: Vec<KeptRecord>, lists: Option<Vec<Playlist>> }
 }
 
 pub enum Answer {
@@ -387,7 +389,7 @@ pub enum Answer {
     Programs { words: str, found: Vec<TvProgram> }
     Others { id: i64, found: Vec<TvProgram> }
     Air { id: i64, tuning: Tuning }
-    Downloads { list: Vec<Download>, records: Vec<KeptRecord> }
+    Downloads { list: Vec<Download>, records: Vec<KeptRecord>, lists: Vec<Playlist> }
     /// `away` is true when the server did not answer.
     Stepped { download: Download, away: bool }
     SteppedRecord { kept: KeptRecord, away: bool }
@@ -780,7 +782,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             let res = send(to, http.ClientRequest.post("${to.at()}/api/tv/channels/$id/tune"))?
             .Some(.Air { id, tuning: if res.status == 200 { res.json<Tuning>()? } else { Tuning { ready: false, trouble: problem_of(res) } } })
         },
-        .Downloads => .Some(.Downloads { list: read_downloads(to), records: read_records(to) }),
+        .Downloads => .Some(.Downloads { list: read_downloads(to), records: read_records(to), lists: read_lists(to) }),
         .Step { download, fetches } => .Some(.Stepped { download: step_download(to, download.clone(), fetches)?, away: false }),
         .Note { download } => {
             let _ = write_download(to, download)
@@ -791,8 +793,13 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             .None
         },
         .StepRecord { kept } => .Some(.SteppedRecord { kept: step_record(to, kept.clone())?, away: false }),
-        .ForgetRecord { kept } => {
-            forget_record(to, kept)
+        .ForgetSongs { gone } => {
+            forget_songs(to, gone)
+            .None
+        },
+        .NoteRecords { records, lists } => {
+            for k in records { let _ = write_record(to, k) }
+            if lists is .Some(all) { let _ = Store.write("${owner_of(to)}-lists.json", std.bytes.of_str(std.json.encode(all))) }
             .None
         },
         .Save { id, position_ms } => {
@@ -878,7 +885,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Stopped || ask is .Hold { .. } || ask is .Stats { .. } || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. } || ask is .ForgetRecord { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Stopped || ask is .Hold { .. } || ask is .Stats { .. } || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. } || ask is .ForgetSongs { .. } || ask is .NoteRecords { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let songs: Option<KeptRecord> = if ask is .StepRecord { kept } { .Some(kept.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }

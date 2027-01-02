@@ -1,17 +1,20 @@
-/// Keeps albums on this device. Each song stays the file that it is on the server, thus a lossless song stays lossless.
+/// Keeps albums and playlists on this device. `settle` decides which songs stay. Each song stays the file that it is on the server, thus a lossless song stays lossless.
 /// A song that Apple devices cannot play comes as WAV. See `downloads.blood` for the videos.
 namespace bloodshelf_client
 
-/// An album that is on this device, or that comes to it.
+/// A song that is on this device. `name` is its file.
+@derive(std.Json, Eq, Show)
+pub struct KeptSong { pub song: i64, pub name: str, pub size: u64 }
+
+/// An album with songs that are on this device, or that come to it.
 @derive(std.Json, Eq, Show)
 pub struct KeptRecord {
+    /// It has only the songs that the person wants here.
     pub record: Record,
-    /// The names of the files that are here, in the order of the songs.
-    pub files: Vec<str> = [],
-    /// The bytes of these files.
-    pub size: u64 = 0,
-    /// How much of the next song is here.
-    pub at: u64 = 0,
+    /// The person wants all songs. Without this, they belong to a playlist.
+    pub full: bool = false,
+    pub files: Vec<KeptSong> = [],
+    /// The bytes of one question.
     pub piece: u64 = 1_000_000,
     /// The cover and the words of the songs are here.
     pub chosen: bool = false,
@@ -19,7 +22,13 @@ pub struct KeptRecord {
     pub note: str = "",
 }
 
+/// What must go away from this device. `all` is true when nothing of the album stays.
+@derive(Eq, Show)
+pub struct GoneSongs { pub record: i64, pub songs: Vec<i64>, pub all: bool }
+
 priv fn is_whole(k: KeptRecord) -> bool { k.files.len() == k.record.songs.len() }
+priv fn has_song(r: Record, id: i64) -> bool { r.songs.any({ x => x.id == id }) }
+priv fn has_file(k: KeptRecord, id: i64) -> bool { k.files.any({ f => f.song == id }) }
 
 /// A song has a different number than a video, but both numbers can be the same.
 priv fn start_of_song(to: Server, id: i64) -> str { "${owner_of(to)}-s$id-" }
@@ -38,6 +47,13 @@ priv fn read_records(to: Server) -> Vec<KeptRecord> needs { Store } {
     }
     out.sort_by({ a, b => (a.record.artist.lower(), a.record.title.lower()).cmp((b.record.artist.lower(), b.record.title.lower())) })
     out
+}
+
+/// The playlists of this person that are here.
+priv fn read_lists(to: Server) -> Vec<Playlist> needs { Store } {
+    let text: Option<str> = try std.text.from_utf8(Store.read("${owner_of(to)}-lists.json") ?? [])
+    let found: Option<Vec<Playlist>> = try std.json.decode<Vec<Playlist>>(text ?? "")
+    found ?? []
 }
 
 /// The player finds the format of a file by the end of its name.
@@ -70,40 +86,42 @@ priv fn step_record(to: Server, move k: KeptRecord) -> KeptRecord needs { http.C
     let t = std.time.Timer.start()
     while !is_whole(k) && t.elapsed_ns() < STEP_NS {
         let before = t.elapsed_ns()
-        let x = k.record.songs[k.files.len()].clone()
+        let .Some(next) = k.record.songs.find_index({ x => !has_file(k, x.id) }) else { return k }
+        let x = k.record.songs[next].clone()
         let part = "${start_of_song(to, x.id)}part"
-        let res = send(to, http.ClientRequest.get("${to.at()}/music/${x.id}?keep").with_header("Range", "bytes=${k.at}-${k.at + k.piece - 1}")?.with_max_response_bytes(MOST_PIECE))?
+        let at = Store.size(part)
+        let res = send(to, http.ClientRequest.get("${to.at()}/music/${x.id}?keep").with_header("Range", "bytes=$at-${at + k.piece - 1}")?.with_max_response_bytes(MOST_PIECE))?
         if res.status == 404 { fail_record(mut k, "“${x.title}” is not on the server any more."); return k }
         if res.status >= 400 && res.status != 416 { fail_record(mut k, problem_of(res)); return k }
         let range = (res.header("Content-Range") ?? "").split("/")
         let whole: Option<u64> = try std.num.parse_u64(range[range.len() - 1])
         let all = whole ?? 0
-        if res.status != 206 || all == 0 || res.body.is_empty() || k.at + res.body.len() > all {
+        if res.status != 206 || all == 0 || res.body.is_empty() || at + res.body.len() > all {
             // The file changed on the server, thus the part that is here has no value.
-            if k.at == 0 { fail_record(mut k, "The server did not give “${x.title}”.") }
+            if at == 0 { fail_record(mut k, "The server did not give “${x.title}”.") }
             Store.drop(part)
-            k.at = 0
             return k
         }
         let .Some(end) = end_of_song(res.header("Content-Type") ?? "") else { fail_record(mut k, "The server cannot give “${x.title}” as one file."); return k }
-        if !Store.put(part, k.at, res.body) { fail_record(mut k, "This device has no space."); return k }
-        k.at += res.body.len()
+        if !Store.put(part, at, res.body) { fail_record(mut k, "This device has no space."); return k }
         if t.elapsed_ns() - before < STEP_NS / 2 { k.piece = std.num.min(k.piece * 2, MOST_PIECE) } else if t.elapsed_ns() - before > STEP_NS * 3 { k.piece = std.num.max(k.piece / 2, LEAST_PIECE) }
-        if k.at < all { continue }
+        if at + res.body.len() < all { continue }
         let file = "${start_of_song(to, x.id)}song.$end"
         Store.rename(part, file)
-        k.files.push(file)
-        k.size += all
-        k.at = 0
+        k.files.push(KeptSong { song: x.id, name: file, size: all })
         if !write_record(to, k) { fail_record(mut k, "This device has no space."); return k }
     }
     k
 }
 
-/// Removes all files of an album.
-priv fn forget_record(to: Server, k: KeptRecord) needs { Store } {
-    for x in k.record.songs { for name in Store.names(start_of_song(to, x.id)) { Store.drop(name) } }
-    for name in Store.names(start_of_song(to, k.record.id)) { Store.drop(name) }
+/// Removes the files of songs.
+priv fn forget_songs(to: Server, g: GoneSongs) needs { Store } {
+    for id in g.songs {
+        let start = start_of_song(to, id)
+        // The first song has the cover of its album.
+        for name in Store.names(start) { if g.all || name.starts_with("${start}song.") || name == "${start}part" { Store.drop(name) } }
+    }
+    if g.all { for name in Store.names(start_of_song(to, g.record)) { Store.drop(name) } }
 }
 
 priv fn kept_record(s: State, id: i64) -> Option<KeptRecord> {
@@ -113,18 +131,113 @@ priv fn kept_record(s: State, id: i64) -> Option<KeptRecord> {
 
 /// The name of the file when the song is on this device.
 pub fn local_song(s: State, id: i64) -> Option<str> {
-    for k in s.kept_records { for n in 0..k.files.len() { if k.record.songs[n].id == id { return .Some(k.files[n].clone()) } } }
+    for k in s.kept_records { for f in k.files { if f.song == id { return .Some(f.name.clone()) } } }
     .None
 }
 
-/// The music without the server.
-priv fn music_here(s: State) -> Vec<Record> { [k.record.clone() for k in s.kept_records if is_whole(k)] }
+/// The music without the server: each song that is here.
+priv fn music_here(s: State) -> Vec<Record> {
+    [Record { songs: [x.clone() for x in k.record.songs if has_file(k, x.id)], ..k.record.clone() } for k in s.kept_records if k.files.len() > 0]
+}
+
+priv fn kept_list(s: State, id: i64) -> bool { s.kept_lists.any({ p => p.id == id }) }
+
+/// Decides which songs stay: all songs of an album that the person chose, and the songs of the playlists that they chose.
+/// Call it after each change of the albums or the playlists.
+priv fn settle(mut s: State) {
+    let wanted: std.Set<i64> = std.Set.new()
+    for p in s.kept_lists { if p.kind != "video" { for id in p.parts { let _ = wanted.insert(id) } } }
+    let changed = false
+    for r in s.music {
+        if kept_record(s, r.id).is_none() && r.songs.any({ x => wanted.contains(x.id) }) { s.kept_records.push(KeptRecord { record: Record { songs: [], ..r.clone() } }) }
+    }
+    let out: Vec<KeptRecord> = []
+    for old in s.kept_records {
+        let k = old.clone()
+        // Without the server, the album has only what is here.
+        let now = if s.away { k.record.clone() } else { find_record(s, k.record.id) ?? k.record.clone() }
+        let songs: Vec<Song> = [x.clone() for x in now.songs if k.full || wanted.contains(x.id)]
+        let gone: Vec<i64> = [x.id for x in k.record.songs if !songs.any({ y => y.id == x.id })]
+        if songs.any({ x => !has_song(k.record, x.id) }) { k.chosen = false; k.failed = false }
+        if gone.len() > 0 || songs.is_empty() { s.gone_songs.push(GoneSongs { record: k.record.id, all: songs.is_empty(), songs: gone }) }
+        if songs.is_empty() { changed = true; continue }
+        k.record = Record { songs, ..now }
+        k.files.retain({ f => has_song(k.record, f.song) })
+        if k != old { changed = true }
+        out.push(move k)
+    }
+    if !changed && s.gone_songs.is_empty() { return }
+    s.kept_records = move out
+    s.orders.push(.KeepRecords)
+}
+
+/// The server has new playlists. The ones on this device get the same songs and videos.
+priv fn follow_lists(mut s: State) {
+    if s.kept_lists.is_empty() { return }
+    let was = s.kept_lists.clone()
+    s.kept_lists = [p.clone() for p in s.playlists if was.any({ k => k.id == p.id })]
+    if s.kept_lists == was { return }
+    for p in s.kept_lists.clone() {
+        if p.kind != "video" { continue }
+        // A video that the person removed from this device does not come again.
+        for k in was { if k.id == p.id { for id in p.parts { if !k.parts.contains(id) { add_video(mut s, id) } } } }
+    }
+    s.orders.push(.KeepRecords)
+    settle(mut s)
+}
+
+priv fn add_video(mut s: State, id: i64) {
+    if download_of(s, id).is_some() { return }
+    if find_item(s.home, id) is .Some(item) { s.downloads.push(Download { item, lines: s.wish.lines, language: s.wish.language.clone(), mobile: s.wish.mobile }) }
+}
+
+/// Starts the download of a playlist, or starts it again after a trouble.
+priv fn add_list(mut s: State, id: i64) {
+    s.step_at = 0.0
+    let .Some(p) = s.playlists.find({ p => p.id == id }) else { return }
+    for n in 0..s.kept_records.len() { if s.kept_records[n].record.songs.any({ x => p.parts.contains(x.id) }) { s.kept_records[n].failed = false } }
+    if kept_list(s, id) { return }
+    s.kept_lists.push(p.clone())
+    if p.kind == "video" { for x in p.parts { add_video(mut s, x) } }
+    s.orders.push(.KeepRecords)
+    settle(mut s)
+    tell_person(mut s, "The download starts")
+}
+
+priv fn drop_list(mut s: State, id: i64) {
+    let .Some(p) = s.kept_lists.find({ p => p.id == id }) else { return }
+    s.kept_lists.retain({ x => x.id != id })
+    if p.kind == "video" { for x in p.parts { if !s.kept_lists.any({ o => o.kind == "video" && o.parts.contains(x) }) { drop_download(mut s, x) } } }
+    s.orders.push(.KeepRecords)
+    settle(mut s)
+    if s.away { show_kept(mut s) }
+}
+
+/// Shows the music of this device in place of that of the server.
+priv fn show_kept(mut s: State) {
+    let songs = music_here(s)
+    take_music(mut s, songs)
+    let lists = s.kept_lists.clone()
+    take_playlists(mut s, lists)
+}
+
+/// How much of a playlist is here, how much it has, and why it does not go on.
+priv fn list_state(s: State, l: List) -> (u64, u64, str) {
+    let note = ""
+    if l.video {
+        for i in l.items { if download_of(s, i.id) is .Some(d) && d.failed { note = d.note.clone() } }
+        return (l.items.count({ i => local_film(s, i.id).is_some() }), l.items.len(), note)
+    }
+    for k in s.kept_records { if k.failed && l.tunes.any({ t => has_song(k.record, t.song.id) }) { note = k.note.clone() } }
+    (l.tunes.count({ t => local_song(s, t.song.id).is_some() }), l.tunes.len(), note)
+}
 
 priv fn take_record_step(mut s: State, mut l: Line, now: KeptRecord, away: bool) {
     s.stepping = false
-    let .Some(n) = s.kept_records.find_index({ k => k.record.id == now.record.id }) else {
+    let id = now.record.id
+    let .Some(n) = s.kept_records.find_index({ k => k.record.id == id }) else {
         // The person removed it while the app worked.
-        l.ask(.ForgetRecord { kept: now.clone() })
+        l.ask(.ForgetSongs { gone: GoneSongs { record: id, songs: [x.id for x in now.record.songs], all: true } })
         return
     }
     if away {
@@ -132,46 +245,98 @@ priv fn take_record_step(mut s: State, mut l: Line, now: KeptRecord, away: bool)
         s.step_at = s.now + TRY_EVERY
         return
     }
-    s.kept_records[n] = now.clone()
-    if is_whole(now) { tell_person(mut s, "${now.record.title} is on this device") }
-    if now.failed { tell_person(mut s, "${now.record.title} did not download") }
+    let k = s.kept_records[n].clone()
+    if k.record.songs == now.record.songs {
+        k = KeptRecord { record: k.record.clone(), full: k.full, ..now.clone() }
+    } else {
+        // The person changed what they want while the app worked.
+        for f in now.files {
+            if has_file(k, f.song) { continue }
+            if has_song(k.record, f.song) { k.files.push(f.clone()) } else { l.ask(.ForgetSongs { gone: GoneSongs { record: id, songs: [f.song], all: false } }) }
+        }
+        l.ask(.NoteRecords { records: [k.clone()], lists: .None })
+    }
+    let (done, failed, full, title) = (is_whole(k), k.failed, k.full, k.record.title.clone())
+    let before = [list_state(s, x).0 for x in s.lists]
+    s.kept_records[n] = move k
+    if full && done { tell_person(mut s, "$title is on this device") }
+    if failed { tell_person(mut s, "$title did not download") }
+    for i in 0..before.len() {
+        if !kept_list(s, s.lists[i].id) { continue }
+        let (here, all, _) = list_state(s, s.lists[i])
+        if here == all && before[i] < all { let name = s.lists[i].name.clone(); tell_person(mut s, "$name is on this device") }
+    }
 }
 
 /// Starts the download of an album, or starts it again after a trouble.
 priv fn add_record(mut s: State, id: i64) {
     s.step_at = 0.0
-    if s.kept_records.find_index({ k => k.record.id == id }) is .Some(n) { s.kept_records[n].failed = false; return }
     let .Some(record) = find_record(s, id) else { return }
-    s.kept_records.push(KeptRecord { record })
-    tell_person(mut s, "The download starts")
+    let new = true
+    if s.kept_records.find_index({ k => k.record.id == id }) is .Some(n) {
+        new = !s.kept_records[n].full
+        s.kept_records[n].failed = false
+        s.kept_records[n].full = true
+    } else { s.kept_records.push(KeptRecord { record, full: true }) }
+    s.orders.push(.KeepRecords)
+    settle(mut s)
+    if new { tell_person(mut s, "The download starts") }
 }
 
+/// The songs that a playlist of this device has stay.
 priv fn drop_record(mut s: State, id: i64) {
-    let .Some(k) = kept_record(s, id) else { return }
-    s.kept_records.retain({ x => x.record.id != id })
-    s.forgotten_records.push(k)
-    s.orders.push(.DropRecords)
-    if s.away { let all = music_here(s); take_music(mut s, all) }
+    let .Some(n) = s.kept_records.find_index({ k => k.record.id == id }) else { return }
+    s.kept_records[n].full = false
+    s.orders.push(.KeepRecords)
+    settle(mut s)
+    if s.away { show_kept(mut s) }
 }
 
 priv fn record_facts(k: KeptRecord) -> str {
     if k.failed { return k.note.clone() }
-    let count = k.record.songs.len()
-    if is_whole(k) { return "${size_text(k.size)}, ${if count == 1 { "1 song" } else { "$count songs" }}" }
-    if k.chosen { "${k.files.len()} of $count songs are here" } else { "Waits" }
+    let size: u64 = 0
+    for f in k.files { size += f.size }
+    how_far(k.files.len(), k.record.songs.len(), size, "song")
 }
 
-/// The button on the page of an album.
+priv fn how_far(here: u64, all: u64, size: u64, word: str) -> str {
+    if here < all { return if here == 0 { "Waits" } else { "$here of $all ${word}s are here" } }
+    "${if size > 0 { "${size_text(size)}, " } else { "" }}${if all == 1 { "1 $word" } else { "$all ${word}s" }}"
+}
+
+/// The album, when the person chose all of it.
+priv fn full_record(s: State, id: i64) -> Option<KeptRecord> { if kept_record(s, id) is .Some(k) && k.full { .Some(k) } else { .None } }
+
+/// The button on the page of an album or a playlist.
+priv fn kept_word(here: u64, all: u64, failed: bool) -> (str, str) {
+    if failed { ("Download failed", "exclamationmark.circle") } else if here == all { ("Downloaded", "checkmark.circle.fill") } else { ("Downloading ${here + 1} of $all", "arrow.down.circle.fill") }
+}
+
 priv fn record_word(s: State, id: i64) -> (str, str) {
-    let .Some(k) = kept_record(s, id) else { return ("Download", "arrow.down") }
-    if is_whole(k) { ("Downloaded", "checkmark.circle.fill") } else if k.failed { ("Download failed", "exclamationmark.circle") } else { ("Downloading ${k.files.len() + 1} of ${k.record.songs.len()}", "arrow.down.circle.fill") }
+    let .Some(k) = full_record(s, id) else { return ("Download", "arrow.down") }
+    kept_word(k.files.len(), k.record.songs.len(), k.failed)
 }
 
-priv fn record_msg(s: State, id: i64) -> Msg { if kept_record(s, id).is_some() { .Ask { ask: .DropRecord { id } } } else { .KeepRecord { id } } }
+priv fn list_word(s: State, l: List) -> (str, str) {
+    if !kept_list(s, l.id) { return ("Download", "arrow.down") }
+    let (here, all, note) = list_state(s, l)
+    kept_word(here, all, note.len() > 0)
+}
+
+priv fn record_msg(s: State, id: i64) -> Msg { if full_record(s, id).is_some() { .Ask { ask: .DropRecord { id } } } else { .KeepRecord { id } } }
+priv fn list_msg(s: State, id: i64) -> Msg { if kept_list(s, id) { .Ask { ask: .LeaveList { id } } } else { .KeepList { id } } }
 
 priv fn record_rows(s: State) -> Vec<Row> {
     let out: Vec<Row> = []
+    for l in s.lists {
+        if !kept_list(s, l.id) { continue }
+        let (here, all, note) = list_state(s, l)
+        let buttons: Vec<Button> = if note.len() > 0 && !l.video { [Button { text: "Try again", msg: .KeepList { id: l.id } }] } else { [] }
+        buttons.push(Button { text: if here == all { "Remove" } else { "Cancel" }, msg: .LeaveList { id: l.id } })
+        out.push(Row { name: l.name.clone(), facts: if note.len() > 0 { note } else { "Playlist, ${how_far(here, all, 0, if l.video { "video" } else { "song" }).lower()}" }, all: move buttons, part: if here == all { -1.0 } else { here.to_f32() / all.to_f32() } })
+    }
     for k in s.kept_records {
+        if !k.full { continue }
         let id = k.record.id
         let all: Vec<Button> = if k.failed { [Button { text: "Try again", msg: .KeepRecord { id } }] } else { [] }
         all.push(Button { text: if is_whole(k) { "Remove" } else { "Cancel" }, msg: .DropRecord { id } })

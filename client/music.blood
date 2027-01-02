@@ -468,7 +468,7 @@ priv fn record_words(mut v: ui.View<Msg>, s: State, r: Record, big: f32, wide: f
 
 priv fn more_for_record(mut v: ui.View<Msg>, s: State, id: i64, wide: ui.Sizing, high: f32) {
     if !s.away { button_as(mut v, "keep", "plus", "Add to playlist", .Other, wide, high, .Ask { ask: .Keep { what: .Album { id } } }) }
-    if can_download(s) || kept_record(s, id).is_some() {
+    if can_download(s) || full_record(s, id).is_some() {
         let (word, symbol) = record_word(s, id)
         button_as(mut v, "download", symbol, word, .Other, wide, high, record_msg(s, id))
     }

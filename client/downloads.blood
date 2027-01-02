@@ -326,8 +326,7 @@ pub fn go_away(mut s: State, mut l: Line) -> bool {
     s.sign = Sign { address: shown_address(l.to) }
     s.home_at = s.now + TRY_EVERY
     take_home(mut s, home_of(s.downloads))
-    let songs = music_here(s)
-    take_music(mut s, songs)
+    show_kept(mut s)
     true
 }
 
@@ -600,7 +599,7 @@ priv fn download_rows(s: State) -> Vec<Row> {
 priv fn downloads_title(s: State) -> str {
     let all: u64 = 0
     for d in s.downloads { if d.done { all += d.size } }
-    for k in s.kept_records { all += k.size }
+    for k in s.kept_records { for f in k.files { all += f.size } }
     if all > 0 { "Downloads (${size_text(all)})" } else { "Downloads" }
 }
 

@@ -348,7 +348,7 @@ priv fn draw_list(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             let t = l.tunes[n]
             let state: Sounds = if t.song.id != now { .No } else if s.ear[0].playing { .Now } else { .Paused }
             v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
-                song_row(mut v, n, n.to_i64() + 1, t.song.title, t.artist, t.song.duration_ms, state, wide, phone, if edits { .Move } else { .Add { id: t.song.id } }, .PlayList { id, n, mix: false })
+                song_row(mut v, n, n.to_i64() + 1, t.song.title, t.artist, t.song.duration_ms, state, wide, phone, if edits { .Move } else if s.away { .None } else { .Add { id: t.song.id } }, .PlayList { id, n, mix: false })
             }
         }
         v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: high * (l.tunes.len() - end).to_f32() })
@@ -405,6 +405,11 @@ priv fn list_words(mut v: ui.View<Msg>, s: State, l: List, big: f32, wide: f32, 
         } }
         v.row("more", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
             if edits { button(mut v, "edit", "Done", .Main, .EditList { id: l.id }); return }
+            if count > 0 && can_download(s) || kept_list(s, l.id) {
+                let (word, _) = list_word(s, l)
+                button(mut v, "download", word, .Small, list_msg(s, l.id))
+            }
+            if s.away { return }
             if count > 0 { button(mut v, "edit", "Edit", .Small, .EditList { id: l.id }) }
             button(mut v, "name", "Rename", .Small, .Ask { ask: .NameList { id: l.id } })
             button(mut v, "drop", "Delete", .Small, .Ask { ask: .DropList { id: l.id } })

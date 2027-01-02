@@ -2,17 +2,16 @@ namespace bloodshelf_client
 
 priv fn kept_for_test(id: i64, whole: bool) -> KeptRecord {
     let record = record_for_test(id, "Tide", ["Ebb", "Flood"])
-    KeptRecord { files: if whole { ["a.mp3", "b.mp3"][0..].to_vec() } else { ["a.mp3"][0..].to_vec() }, chosen: true, record }
+    KeptRecord { files: [KeptSong { song: id + n.to_i64(), name: "$n.mp3", size: 9 } for n in 0..(if whole { 2u64 } else { 1 })], chosen: true, full: true, record }
 }
 
-test "without the server, the music has the complete albums, and their songs play from this device" {
+test "without the server, the music has the songs that are here" {
     let (s, l) = (State { now: 9.0 }, line_for_test())
-    s.kept_records = [kept_for_test(8, false)]
     assert !go_away(mut s, mut l)
     s.kept_records = [kept_for_test(8, false), kept_for_test(30, true)]
     assert go_away(mut s, mut l)
-    assert [r.id for r in s.music] == [30]
-    assert local_song(s, s.music[0].songs[1].id) == .Some("b.mp3")
+    assert [(r.id, r.songs.len()) for r in s.music] == [(8, 1), (30, 2)]
+    assert local_song(s, 31) == .Some("1.mp3")
     assert local_song(s, 99).is_none()
 }
 
@@ -25,13 +24,55 @@ test "an album comes song by song, and it goes away completely" {
         let k = step_record(ada, KeptRecord { record: record_for_test(30, "Tide", ["Ebb", "Flood"]) })?
         assert k.chosen && k.files.is_empty()
         k = step_record(ada, move k)?
-        assert is_whole(k) && !k.failed && k.size == 6 && k.files[1].ends_with("-song.flac")
-        assert Store.read(k.files[1]) == .Some([1, 2, 3])
+        assert is_whole(k) && !k.failed && k.files[1].name.ends_with("-song.flac")
+        assert Store.read(k.files[1].name) == .Some([1, 2, 3])
         assert read_records(ada) == [k.clone()]
         assert read_records(Server { address: "http://s", person: 2 }).is_empty() && read_downloads(ada).is_empty()
         assert Store.write(page_file(ada, "/music/30/cover") ?? "", [7])
         assert get(Server { away: true, ..ada.clone() }, "/music/30/cover?large")?.body == [7]
-        forget_record(ada, k)
+        // The album keeps its cover when its first song goes away.
+        forget_songs(ada, GoneSongs { record: 30, songs: [30], all: false })
+        assert Store.size(k.files[0].name) == 0 && Store.names("").len() == 3
+        forget_songs(ada, GoneSongs { record: 30, songs: [30, 31], all: true })
         assert Store.names("").is_empty()
     }
+}
+
+test "a playlist keeps its songs here, also when they belong to an album that goes away" {
+    let (s, l) = (State { now: 9.0, loaded: true }, line_for_test())
+    take_music(mut s, [record_for_test(8, "Copper", ["Ore", "Wire"]), record_for_test(30, "Tide", ["Ebb", "Flood"])])
+    take_playlists(mut s, [Playlist { id: 1, kind: "music", name: "Evening", parts: [31, 8] }])
+    add_list(mut s, 1)
+    let here: Vec<(i64, u64)> = [(k.record.id, k.record.songs.len()) for k in s.kept_records]
+    assert here == [(8, 1), (30, 1)]
+    assert list_state(s, s.lists[0]) == (0, 2, "") && full_record(s, 30).is_none()
+
+    // The person also wants the full album, and a song comes at the same time.
+    let step = KeptRecord { files: [KeptSong { song: 31, name: "x.mp3", size: 9 }], chosen: true, ..s.kept_records[1].clone() }
+    add_record(mut s, 30)
+    take_record_step(mut s, mut l, step, false)
+    assert s.kept_records[1].record.songs.len() == 2 && s.kept_records[1].files.len() == 1 && !s.kept_records[1].chosen
+    drop_record(mut s, 30)
+    assert [x.id for x in s.kept_records[1].record.songs] == [31] && s.gone_songs == [GoneSongs { record: 30, songs: [30], all: false }]
+
+    // The playlist changes on the server.
+    take_playlists(mut s, [Playlist { id: 1, kind: "music", name: "Evening", parts: [31] }])
+    follow_lists(mut s)
+    assert [k.record.id for k in s.kept_records] == [30] && list_state(s, s.lists[0]) == (1, 1, "")
+    drop_list(mut s, 1)
+    assert s.kept_records.is_empty() && s.gone_songs[s.gone_songs.len() - 1].all
+}
+
+test "a playlist with videos brings its videos, and one that the person removed stays away" {
+    let (s, l) = (State { now: 9.0, loaded: true }, line_for_test())
+    take_home(mut s, home_of([piece_of(2, "Harbour", 0), piece_of(3, "Lantern", 0), piece_of(4, "Meridian", 0)]))
+    take_playlists(mut s, [Playlist { id: 1, kind: "video", name: "Later", parts: [2, 3] }])
+    add_list(mut s, 1)
+    assert [d.item.id for d in s.downloads] == [2, 3]
+    drop_download(mut s, 2)
+    take_playlists(mut s, [Playlist { id: 1, kind: "video", name: "Later", parts: [2, 3, 4] }])
+    follow_lists(mut s)
+    assert [d.item.id for d in s.downloads] == [3, 4] && l.waiting.is_empty()
+    drop_list(mut s, 1)
+    assert s.downloads.is_empty()
 }

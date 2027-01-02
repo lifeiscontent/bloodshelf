@@ -24,6 +24,7 @@
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
 /// With `SHOTS_ALBUM`, it downloads the album `show`. With `away` as its value, it plays that album without the server.
+/// With `list` or `list-away`, `show` is a playlist.
 /// With `SHOTS_CAST`, it plays on the first TV of the list. Use this only with a stand-in for a TV.
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
@@ -182,7 +183,18 @@ pub fn main() -> u8 {
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ALBUM") is .Some(kind) {
             let album = show ?? 0
-            let steps: Vec<bloodshelf_mac.Step> = if kind == "away" { [
+            let steps: Vec<bloodshelf_mac.Step> = if kind == "list" { [
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Playlist { id: album }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/list.png", msg: .Some(.KeepList { id: album }) },
+                bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/list-done.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/list-account.png" },
+            ][0..].to_vec() } else if kind == "list-away" { [
+                bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/list-away.png", msg: .Some(.Playlist { id: album }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/list-away-page.png", msg: .Some(.PlayList { id: album, n: 1, mix: false }) },
+                bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/list-away-plays.png", msg: .Some(.LeaveList { id: album }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/list-away-gone.png" },
+            ][0..].to_vec() } else if kind == "away" { [
                 bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/album-away.png", msg: .Some(.Record { id: album }) },
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/album-away-page.png", msg: .Some(.Listen { id: album, n: 2, mix: false }) },
                 bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Listening) },

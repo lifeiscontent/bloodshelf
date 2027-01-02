@@ -55,6 +55,8 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     s.away = false
     s.asked_at = s.now
     s.downloads.clear()
+    s.kept_records.clear()
+    s.kept_lists.clear()
     s.stepping = false
     l.ask(.Downloads)
 }
@@ -238,9 +240,12 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             let _ = s.casts.put(move name, move ids)
             fill_wall(mut s)
         },
-        .Downloads { list, records } => {
+        .Downloads { list, records, lists } => {
             s.kept_records = move records
+            s.kept_lists = move lists
             take_downloads(mut s, move list)
+            // The answers of the server can come before this one.
+            if s.loaded && !s.away && s.music.len() > 0 { settle(mut s) }
             // The server can fail before this answer comes.
             if s.sign.open { let _ = go_away(mut s, mut l) }
         },
@@ -278,8 +283,14 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 tell(mut s, "film", if item.finished { 0.0 } else { item.resume_ms.to_f64() / 1000.0 }, item.id)
             } else if s.film.len() > 0 && find_item(s.home, item.id).is_some() { start(mut s, item.id, item.finished) }
         },
-        .Music { music } => take_music(mut s, move music),
-        .Playlists { playlists } => take_playlists(mut s, move playlists),
+        .Music { music } => {
+            take_music(mut s, move music)
+            settle(mut s)
+        },
+        .Playlists { playlists } => {
+            take_playlists(mut s, move playlists)
+            follow_lists(mut s)
+        },
         .Albums { albums } => {
             take_albums(mut s, move albums)
             // A library with only photos shows them at once.
@@ -575,8 +586,9 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             .Nothing
         },
         .Fetch { .. } => .Player,
-        .DropRecords => {
-            for k in move std.mem.replace(mut s.forgotten_records, []) { l.ask(.ForgetRecord { kept: move k }) }
+        .KeepRecords => {
+            for gone in move std.mem.replace(mut s.gone_songs, []) { l.ask(.ForgetSongs { gone }) }
+            l.ask(.NoteRecords { records: s.kept_records.clone(), lists: .Some(s.kept_lists.clone()) })
             .Nothing
         },
         .Unfetch { .. } => {
