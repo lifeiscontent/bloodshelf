@@ -30,7 +30,7 @@ pub struct Item {
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [] }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Actor { pub name: str }
@@ -91,6 +91,14 @@ pub enum Route {
     Show(i64)
     Watch(i64)
     Fix(i64)
+    /// All photos by month.
+    Photos
+    Albums
+    Album(i64)
+    /// A photo in an album. The album 0 is all photos.
+    Photo(i64, i64)
+    Music
+    Record(i64)
     Account
     Join
     Lost
@@ -110,7 +118,12 @@ pub fn route_of(address: str) -> Route {
     let parts: Vec<str> = [p.clone() for p in path.split("/") if p.len() > 0]
     if parts.len() == 0 { return .Home }
     if parts.len() == 1 {
-        return match parts[0] { "library" => .Library, "films" => .Films, "shows" => .Shows, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
+        return match parts[0] { "library" => .Library, "films" => .Films, "shows" => .Shows, "photos" => .Photos, "albums" => .Albums, "music" => .Music, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
+    }
+    if parts.len() == 3 && parts[0] == "photo" {
+        let set: Option<i64> = try std.num.parse_i64(parts[1])
+        let photo: Option<i64> = try std.num.parse_i64(parts[2])
+        return if set is .Some(a) && photo is .Some(b) { .Photo(a, b) } else { .Lost }
     }
     if parts.len() > 2 { return .Lost }
     let id: Option<i64> = try std.num.parse_i64(parts[1])
@@ -121,6 +134,8 @@ pub fn route_of(address: str) -> Route {
         "film" => if id is .Some(n) { .Film(n) } else { .Lost },
         "show" => if id is .Some(n) { .Show(n) } else { .Lost },
         "watch" => if id is .Some(n) { .Watch(n) } else { .Lost },
+        "album" => if id is .Some(n) { .Album(n) } else { .Lost },
+        "record" => if id is .Some(n) { .Record(n) } else { .Lost },
         "fix" => if id is .Some(n) { .Fix(n) } else { .Lost },
         _ => .Lost,
     }
@@ -140,6 +155,12 @@ pub fn address_of(r: Route) -> str {
         .Show(id) => "/show/$id",
         .Watch(id) => "/watch/$id",
         .Fix(id) => "/fix/$id",
+        .Photos => "/photos",
+        .Albums => "/albums",
+        .Album(id) => "/album/$id",
+        .Photo(set, id) => "/photo/$set/$id",
+        .Music => "/music",
+        .Record(id) => "/record/$id",
         .Account => "/account",
         .Join => "/join",
         .Lost => "/",
@@ -215,6 +236,10 @@ pub enum Job {
     Details { id: i64 }
     Subtitles { id: i64 }
     Actor
+    Music
+    Heard
+    Albums
+    Photos { set: i64 }
     Matches
     /// The page starts again after the answer.
     Enter
@@ -263,6 +288,16 @@ pub struct State {
     pub subtitles: Vec<Subtitle>
     pub actor_items: Vec<i64>
     pub matches: Vec<Match>
+    pub music: Vec<Record>
+    pub music_genre: str
+    /// The song in the strip at the bottom.
+    pub tune: Option<Tune>
+    pub albums: Vec<PhotoAlbum>
+    /// The photos of the album `set`, and how many of them the page shows.
+    pub photos: Vec<Photo>
+    pub set: Option<i64>
+    pub portion: u64
+    pub slides: bool
     pub order: Order
     /// The shelf on the first page, and the work on its stage. Zero is the first work of the shelf.
     pub shelf: u64

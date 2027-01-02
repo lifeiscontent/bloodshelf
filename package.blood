@@ -4,12 +4,12 @@ Package {
     entry: "bloodshelf.main"
     deps: [
         Dep { name: "bloodshelf_web" }
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web" }, caps: [] }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web" }, caps: [] }
         // The JavaScript that starts the web app.
-        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web/runtime" }, caps: [] }
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/runtime" }, caps: [] }
         // The checks of passkeys, and the table that keeps them.
-        Dep { name: "web.auth", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web/auth" }, caps: [] }
-        Dep { name: "web.auth.sql", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web/auth/sql" }, caps: [.Clock] }
+        Dep { name: "web.auth", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/auth" }, caps: [] }
+        Dep { name: "web.auth.sql", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/auth/sql" }, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // AWS-LC, native code. Blood's own TLS is not audited.

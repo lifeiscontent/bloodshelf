@@ -151,12 +151,7 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
             v.attr("poster", "/media/$id/scene")
             // The browser starts at this second. HLS is first, because its quality follows the speed of the
             // network. A browser that cannot play HLS takes the file.
-            let start = if i.resume_ms > 0 { "#t=${i.resume_ms / 1000}" } else { "" }
-            // A screen with HDR gets the HDR pictures. All others get the colours that they can show.
-            if i.hdr { v.el("source") { v => v.attr("src", "/media/$id/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl"); v.attr("media", "(dynamic-range: high)") } }
-            let list = if i.hdr { "/media/$id/film.m3u8?screen=sdr$start" } else { "/media/$id/film.m3u8$start" }
-            v.el("source") { v => v.attr("src", list); v.attr("type", "application/vnd.apple.mpegurl") }
-            if !i.segmented { v.el("source") { v => v.attr("src", "/media/$id$start"); v.attr("type", "video/mp4") } }
+            draw_sources(i, if i.resume_ms > 0 { "#t=${i.resume_ms / 1000}" } else { "" }, mut v)
             for t in s.subtitles {
                 v.el("track", key: t.id) { v =>
                     v.attr("kind", "subtitles")
@@ -168,4 +163,13 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
         }
         if i.segmented { v.p(class: "note") { v => v.text("If it does not start, this browser cannot play it. Use Chrome, Safari or the Bloodshelf app.") } }
     }
+}
+
+/// The forms of the video `i`, the best first. The browser takes the first one that it can play.
+pub fn draw_sources(i: Item, start: str, mut v: web.View<Msg>) {
+    // A screen with HDR gets the HDR pictures. All others get the colours that they can show.
+    if i.hdr { v.el("source") { v => v.attr("src", "/media/${i.id}/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl"); v.attr("media", "(dynamic-range: high)") } }
+    let list = if i.hdr { "/media/${i.id}/film.m3u8?screen=sdr$start" } else { "/media/${i.id}/film.m3u8$start" }
+    v.el("source") { v => v.attr("src", list); v.attr("type", "application/vnd.apple.mpegurl") }
+    if !i.segmented { v.el("source") { v => v.attr("src", "/media/${i.id}$start"); v.attr("type", "video/mp4") } }
 }

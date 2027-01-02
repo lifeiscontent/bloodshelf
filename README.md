@@ -113,7 +113,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 ## What it cannot do yet
 
-- The web app has no music, no photos and no live TV, and the keys for media on the keyboard of a Mac do not work yet.
+- The web app has no live TV and no playlists. It plays one song at a time: you start the next song yourself. The keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.

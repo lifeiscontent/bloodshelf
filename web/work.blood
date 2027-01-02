@@ -39,6 +39,19 @@ pub enum Msg {
     /// Shows the passkeys in the field for the name. An offer becomes too old, thus the page makes a new one.
     Offer
     Passkey(web.PasskeyReply)
+    /// Plays a song.
+    Tune(Tune)
+    /// Goes this many songs along the album.
+    Skip(i64)
+    Quiet
+    Heard(i64)
+    MusicGenre(str)
+    /// Shows more photos.
+    More
+    /// Goes this many photos along the album.
+    Beside(i64)
+    /// Starts or stops the slideshow.
+    Slides
     FindMatch(web.Form)
     Choose { item: i64, work: i64 }
     Again
@@ -102,7 +115,7 @@ pub fn app() -> web.App<State, Msg, Props> { web.App.from("bloodshelf", init, dr
 pub fn init(move p: Props) -> State {
     State {
         route: route_of(p.path), me: Me { state: p.state.clone() }, props: move p, home: .None, people: [], devices: [], invites: [], removed: [], passkeys: [], can_passkey: false, can_offer: false, offer: .None, about: 0
-        details: Details {}, subtitles: [], actor_items: [], matches: [], order: .Name, shelf: 0, pick: 0, last: 0, turn: 0, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", short: "", ticket: "", problem: "", waits: []
+        details: Details {}, subtitles: [], actor_items: [], matches: [], music: [], music_genre: "", tune: .None, albums: [], photos: [], set: .None, portion: PORTION, slides: false, order: .Name, shelf: 0, pick: 0, last: 0, turn: 0, ask: .None, code: "", first: false, second: false, name: "", password: "", invited: "", short: "", ticket: "", problem: "", waits: []
     }
 }
 
@@ -113,7 +126,16 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     if s.route is .Watch(_) || s.route is .Film(_) || s.route is .Show(_) { sub.shortcut("Escape", .Go(.Home), prevent: false) }
     if s.can_offer && s.props.state == "closed" { sub.every("offer", std.time.seconds(240), .Offer) }
     if s.ticket.len() > 0 { sub.every("claim", std.time.seconds(2), .Claim) }
+    if s.tune is .Some(t) && find_record(s, t.record) is .Some(r) { let id = r.songs[t.n].id; let key = "heard$id"; sub.after(key, std.time.seconds(HEARD_SECONDS), .Heard(id)) }
     if !is_in(s) || s.route is .Watch(_) || s.ask.is_some() { return }
+    if s.route is .Photo(set, id) {
+        sub.shortcut("ArrowRight", .Beside(1), repeat: true)
+        sub.shortcut("ArrowLeft", .Beside(-1), repeat: true)
+        sub.shortcut("Escape", .Go(if set == 0 { .Photos } else { .Album(set) }), prevent: false)
+        // Each photo has its own timer, thus a photo that the person chose also stays for the full time.
+        if s.slides { let key = "slide$id"; sub.after(key, std.time.seconds(SLIDE_SECONDS), .Beside(1)) }
+        return
+    }
     sub.shortcut("k", .Find, meta: true, ignore_inputs: false)
     sub.shortcut("k", .Find, ctrl: true, ignore_inputs: false)
     sub.shortcut("/", .Find)
@@ -137,6 +159,8 @@ pub fn on_mount(mut s: State, env: web.Env, mut c: web.Cmds<Msg>) {
     }
     if !is_in(s) { return }
     send(mut s, mut c, .Home, web.Request.get("/api/home"))
+    send(mut s, mut c, .Music, web.Request.get("/api/music"))
+    send(mut s, mut c, .Albums, web.Request.get("/api/photos"))
     read_account(mut s, mut c)
     prepare(mut s, mut c)
 }
@@ -182,6 +206,14 @@ priv fn read_about(mut s: State, mut c: web.Cmds<Msg>, id: i64) {
 /// Asks for what the page needs in addition to the library.
 priv fn prepare(mut s: State, mut c: web.Cmds<Msg>) {
     s.problem = ""
+    if set_of(s.route) is .Some(set) {
+        if s.set == .Some(set) { return }
+        s.set = .Some(set)
+        s.photos = []
+        s.portion = PORTION
+        send(mut s, mut c, .Photos { set }, web.Request.get("/api/photos/$set"))
+        return
+    }
     match s.route {
         .Home => read_stage(mut s, mut c),
         .Film(id) | .Show(id) => read_about(mut s, mut c, id),
@@ -232,12 +264,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .Go(route) => {
             if route == s.route { return }
             let searching = route is .Search(_) && s.route is .Search(_)
+            let from: Option<(i64, i64)> = if s.route is .Photo(set, id) { .Some((set, id)) } else { .None }
+            let beside = route is .Photo(_, _) && from.is_some()
+            if !(route is .Photo(_, _)) { s.slides = false }
+            if route is .Watch(_) { s.tune = .None }
             s.route = move route
             s.ask = .None
             c.set_title(title_of(s))
-            if !searching { c.scroll_to(0.0, 0.0) }
+            if from is .Some(p) && !beside && set_of(s.route) == .Some(p.0) {
+                // The list opens at the photo that was on the window.
+                if s.photos.find_index({ x => x.id == p.1 }) is .Some(at) { s.portion = std.num.max(s.portion, (at / PORTION + 1) * PORTION) }
+                c.scroll_into_view(.Select("[data-photo='${p.1}']"), web.ScrollIntoViewOptions { block: .Center })
+            } else if !searching && !beside { c.scroll_to(0.0, 0.0) }
             // The position of a film changes while it plays.
-            if is_in(s) && !(s.route is .Watch(_)) && !searching { send(mut s, mut c, .Home, web.Request.get("/api/home")) }
+            if is_in(s) && !(s.route is .Watch(_)) && !searching && set_of(s.route).is_none() { send(mut s, mut c, .Home, web.Request.get("/api/home")) }
             prepare(mut s, mut c)
         },
         .Search(text) => {
@@ -355,6 +395,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .FindMatch(f) => {
             if s.route is .Fix(id) { s.problem = ""; find_match(mut s, mut c, id, field(f, "name")) }
         },
+        .Tune(t) => { s.tune = .Some(t) },
+        .Skip(by) => if tune_beside(s, by) is .Some(t) { s.tune = .Some(t) },
+        .Quiet => { s.tune = .None },
+        .Heard(id) => send(mut s, mut c, .Heard, web.Request.put_json("/api/music/$id/heard", Chosen { id })),
+        .MusicGenre(name) => { s.music_genre = move name },
+        .More => { s.portion += PORTION },
+        .Beside(by) => {
+            let .Photo(set, _) = s.route else { return }
+            if photo_beside(s, by) is .Some(id) { c.navigate(address_of(.Photo(set, id)), replace: true) } else { s.slides = false }
+        },
+        .Slides => {
+            s.slides = !s.slides
+            if s.slides && !(s.route is .Photo(_, _)) && s.set is .Some(set) && s.photos.len() > 0 { c.navigate(address_of(.Photo(set, s.photos[0].id))) }
+        },
         .Choose { item, work } => send(mut s, mut c, .Chosen { id: item }, web.Request.put_json("/api/items/$item/match", Chosen { id: work })),
         .Again => c.reload(),
         .Answer(id, result) => {
@@ -442,7 +496,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
                 return
             }
             // The page is complete without these.
-            if !(job is .OfferPasskeys || job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Removed || job is .Passkeys) { s.problem = why.message.clone() }
+            if !(job is .OfferPasskeys || job is .Details { .. } || job is .Subtitles { .. } || job is .Invites || job is .Removed || job is .Passkeys || job is .Heard) { s.problem = why.message.clone() }
             if why.code == "need_code" {
                 // The first answer only asks for the code. It is not a problem.
                 if !s.second { s.problem = "" }
@@ -493,6 +547,10 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         .Details { id } => if s.about == id && r.json<Details>() is .Ok(d) { s.details = d.clone() },
         .Subtitles { id } => if s.about == id && r.json<Vec<Subtitle>>() is .Ok(t) { s.subtitles = [one.clone() for one in t if !one.pictures] },
         .Actor => if r.json<Vec<i64>>() is .Ok(ids) { s.actor_items = ids.clone() },
+        .Music => if r.json<Vec<Record>>() is .Ok(m) { s.music = m.clone(); c.set_title(title_of(s)) },
+        .Heard => (),
+        .Albums => if r.json<Vec<PhotoAlbum>>() is .Ok(a) { s.albums = a.clone(); c.set_title(title_of(s)) },
+        .Photos { set } => if s.set == .Some(set) && r.json<Vec<Photo>>() is .Ok(p) { s.photos = p.clone() },
         .Matches => if r.json<Vec<Match>>() is .Ok(m) { s.matches = m.clone() },
         .Enter => c.load("/"),
         .Invited => if r.json<Named>() is .Ok(n) { s.invited = n.name.clone(); s.first = false; if s.route != .Join { s.route = .Join } },

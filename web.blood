@@ -105,7 +105,7 @@ priv fn add_web_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/assets/{name}", ASSET_ROUTE)?
     b.add(.Get, "/", PAGE_ROUTE)?
     let next = ASSET_ROUTE
-    for path in ["/library", "/films", "/shows", "/search", "/account", "/join", "/film/{id}", "/show/{id}", "/watch/{id}", "/fix/{id}", "/genre/{name}", "/collection/{name}", "/actor/{name}"] {
+    for path in ["/library", "/films", "/shows", "/search", "/account", "/join", "/photos", "/albums", "/album/{id}", "/photo/{album}/{id}", "/music", "/record/{id}", "/film/{id}", "/show/{id}", "/watch/{id}", "/fix/{id}", "/genre/{name}", "/collection/{name}", "/actor/{name}"] {
         next += 1
         b.add(.Get, path, next)?
     }

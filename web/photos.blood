@@ -1,0 +1,180 @@
+/// The photos: all of them by month, the albums, and one photo on the full window.
+namespace bloodshelf_web
+
+/// See `PhotoAlbum` in `photos.blood` of the server. An album with only videos has a negative id.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct PhotoAlbum { pub id: i64, pub name: str, pub place: str, pub photos: i64, pub videos: i64 = 0, pub cover: i64, pub from_at: i64, pub to_at: i64 }
+
+/// A home video is also here. It has a length, and its id is the negative number of its item.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Photo { pub id: i64, pub length_ms: i64 = 0, pub name: str, pub taken_at: i64, pub width: i64, pub height: i64, pub camera: str }
+
+/// The page compares all its elements after each message, thus it shows a large library in portions.
+pub const PORTION: u64 = 300
+pub const SLIDE_SECONDS: i64 = 5
+
+priv fn small_of(id: i64) -> str { if id < 0 { "/media/${-id}/still" } else { "/photos/$id/small" } }
+priv fn large_of(id: i64) -> str { "/photos/$id/large" }
+
+/// The times are on the clock of the camera. They have no time zone.
+priv fn date_of(at: i64) -> std.time.Date { std.time.civil_from_days((std.num.clamp(at, -60_000_000_000, 60_000_000_000) + 86400 * 1_000_000) / 86400 - 1_000_000) }
+pub fn month_of(at: i64) -> str { let d = date_of(at); "${std.time.month_long(d.month)} ${d.year}" }
+pub fn day_of(at: i64) -> str { let d = date_of(at); "${d.day.to_i64()} ${std.time.month_long(d.month)} ${d.year}" }
+priv fn hour_of(at: i64) -> str { let t = (at % 86400 + 86400) % 86400; "${two(t / 3600)}:${two(t / 60 % 60)}" }
+
+/// The time of an album in few words, such as `May 2024` or `2019 to 2024`.
+pub fn span_of(a: PhotoAlbum) -> str {
+    let (from, to) = (date_of(a.from_at), date_of(a.to_at))
+    if from.year != to.year { return "${from.year} to ${to.year}" }
+    if from.month == to.month { month_of(a.to_at) } else { "${std.time.month_long(from.month)} to ${month_of(a.to_at)}" }
+}
+
+priv fn count_of(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+priv fn contents_of(a: PhotoAlbum) -> str {
+    if a.videos == 0 { return count_of(a.photos, "photo", "photos") }
+    if a.photos == 0 { return count_of(a.videos, "video", "videos") }
+    "${count_of(a.photos, "photo", "photos")}, ${count_of(a.videos, "video", "videos")}"
+}
+
+/// The set of photos behind the page. The set 0 is all photos.
+pub fn set_of(r: Route) -> Option<i64> { match r { .Photos => .Some(0), .Album(id) => .Some(id), .Photo(set, _) => .Some(set), _ => .None } }
+
+/// The photo `by` places after the one on the window. `None` is the end of the set.
+pub fn photo_beside(s: State, by: i64) -> Option<i64> {
+    let .Photo(_, id) = s.route else { return .None }
+    let .Some(at) = s.photos.find_index({ p => p.id == id }) else { return .None }
+    let to = at.to_i64() + by
+    if to < 0 || to >= s.photos.len().to_i64() { .None } else { .Some(s.photos[to.to_u64()].id) }
+}
+
+/// Each photo takes a width in proportion to its shape, thus the photos of a line have one height.
+priv fn shape_of(p: Photo) -> str {
+    if p.width <= 0 || p.height <= 0 { return "100" }
+    "${std.num.clamp(p.width * 100 / p.height, 56, 240)}"
+}
+
+priv fn word_for(p: Photo) -> str { if p.length_ms > 0 { "Video of ${day_of(p.taken_at)}, ${clock_of(p.length_ms)}" } else { "Photo of ${day_of(p.taken_at)}" } }
+
+priv fn draw_kinds(all: bool, mut v: web.View<Msg>) {
+    v.nav(class: "kinds", label: "Photos") { v =>
+        for k in [("/photos", "All", all), ("/albums", "Albums", !all)] { v.link(k.0) { v => if k.2 { v.aria(.Current("page")) }; v.text(k.1) } }
+    }
+}
+
+priv fn draw_lines(photos: [Photo], set: i64, mut v: web.View<Msg>) {
+    v.ul(class: "lines") { v =>
+        for p in photos {
+            let key = "p${p.id}"; v.li(key: key) { v =>
+                v.attr("style", "--shape: ${shape_of(p)}")
+                v.attr("data-photo", "${p.id}")
+                v.link(address_of(.Photo(set, p.id)), label: word_for(p)) { v =>
+                    v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", small_of(p.id)) }
+                    if p.length_ms > 0 { v.span(class: "time", decorative: true) { v => v.text(clock_of(p.length_ms)) } }
+                }
+            }
+        }
+    }
+}
+
+/// All photos, or the photos of one album.
+pub fn draw_photos(s: State, set: i64, mut v: web.View<Msg>) {
+    let album = s.albums.find({ a => a.id == set })
+    let ready = s.set == .Some(set) && !s.is_loading(.Photos { set })
+    if ready && s.photos.len() == 0 && set != 0 { draw_lost(mut v); return }
+    let key = "photos$set"; v.section(key: key, class: "wall") { v =>
+        v.div(class: "head") { v =>
+            v.h1 { v => v.text(if album is .Some(a) { a.name.clone() } else { "Photos" }); if ready { v.span { v => v.text("${s.photos.len()}") } } }
+            if album is .Some(a) { v.p(class: "facts") { v => if a.place.len() > 0 { v.span { v => v.text(a.place) } }; v.span { v => v.text(span_of(a)) } } }
+            if s.photos.len() > 1 && ready { v.button("slides", "Slideshow", .Slides, class: "small") }
+            if set == 0 { draw_kinds(true, mut v) }
+        }
+        if !ready { v.p(class: "note", role: "status") { v => v.text(if s.problem.is_empty() { "Loading." } else { "" }) }; return }
+        if s.photos.len() == 0 { v.p(class: "note", role: "status") { v => v.text("There are no photos in the library.") } }
+        let end = std.num.min(s.portion, s.photos.len())
+        // A long album also has months.
+        let months = set == 0 || s.photos.len() > 40 && album is .Some(a) && a.to_at - a.from_at > 40 * 86400
+        let from: u64 = 0
+        while from < end {
+            let to = from + 1
+            let month = month_of(s.photos[from].taken_at)
+            while to < end && (!months || month_of(s.photos[to].taken_at) == month) { to += 1 }
+            let key = "m$from"; v.section(key: key, class: "month") { v =>
+                if months { v.h2 { v => v.text(month) } }
+                draw_lines(s.photos[from..to], set, mut v)
+            }
+            from = to
+        }
+        if end < s.photos.len() { v.button("more", "Show more photos", .More, class: "plain") }
+    }
+}
+
+pub fn draw_albums(s: State, mut v: web.View<Msg>) {
+    v.section(key: "albums", class: "wall") { v =>
+        v.div(class: "head") { v =>
+            v.h1 { v => v.text("Albums"); v.span { v => v.text("${s.albums.len()}") } }
+            draw_kinds(false, mut v)
+        }
+        v.ul(class: "grid wide") { v => for a in s.albums { let key = "a${a.id}"; v.li(key: key) { v => draw_album_card(a, mut v) } } }
+    }
+}
+
+pub fn draw_album_card(a: PhotoAlbum, mut v: web.View<Msg>) {
+    let label = "${a.name}, ${contents_of(a)}"; v.link(address_of(.Album(a.id)), class: "card", label: label) { v =>
+        v.span(class: "poster") { v =>
+            v.attr("style", "--tint: ${tint_of(a.name)}")
+            v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", small_of(a.cover)) }
+        }
+        v.span(class: "name") { v => v.text(a.name) }
+        v.span(class: "facts") { v => v.text("${span_of(a)}, ${contents_of(a)}") }
+    }
+}
+
+const STOP: str = "M2.5 1.5h3v11h-3zM8.5 1.5h3v11h-3z"
+const DOWN: str = "M6.2 1h1.6v6.2l2.3-2.3 1.1 1.1L7 10.2 2.8 6l1.1-1.1 2.3 2.3zM1.5 11.4h11V13h-11z"
+const RIGHT: str = "M4.7 1.5 10.2 7l-5.5 5.5-1.2-1.2L7.8 7 3.5 2.7z"
+
+/// One photo on the full window. The next and the previous photo load too, thus they appear at once.
+pub fn draw_photo(s: State, set: i64, id: i64, mut v: web.View<Msg>) {
+    let back = address_of(if set == 0 { .Photos } else { .Album(set) })
+    let found = s.photos.find({ p => p.id == id })
+    v.main(key: "photo", class: if s.slides { "photo slides" } else { "photo" }) { v =>
+        v.header { v =>
+            v.link(back, class: "small") { v => draw_icon(mut v, LEFT); v.text("Back") }
+            v.h1 { v => v.text(if found is .Some(p) { "${day_of(p.taken_at)}, ${hour_of(p.taken_at)}" } else { "" }) }
+            if s.photos.len() > 1 { draw_step("slides", if s.slides { "Stop the slideshow" } else { "Slideshow" }, if s.slides { STOP } else { PLAY }, { => .Slides }, mut v) }
+            if id > 0 { v.link("/photos/$id", class: "step", label: "Download") { v => v.attr("download", if found is .Some(p) { p.name.clone() } else { "" }); v.attr("title", "Download"); draw_icon(mut v, DOWN) } }
+        }
+        let .Some(p) = found else {
+            let waits = s.set != .Some(set) || s.is_loading(.Photos { set })
+            v.p(class: "note", role: "status") { v => v.text(if s.problem.len() > 0 { s.problem.clone() } else if waits { "Loading." } else { "This photo is not in the library now." }) }
+            return
+        }
+        v.div(class: if p.length_ms > 0 { "frame" } else { "frame still-frame" }) { v =>
+            if p.length_ms > 0 { draw_clip(s, p, mut v) } else {
+                let key = "l$id"; v.el("img", key: key, class: "large") { v =>
+                    v.attr("alt", word_for(p))
+                    v.attr("src", large_of(id))
+                    // The small copy is there while the large one loads.
+                    v.attr("style", "background-image: url(${small_of(id)}); --w: ${std.num.max(p.width, 1)}; --h: ${std.num.max(p.height, 1)}")
+                }
+            }
+            for side in [(-1i64, "Previous photo", LEFT, "side left"), (1, "Next photo", RIGHT, "side right")] {
+                let .Some(to) = photo_beside(s, side.0) else { continue }
+                v.el("button", key: side.1, class: side.3, label: side.1) { v => v.attr("type", "button"); v.on_click(.Beside(side.0)); draw_icon(mut v, side.2) }
+                if to > 0 { let key = "n$to"; v.el("img", key: key, class: "near") { v => v.attr("alt", ""); v.attr("src", large_of(to)) } }
+            }
+        }
+        v.footer { v => v.p(class: "facts") { v => for f in [p.name.clone(), if p.camera.is_empty() { "" } else { p.camera.clone() }, if p.width > 0 { "${p.width} × ${p.height}" } else { "" }] { if f.len() > 0 { v.span { v => v.text(f) } } } } }
+    }
+}
+
+priv fn draw_clip(s: State, p: Photo, mut v: web.View<Msg>) {
+    let id = -p.id
+    let clip: Option<Item> = if s.home is .Some(h) { h.clips.find({ i => i.id == id }) } else { .None }
+    let key = "c$id"; v.el("video", key: key, class: "large", label: word_for(p)) { v =>
+        for a in ["controls", "autoplay", "playsinline"] { v.attr(a, "") }
+        v.attr("poster", small_of(p.id))
+        if clip is .Some(i) { draw_sources(i, "", mut v) }
+    }
+}

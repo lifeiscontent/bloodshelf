@@ -10,6 +10,11 @@ pub fn title_of(s: State) -> str {
         .Genre(n) | .Collection(n) | .Actor(n) => n.clone(),
         .Search(_) => "Search",
         .Account => "You",
+        .Photos => "Photos",
+        .Albums => "Albums",
+        .Music => "Music",
+        .Album(id) | .Photo(id, _) => if s.albums.find({ a => a.id == id }) is .Some(a) { a.name.clone() } else { "Photos" },
+        .Record(id) => if find_record(s, id) is .Some(r) { r.title.clone() } else { "Music" },
         .Show(_) => if item is .Some(i) { i.title.clone() } else { "" },
         .Film(_) | .Watch(_) | .Fix(_) => if item is .Some(i) { name_of(i) } else { "" },
         _ => "",
@@ -20,6 +25,7 @@ pub fn title_of(s: State) -> str {
 pub fn draw(s: State, mut v: web.View<Msg>) {
     if !is_in(s) || s.route is .Join { draw_door(s, mut v); return }
     if s.route is .Watch(id) { draw_watch(s, id, mut v); return }
+    if s.route is .Photo(set, id) { draw_photo(s, set, id, mut v); draw_strip(s, mut v); return }
     draw_bar(s, mut v)
     v.main(key: "main") { v =>
         if s.problem.len() > 0 && s.ask.is_none() {
@@ -31,9 +37,15 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         match s.route {
             .Account => draw_account(s, mut v),
             .Lost => draw_lost(mut v),
+            .Photos => draw_photos(s, 0, mut v),
+            .Album(id) => draw_photos(s, id, mut v),
+            .Albums => draw_albums(s, mut v),
+            .Music => draw_music(s, mut v),
+            .Record(id) => draw_record(s, id, mut v),
             _ => if s.home is .Some(h) { draw_places(s, h, mut v) } else if s.problem.is_empty() { draw_waiting(mut v) },
         }
     }
+    draw_strip(s, mut v)
     draw_ask(s, mut v)
 }
 
@@ -75,12 +87,15 @@ priv fn draw_find(s: State, key: str, mut v: web.View<Msg>) {
 }
 
 priv fn draw_bar(s: State, mut v: web.View<Msg>) {
-    let over = s.route is .Home || s.route is .Film(_) || s.route is .Show(_)
+    let over = s.route is .Home || s.route is .Film(_) || s.route is .Show(_) || s.route is .Record(_)
     v.header(key: "bar", class: if over { "bar over" } else { "bar" }) { v =>
         draw_brand(mut v)
         let library = s.route is .Library || s.route is .Films || s.route is .Shows || s.route is .Genre(_) || s.route is .Search(_)
         v.nav(class: "places", label: "Bloodshelf") { v =>
-            for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library)] {
+            let music = s.route is .Music || s.route is .Record(_)
+            let photos = s.route is .Photos || s.route is .Albums || s.route is .Album(_)
+            for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library), ("/music", "Music", music), ("/photos", "Photos", photos)] {
+                if p.0 == "/music" && s.music.len() == 0 && !music || p.0 == "/photos" && s.albums.len() == 0 && !photos { continue }
                 v.link(p.0) { v => if p.2 { v.aria(.Current("page")) }; v.text(p.1) }
             }
         }
@@ -148,7 +163,7 @@ pub fn draw_card(mut v: web.View<Msg>, w: Work) {
 
 priv fn draw_places(s: State, h: Home, mut v: web.View<Msg>) {
     let works = works_of(h)
-    if works.len() == 0 {
+    if works.len() == 0 && (s.music.len() + s.albums.len() == 0 || s.route is .Home) && !(s.route is .Search(_)) {
         v.section(class: "sheet") { v =>
             v.h1 { v => v.text("Your shelf is empty") }
             v.p { v => v.text(if s.me.role == "owner" { "Add media with the Mac app, or put it in the folder of the server." } else { "The owner of the server can add media." }) }
@@ -165,7 +180,12 @@ priv fn draw_places(s: State, h: Home, mut v: web.View<Msg>) {
         .Actor(name) => draw_wall(s, h, name, if s.is_loading(.Actor) { "Searching the library." } else { "No video has this actor." }, [w.clone() for w in works if w.ids.any({ id => s.actor_items.contains(id) })], mut v),
         .Search(text) => {
             let wanted = std.text.ascii_lower_str(text.trim())
-            draw_wall(s, h, if wanted.is_empty() { "Library" } else { "Results" }, "Nothing here has that name.", [w.clone() for w in works if is_match(h, w, wanted)], mut v)
+            let records: Vec<Record> = if wanted.is_empty() { [] } else { [r.clone() for r in s.music if is_record_match(r, wanted)] }
+            let albums: Vec<PhotoAlbum> = if wanted.is_empty() { [] } else { [a.clone() for a in s.albums if has_text(a.name, wanted)] }
+            let empty = if records.len() + albums.len() > 0 { "No film or show has that name." } else { "Nothing here has that name." }
+            draw_wall(s, h, if wanted.is_empty() { "Library" } else { "Results" }, empty, [w.clone() for w in works if is_match(h, w, wanted)], mut v)
+            if records.len() > 0 { v.section(key: "found-music", class: "wall more") { v => v.h2 { v => v.text("Music") }; v.ul(class: "grid square") { v => for r in records { let key = "r${r.id}"; v.li(key: key) { v => draw_record_card(r, mut v) } } } } }
+            if albums.len() > 0 { v.section(key: "found-photos", class: "wall more") { v => v.h2 { v => v.text("Photos") }; v.ul(class: "grid wide") { v => for a in albums { let key = "a${a.id}"; v.li(key: key) { v => draw_album_card(a, mut v) } } } } }
         },
         .Film(id) | .Show(id) | .Fix(id) => if find_item(h, id) is .Some(i) { draw_sheet(s, h, i, mut v) } else { draw_lost(mut v) },
         _ => draw_lost(mut v),

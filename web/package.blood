@@ -3,6 +3,6 @@ Package {
     name: "bloodshelf_web"
     caps: []
     deps: [
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "0f495e5a35b9015223232343c56635df6e172f2e", path: "pkg/web" }, caps: [] }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web" }, caps: [] }
     ]
 }
