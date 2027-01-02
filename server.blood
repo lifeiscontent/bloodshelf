@@ -200,7 +200,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         AFAR_ROUTE | NEW_AFAR_ROUTE => answer_afar(req, v)?,
         REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
-        MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE => answer_music(req, v)?,
+        MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE | SUNG_ROUTE => answer_music(req, v)?,
         SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,
         COPY_ROUTE | COPY_FILE_ROUTE | NO_COPY_ROUTE => answer_copy(req, v)?,

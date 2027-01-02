@@ -28,6 +28,7 @@
 /// only with a stand-in for OpenSubtitles.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
+/// With `SHOTS_SUNG`, it plays the song `film` of the album `show`, and shows its words.
 /// With `SHOTS_TOUR`, it goes to each main page. Use it with `bloodshelf --demo` to examine the design.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
@@ -314,6 +315,15 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/fix-list.png", msg: .Some(.Choose { work: right ?? 0 }) },
                 bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/fix-after.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/fix-home.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_SUNG") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Listen { id: show ?? 0, n: (film ?? 0).to_u64(), mix: false }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/sung-next.png", msg: .Some(.Sing { on: true }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/sung-first.png" },
+                bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/sung-later.png", msg: .Some(.Turn { part: 0.6 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/sung-last.png", msg: .Some(.Silence) },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_MUSIC") is .Some(_) {
             // `show` is the album, and `film` is the song that the script plays last.

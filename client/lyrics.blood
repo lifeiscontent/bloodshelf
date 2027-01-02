@@ -1,0 +1,127 @@
+/// The words of the song that plays. They follow the music, and a push on a line goes to its place in the song.
+namespace bloodshelf_client
+
+/// `at_ms` is -1 when the server does not know the time of the words.
+@derive(std.Json, Eq, Show)
+pub struct SungLine { pub at_ms: i64, pub text: str }
+
+/// The movement of the words.
+@derive(Copy)
+pub struct Singing {
+    /// The place where the app put the words. When they are at a different place, the person moved them.
+    pub at: f32 = 0.0,
+    pub seen: f64 = 0.0,
+    /// The words stay where the person put them until this time.
+    pub free: f64 = 0.0,
+    pub song: i64 = 0,
+}
+
+/// A line lights up a little before somebody sings it, thus a person can read it in time.
+priv const EARLY_MS: i64 = 250
+/// A pause without words that is shorter than this has no mark.
+priv const PAUSE_MS: i64 = 4000
+/// How long the words stay at the place where the person put them, in seconds.
+priv const FREE_FOR: f64 = 4.0
+
+/// Removes the empty lines that only tell the end of the line before.
+pub fn sung_lines(all: Vec<SungLine>) -> Vec<SungLine> {
+    let out: Vec<SungLine> = []
+    for n in 0..all.len() {
+        if all[n].at_ms >= 0 && all[n].text.is_empty() && (n + 1 == all.len() || all[n + 1].at_ms - all[n].at_ms < PAUSE_MS) { continue }
+        out.push(all[n].clone())
+    }
+    out
+}
+
+priv fn words_of_song(s: State) -> Vec<SungLine> {
+    let .Some(t) = tune_now(s) else { return [] }
+    s.sung.get_cloned(t.song.id) ?? []
+}
+
+priv fn is_sung(lines: [SungLine]) -> bool { lines.len() > 0 && lines[0].at_ms >= 0 }
+
+/// The line that somebody sings at this place. The result is `None` before the first one.
+priv fn line_at(lines: [SungLine], position: f64) -> Option<u64> {
+    if !is_sung(lines) { return .None }
+    let ms = (position * 1000.0).to_i64() + EARLY_MS
+    let out: Option<u64> = .None
+    for n in 0..lines.len() { if lines[n].at_ms <= ms { out = .Some(n) } else { break } }
+    out
+}
+
+/// True when the line is a different one after this movement.
+priv fn line_changes(s: State, before: f64, now: f64) -> bool {
+    if !is_listening(s) { return false }
+    let lines = words_of_song(s)
+    line_at(lines, before) != line_at(lines, now)
+}
+
+/// The song whose words the page needs.
+priv fn wanted_words(s: State) -> Option<i64> { if is_listening(s) && tune_now(s) is .Some(t) { .Some(t.song.id) } else { .None } }
+
+/// The place of the words on the page.
+priv fn sung_place(s: State) -> ui.Id {
+    let page = ui.key("root").child("listening")
+    (if is_phone(s.size) { page } else { page.child("next") }).child("sung")
+}
+
+/// Moves the words until the line that somebody sings is near the top. It does this in small steps, one for each frame.
+priv fn follow_words(mut s: State, mut w: ui.Scene<Msg>) {
+    if !is_listening(s) { return }
+    let .Some(t) = tune_now(s) else { return }
+    let lines = words_of_song(s)
+    if !is_sung(lines) { return }
+    let place = sung_place(s)
+    let .Some(room) = w.rect_of(place) else { s.singing = Singing {}; return }
+    let at = w.scroll_of(place)
+    let fresh = s.singing.song != t.song.id
+    if !fresh && std.f32.abs(at - s.singing.at) > 1.0 { s.singing.free = s.now + FREE_FOR; s.singing.at = at }
+    let passed = std.f64.clamp(s.now - s.singing.seen, 0.0, 0.05)
+    s.singing.seen = s.now
+    if !fresh && s.now < s.singing.free { return }
+    let line = line_at(lines, s.ear[0].position) ?? 0
+    let .Some(r) = w.rect_of(place.child("line-$line")) else { return }
+    let want = std.f32.max(at + r.y - room.y - room.h * 0.3, 0.0)
+    let next = if fresh || !(w.motion.pref is .Full) || std.f32.abs(want - at) < 1.0 { want } else { at + (want - at) * (1.0 - std.f64.exp(-9.0 * passed)).to_f32() }
+    s.singing.song = t.song.id
+    if std.f32.abs(next - at) < 0.05 { return }
+    let _ = w.set_host_scroll(place, next, .Settled, (s.now * 1.0e9).to_u64())
+    s.singing.at = w.scroll_of(place)
+    // At the end of the words there is no more room.
+    if std.f32.abs(s.singing.at - at) >= 0.05 { w.invalidate() }
+}
+
+priv fn draw_sung(mut v: ui.View<Msg>, s: State, w: f32, h: ui.Sizing, phone: bool) {
+    let lines = words_of_song(s)
+    let timed = is_sung(lines)
+    let now = line_at(lines, s.ear[0].position)
+    let length = tune_length(s.ear[0].tunes[s.ear[0].at])
+    let size: f32 = if timed { if phone { 27.0 } else { 25.0 } } else { T_PART }
+    let font = ui.Font { line_height: std.f32.round(size * 1.28), ..face(if timed { BOLD } else { MEDIUM }, size) }
+    v.scroll("sung", ui.Box { w: .Fixed { pt: w }, h }) { mut v =>
+        for n in 0..lines.len() {
+            let l = lines[n]
+            let key = "line-$n"
+            if l.text.is_empty() && !timed { v.spacer(key, .Fixed { pt: 1.0 }, .Fixed { pt: size }); continue }
+            let on = now == .Some(n)
+            let st = v.style(ui.Style { radius: R_CONTROL, bg: .Some(CLEAR), hover_bg: .Some(if timed { VEIL } else { CLEAR }) })
+            v.row(key, ui.Box { w: .Fixed { pt: w }, pad: ui.Insets.xy(if phone { 0.0 } else { 12.0 }, if timed { 7.0 } else { 2.0 }), style: st }) { mut v =>
+                if timed && length > 0.0 {
+                    v.on_click(.Turn { part: std.f64.clamp(l.at_ms.to_f64() / 1000.0 / length, 0.0, 1.0).to_f32() })
+                    v.describe_label(if l.text.is_empty() { "Play the music without words" } else { "Play from ${l.text}" })
+                }
+                write(mut v, "text", if l.text.is_empty() { "♪" } else { l.text }, font, if on || !timed { INK } else { FAINT })
+            }
+        }
+        // The last line can also go to the top.
+        v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: if timed { s.size.h * 0.45 } else { 24.0 } })
+    }
+}
+
+test "the line changes a little before its time, and short pauses have no line" {
+    let all: Vec<SungLine> = [SungLine { at_ms: a.0, text: a.1.clone() } for a in [(1000i64, "One"), (3000, ""), (4000, "Two"), (6000, ""), (20_000, "Three"), (22_000, "")]]
+    let lines = sung_lines(all)
+    assert [l.text.clone() for l in lines] == ["One", "Two", "", "Three"]
+    assert line_at(lines, 0.5) is .None && line_at(lines, 0.8) == .Some(0) && line_at(lines, 3.9) == .Some(1) && line_at(lines, 60.0) == .Some(3)
+    assert line_at([SungLine { at_ms: -1, text: "One" }], 5.0) is .None
+}

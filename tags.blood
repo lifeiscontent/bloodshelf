@@ -22,6 +22,8 @@ pub struct Tags {
     pub genres: Vec<str> = [],
     /// The picture of the album, as the file has it.
     pub cover: Vec<u8> = [],
+    /// The words of the song, often with the time of each line. See `lyrics.blood`.
+    pub lyrics: str = "",
 }
 
 @derive(Copy, Eq, Show)
@@ -177,6 +179,13 @@ pub fn read_id3(version: u8, flags: u8, data: [u8]) -> Tags {
             for g in id3_texts(body[0], body[1..body.len()]) { add_genres(mut t.genres, g) }
             continue
         }
+        if name == "USLT" || name == "ULT" {
+            // The language and a name come before the words.
+            let texts: Vec<str> = if body.len() > 4 { id3_texts(body[0], body[4..body.len()]) } else { [] }
+            if texts.len() > 1 { take_lyrics(mut t, texts[1]) }
+            continue
+        }
+        if name == "SYLT" || name == "SLT" { take_lyrics(mut t, id3_sung(body)); continue }
         let text = id3_text(body[0], body[1..body.len()])
         match name {
             "TIT2" | "TT2" => t.title = text,
@@ -280,6 +289,7 @@ priv fn take_comment(mut t: Tags, name: str, text: str) {
         "discnumber" | "disc" => t.disc = first_number(text) ?? 0,
         "date" | "year" => t.year = tag_year(text),
         "genre" => add_genres(mut t.genres, text),
+        "lyrics" | "syncedlyrics" | "unsyncedlyrics" | "unsynced lyrics" => take_lyrics(mut t, text),
         _ => {},
     }
 }
@@ -379,6 +389,7 @@ pub fn read_ilst(data: [u8], mut t: Tags) fails { BadMedia } {
             0xa967656e => add_genres(mut t.genres, text),
             // The numbers of iTunes start at 1.
             0x676e7265 => if body.len() >= 2 { add_genre(mut t.genres, old_genre(std.bytes.load_u16_be(body, 0).to_i64() - 1)) },
+            0xa96c7972 => take_lyrics(mut t, text),
             0x74726b6e => t.track = number,
             0x6469736b => t.disc = number,
             _ => {},

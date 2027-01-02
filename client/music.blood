@@ -241,10 +241,10 @@ pub fn silence(mut s: State) {
 /// The player tells where the song is. The result is true when the pages look different now.
 pub fn hear_at(mut s: State, mut l: Line, position: f64) -> bool {
     if s.ear.is_empty() { return false }
-    let before = s.ear[0].position.to_i64()
+    let was = s.ear[0].position
     s.ear[0].position = position
     if !s.ear[0].heard && position > std.f64.min(HEARD_AFTER, tune_length(s.ear[0].tunes[s.ear[0].at]) / 2.0) { heard(mut s, mut l, s.ear[0].at) }
-    before != position.to_i64()
+    was.to_i64() != position.to_i64() || line_changes(s, was, position)
 }
 
 /// Tells the server that the person heard the song `n` of the queue.
@@ -569,7 +569,24 @@ priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let phone = is_phone(size)
     let side = side_of(size)
     cover_glow(mut v, s, t.record, size)
-    if phone {
+    let sung = words_of_song(s).len() > 0
+    if phone && sung && s.sings {
+        let wide = size.w - side * 2.0
+        v.col("listening", ui.Box { pad: insets(side, s.over + BAR + 4.0, side, s.under + 10.0), ..ui.Box.fill() }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 60.0 }, gap: 14.0, align: .Center }) { mut v =>
+                cover(mut v, s, "cover", t.record, t.album, false, 56.0)
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    line_of(mut v, "name", t.song.title, wide - 128.0, face(BOLD, T_PART), INK)
+                    line_of(mut v, "artist", if t.artist.is_empty() { t.album } else { t.artist }, wide - 128.0, face(MEDIUM, T_LABEL), QUIET)
+                }
+                icon_button(mut v, "hide", "Hide the words", "quote.bubble.fill", 44.0, VEIL2, .Sing { on: false })
+            }
+            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 10.0 })
+            draw_sung(mut v, s, wide, .Fill, true)
+            v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+            play_keys(mut v, s, t, wide, true)
+        }
+    } else if phone {
         v.scroll("listening", ui.Box.fill()) { mut v =>
             v.col("now", ui.Box { pad: insets(side, s.over + BAR + 8.0, side, 0.0) }) { mut v => now_playing(mut v, s, t, std.f32.min(size.w - side * 2.0, size.h * 0.46), size.w - side * 2.0, true) }
             coming(mut v, s, size.w - side * 2.0 + 24.0, side - 12.0, 60, true)
@@ -582,7 +599,12 @@ priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.row("listening", ui.Box { align: .Center, justify: .Center, gap: 56.0, pad: insets(side, s.over + BAR, side, s.under), ..ui.Box.fill() }) { mut v =>
             v.col("now", ui.Box { w: .Fixed { pt: big } }) { mut v => now_playing(mut v, s, t, big, big, false) }
             // The list keeps its place after the last song, thus the cover does not move.
-            if s.ear[0].tunes.len() > 1 { v.col("next", ui.Box { w: .Fixed { pt: list } }) { mut v => coming(mut v, s, list, 0.0, ((high - 120.0) / 46.0).to_u64(), false) } }
+            let more = s.ear[0].tunes.len() > 1
+            if more || sung { v.col("next", ui.Box { w: .Fixed { pt: list }, h: if sung { .Fixed { pt: high - 60.0 } } else { .Hug } }) { mut v =>
+                let words = sung && (s.sings || !more)
+                if more && sung { beside_tabs(mut v, words) }
+                if words { draw_sung(mut v, s, list, .Fixed { pt: high - 110.0 }, false) } else { coming(mut v, s, list, 0.0, ((high - 120.0) / 46.0).to_u64(), false) }
+            } }
         }
     }
     v.key(.Space, ui.Mods {}, .Hush)
@@ -590,8 +612,21 @@ priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.key(.Right, ui.Mods {}, .Skip { by: 1 })
 }
 
+/// The words, or what comes next.
+priv fn beside_tabs(mut v: ui.View<Msg>, words: bool) {
+    v.row("tabs", ui.Box { gap: 20.0, pad: insets(12.0, 0.0, 0.0, 12.0) }) { mut v =>
+        for tab in [("Next", false), ("Words", true)] {
+            v.col(tab.0, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                v.on_click(.Sing { on: tab.1 })
+                v.describe_label(if tab.1 { "Show the words" } else { "Show what comes next" })
+                write(mut v, "text", tab.0, face(BOLD, T_GROUP), if tab.1 == words { INK } else { QUIET })
+                v.rect("under", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if tab.1 == words { PINK } else { CLEAR }), radius: 1.0 }) })
+            }
+        }
+    }
+}
+
 priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32, phone: bool) {
-    let goes = s.ear[0].playing
     v.row("cover-place", ui.Box { justify: .Center }) { mut v => cover(mut v, s, "cover", t.record, t.album, true, big) }
     v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 20.0 })
     line_of(mut v, "name", t.song.title, wide, face(BOLD, if phone { T_SHEET } else { T_SHEET }), INK)
@@ -602,6 +637,19 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32,
         if t.artist.len() > 0 { line_of(mut v, "title", t.album, wide, face(REGULAR, T_LABEL), QUIET) }
     }
     v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 14.0 } else { 8.0 } })
+    play_keys(mut v, s, t, wide, phone)
+    let words = phone && words_of_song(s).len() > 0
+    let cast = can_cast(s) && !casts_music(s)
+    if words { v.row("sing", ui.Box { w: .Fixed { pt: wide }, gap: 8.0, justify: .Center, pad: insets(0.0, 14.0, 0.0, 0.0) }) { mut v =>
+        button_as(mut v, "words", "quote.bubble", "Words", .Other, .Hug, 48.0, .Sing { on: true })
+        if cast { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, 48.0, .Ask { ask: .Cast { id: 0 } }) }
+    } }
+    if cast && !words || casts_music(s) { music_on_tv(mut v, s, wide, phone) }
+}
+
+/// The line of the song and its buttons.
+priv fn play_keys(mut v: ui.View<Msg>, s: State, t: Tune, wide: f32, phone: bool) {
+    let goes = s.ear[0].playing
     song_line(mut v, s, wide, if phone { 36.0 } else { 26.0 })
     v.row("times", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
         clock(mut v, "from", s.ear[0].position, .Start)
@@ -616,7 +664,6 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32,
         icon_button(mut v, "next", "Next song", "forward.fill", small, CLEAR, .Skip { by: 1 })
         mode_button(mut v, "again", match s.again { .No => "Repeat is off", .All => "All songs repeat", .One => "This song repeats" }, if s.again == .One { "repeat.1" } else { "repeat" }, s.again != .No, .Again)
     }
-    if can_cast(s) || casts_music(s) { music_on_tv(mut v, s, wide, phone) }
 }
 
 /// The button that sends the music to a TV, or the volume of that TV.
@@ -654,7 +701,7 @@ priv fn coming(mut v: ui.View<Msg>, s: State, w: f32, left: f32, most: u64, phon
     let from = s.ear[0].at + 1
     let end = std.num.min(from + most, s.ear[0].tunes.len())
     if from >= end { return }
-    v.row("next-name", ui.Box { pad: insets(left + 12.0, if phone { 30.0 } else { 0.0 }, 0.0, 8.0) }) { mut v => write(mut v, "text", "Next", face(BOLD, T_GROUP), INK) }
+    if phone || words_of_song(s).is_empty() { v.row("next-name", ui.Box { pad: insets(left + 12.0, if phone { 30.0 } else { 0.0 }, 0.0, 8.0) }) { mut v => write(mut v, "text", "Next", face(BOLD, T_GROUP), INK) } }
     for n in from..end {
         let t = s.ear[0].tunes[n]
         v.col_at("coming", n, ui.Box { pad: insets(left, 0.0, 0.0, 0.0) }) { mut v => song_row(mut v, n, 0, t.song.title, t.artist, t.song.duration_ms, .No, w, phone, .None, .Tune { n }) }

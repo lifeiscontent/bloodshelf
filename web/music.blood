@@ -15,6 +15,7 @@ pub struct Tune { pub record: i64, pub n: u64, pub list: bool = false }
 /// A song counts as heard after this time.
 pub const HEARD_SECONDS: i64 = 30
 
+const WORDS: str = "M1.5 1.8h11v8H7.6L4.2 12.6V9.8H1.500zM3.800 4h6.400v1.300H3.800zM3.800 6.400h4.400v1.300H3.800z"
 const NEXT: str = "M2 1.8 9.2 7 2 12.2zM10.2 1.8H12v10.4h-1.8z"
 /// The type of a list of parts.
 const PARTS: str = "application/vnd.apple.mpegurl"
@@ -49,7 +50,7 @@ pub fn has_text(text: str, wanted: str) -> bool { std.text.ascii_lower_str(text)
 priv fn draw_cover(id: i64, name: str, mut v: web.View<Msg>) {
     v.span(class: "poster") { v =>
         v.attr("style", "--tint: ${tint_of(name)}")
-        v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/music/$id/cover") }
+        v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/music/$id/cover?clear") }
     }
 }
 
@@ -91,7 +92,7 @@ pub fn draw_record(s: State, id: i64, mut v: web.View<Msg>) {
     let length: i64 = 0
     for x in r.songs { length += x.duration_ms }
     let key = "record$id"; v.section(key: key, class: "record") { v =>
-        v.el("img", class: "glow") { v => v.attr("alt", ""); v.attr("src", "/music/$id/cover") }
+        v.el("img", class: "glow") { v => v.attr("alt", ""); v.attr("src", "/music/$id/cover?clear") }
         v.div(class: "lid") { v =>
             draw_cover(id, r.title, mut v)
             v.div { v =>
@@ -180,6 +181,15 @@ pub fn draw_strip(s: State, mut v: web.View<Msg>) {
             v.attr("autoplay", "")
             for k in sources(x) {
                 v.el("source", key: k.0) { v => v.attr("src", k.0); v.attr("type", k.1) }
+            }
+        }
+        if s.sung.len() > 0 {
+            // The browser opens and closes the words, also with the keyboard.
+            v.el("button", key: "sing", class: "step", label: "Words") { v => v.attr("type", "button"); v.attr("title", "Words"); v.attr("popovertarget", "sung"); draw_icon(mut v, WORDS) }
+            v.div(key: "sung", class: "sung") { v =>
+                v.attr("id", "sung"); v.attr("popover", "")
+                v.h2 { v => v.text(x.title) }
+                for n in 0..s.sung.len() { let key = "w$n"; v.p(key: key) { v => v.text(s.sung[n].text) } }
             }
         }
         draw_step("quiet", "Close the music", CROSS, .Quiet, mut v)

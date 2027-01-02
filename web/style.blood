@@ -304,6 +304,9 @@ main:has(+ .strip) .stage { height: max(100dvh - 5rem, 33rem); }
 .step:disabled { opacity: .3; }
 .step { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .6875rem; transition: background .15s; }
 .step:hover { background: var(--veil); }
+.sung { position: fixed; inset: auto 1rem 6rem auto; width: min(26rem, calc(100vw - 2rem)); max-height: min(36rem, calc(100dvh - 9rem)); padding: 1.25rem 1.5rem; border: 0; border-radius: 1rem; background: var(--lift2); color: var(--ink); box-shadow: 0 1rem 3rem #000a; overflow-y: auto; overscroll-behavior: contain; font-size: 1.0625rem; line-height: 1.5; }
+.sung h2 { margin-bottom: .5rem; }
+.sung p:empty { height: 1rem; }
 .strip audio { flex: 2 1 16rem; min-width: 0; height: 2.5rem; }
 
 .logo { display: grid; place-items: center; flex: none; width: 4.5rem; aspect-ratio: 3 / 2; padding: .375rem; border-radius: .5rem; background: #2f2c31; font-size: .9375rem; font-weight: 650; overflow: hidden; }

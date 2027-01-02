@@ -236,6 +236,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Stepped { download, away } => take_step(mut s, mut l, download, away),
         .Tracks { id, sounds, subtitles, qualities } => { if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { ask: .Fetch { .. } } { take_wish(mut s, sounds) } else if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
+        .Sung { id, lines } => { let _ = s.sung.put(id, sung_lines(lines)) },
         .Marks { id, marks } => {
             let _ = s.chapters.put(id, marks.chapters.clone())
             if s.film.len() > 0 && s.film[0].item.id == id { s.film[0].marks = move marks }
@@ -363,6 +364,10 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
         let _ = l.asked.insert(name)
         l.ask(.Marks { id })
     }
+    if wanted_words(s) is .Some(id) && !l.asked.contains("words $id") {
+        let _ = l.asked.insert("words $id")
+        l.ask(.Sung { id })
+    }
     for actor in wanted_casts(s) {
         let name = "cast $actor"
         if l.asked.contains(name) { continue }
@@ -374,6 +379,7 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
 /// Tells the pages how large the window is, and how far they moved. The pages draw again only after a
 /// long movement, because they also have the rows close to the screen.
 pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
+    follow_words(mut s, mut w)
     let size = w.vp()
     let was = s.size
     let top: Option<Page> = if s.pages.is_empty() { .None } else { .Some(s.pages[s.pages.len() - 1]) }

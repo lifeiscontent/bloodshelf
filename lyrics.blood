@@ -1,0 +1,137 @@
+/// The words of a song. They come from a file beside it, or from its tags.
+///
+/// Most have the form of an `.lrc` file: each line starts with the time when somebody sings it.
+namespace bloodshelf
+
+priv const SUNG_ROUTE: u32 = 130
+
+/// A longer text is not the words of a song.
+priv const MAX_LYRICS: u64 = 256 * 1024
+
+/// `at_ms` is -1 when nobody knows the time of the words.
+@derive(std.Json, Eq, Show)
+pub struct SungLine { pub at_ms: i64, pub text: str }
+
+/// Reads `mm:ss.xx`, `mm:ss:xx` or `mm:ss` as milliseconds.
+priv fn sung_time(text: str) -> Option<i64> {
+    let parts = text.trim().replace(".", ":").split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    for p in parts { if p.is_empty() || p.len() > 3 || std.bytes.of_str(p).any({ b => b < '0' || b > '9' }) { return .None } }
+    let (minutes, seconds) = (first_number(parts[0]) ?? 0, first_number(parts[1]) ?? 0)
+    let rest: i64 = 0
+    if parts.len() == 3 {
+        rest = first_number(parts[2]) ?? 0
+        for _ in parts[2].len()..3 { rest *= 10 }
+    }
+    .Some((minutes * 60 + seconds) * 1000 + rest)
+}
+
+/// Removes the times of the single words, such as `<00:12.50>`.
+priv fn without_word_times(line: str) -> str {
+    let out = ""
+    let rest = line.clone()
+    while true {
+        let from: Option<u64> = try rest.find("<")
+        let .Some(a) = from else { break }
+        let to: Option<u64> = try rest[a..rest.len()].find(">")
+        let .Some(b) = to else { break }
+        out.push(rest[0..a])
+        if sung_time(rest[a + 1..a + b]).is_none() { out.push(rest[a..a + b + 1]) }
+        rest = rest[a + b + 1..rest.len()].clone()
+    }
+    out.push(rest)
+    out.trim().clone()
+}
+
+/// Reads the words of a song, with or without times.
+pub fn parse_lyrics(text: str) -> Vec<SungLine> {
+    let timed: Vec<SungLine> = []
+    let plain: Vec<SungLine> = []
+    let early: i64 = 0
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        let line = raw.trim().clone()
+        let times: Vec<i64> = []
+        let is_note = false
+        while line.starts_with("[") {
+            let end: Option<u64> = try line.find("]")
+            let .Some(e) = end else { break }
+            let mark = line[1..e].trim().clone()
+            if sung_time(mark) is .Some(t) { times.push(t) } else {
+                // `[ar:Name]` tells about the file. `[Chorus]` belongs to the words.
+                let colon: Option<u64> = try mark.find(":")
+                if colon.is_none() { break }
+                is_note = true
+                if std.text.ascii_lower_str(mark).starts_with("offset:") {
+                    let n: Option<i64> = try std.num.parse_i64(mark[7..mark.len()].trim().replace("+", ""))
+                    early = n ?? 0
+                }
+            }
+            line = line[e + 1..line.len()].trim().clone()
+        }
+        let words = without_word_times(line)
+        for t in times { timed.push(SungLine { at_ms: t, text: words.clone() }) }
+        if times.is_empty() && !is_note { plain.push(SungLine { at_ms: -1, text: words }) }
+    }
+    if timed.is_empty() {
+        while plain.len() > 0 && plain[0].text.is_empty() { let _: Option<SungLine> = try plain.remove(0) }
+        while plain.len() > 0 && plain[plain.len() - 1].text.is_empty() { let _: Option<SungLine> = try plain.pop() }
+        return plain
+    }
+    // A positive offset makes the words come earlier.
+    for n in 0..timed.len() { timed[n].at_ms = std.num.max(timed[n].at_ms - early, 0) }
+    timed.sort_by_key({ l => l.at_ms })
+    timed
+}
+
+priv fn is_timed(text: str) -> bool { let all = parse_lyrics(text); all.len() > 0 && all[0].at_ms >= 0 }
+
+/// Keeps the words of a tag. Those with times are better.
+priv fn take_lyrics(mut t: Tags, text: str) { if t.lyrics.is_empty() || is_timed(text) && !is_timed(t.lyrics) { t.lyrics = text.clone() } }
+
+/// Reads an `SYLT` frame, which has the time of each line, as the text of an `.lrc` file.
+priv fn id3_sung(body: [u8]) -> str {
+    // The times can also count frames of MP3, which nobody uses.
+    if body.len() < 7 || body[4] != 2 { return "" }
+    let wide: u64 = if body[0] == 1 || body[0] == 2 { 2 } else { 1 }
+    let out = ""
+    let at: u64 = 6
+    let first = true
+    while at < body.len() {
+        let end = at
+        while end + wide <= body.len() && (body[end] != 0 || wide == 2 && body[end + 1] != 0) { end += wide }
+        let text = id3_text(body[0], body[at..std.num.min(end, body.len())])
+        at = end + wide
+        // The first text is a name.
+        if first { first = false; continue }
+        if at + 4 > body.len() { break }
+        let ms = std.bytes.load_u32_be(body, at).to_i64()
+        at += 4
+        out.push("[${ms / 60_000}:${pad(ms / 1000 % 60, 2)}.${pad(ms % 1000, 3)}]${text.replace("\n", " ")}\n")
+    }
+    out
+}
+
+/// The words of the song at `path`. An `.lrc` file comes before the tags, and a `.txt` file is last.
+pub fn song_lyrics(path: str) -> Vec<SungLine> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let dir = std.path.parent(path) ?? "/"
+    let base = std.text.ascii_lower_str(stem(std.path.file_name(path) ?? ""))
+    let names = names_beside(path)?
+    for end in [".lrc", "", ".txt"] {
+        if end.is_empty() {
+            if song_kind(path) is .Some(kind) {
+                let tags: Option<Tags> = try read_tags(path, kind)
+                if tags is .Some(t) { found.push(t.lyrics.clone()) }
+            }
+            continue
+        }
+        if first_name(names, ["$base$end"]) is .Some(name) {
+            let data: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, name), MAX_LYRICS)
+            if data is .Some(d) { found.push(decode_text(d.into_vec())) }
+        }
+    }
+    let all: Vec<Vec<SungLine>> = [parse_lyrics(f) for f in found]
+    for l in all { if l.len() > 0 && l[0].at_ms >= 0 { return l.clone() } }
+    for l in all { if l.len() > 0 { return l.clone() } }
+    []
+}

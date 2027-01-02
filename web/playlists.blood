@@ -79,7 +79,7 @@ pub fn next_in_list(s: State, h: Home, id: i64) -> Option<Item> {
 priv fn pictures_of(s: State, l: Playlist) -> Vec<str> {
     let out: Vec<str> = []
     if l.kind == "music" {
-        for t in tracks_of(s, l) { let one = "/music/${t.record}/cover"; if out.len() < 4 && !out.contains(one) { out.push(one) } }
+        for t in tracks_of(s, l) { let one = "/music/${t.record}/cover?clear"; if out.len() < 4 && !out.contains(one) { out.push(one) } }
     } else if s.home is .Some(h) {
         for x in videos_of(h, l) {
             // All episodes of a show have the same poster.

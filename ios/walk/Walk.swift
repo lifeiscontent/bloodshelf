@@ -886,4 +886,35 @@ final class Walk: XCTestCase {
         sleep(2)
         picture("extras show")
     }
+
+    /// The server must have an album "Tide" whose first song has words with times.
+    func testSung() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Music", whole: true)
+        sleep(1)
+        touch("Tide, ")
+        sleep(1)
+        touch("Play", whole: true)
+        sleep(1)
+        touch("Show what plays")
+        sleep(1)
+        picture("words off")
+        touch("Words", whole: true)
+        sleep(1)
+        touch("Play from Café by the sea", whole: true)
+        sleep(2)
+        picture("words jump")
+        // The person moves the words, and some seconds later they follow the song again.
+        drag((0.5, 0.3), (0.5, 0.6))
+        sleep(1)
+        picture("words moved")
+        sleep(5)
+        picture("words follow")
+        touch("Hide the words", whole: true)
+        sleep(1)
+        picture("words hidden")
+    }
 }

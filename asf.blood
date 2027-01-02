@@ -86,6 +86,7 @@ priv fn take_asf_tag(mut t: Tags, name: str, kind: u64, d: [u8]) {
         "WM/TrackNumber" => t.track = first_number(words) ?? 0,
         // The older one of the two counts from zero.
         "WM/Track" => if t.track == 0 { t.track = (first_number(words) ?? -1) + 1 },
+        "WM/Lyrics" => take_lyrics(mut t, words),
         "WM/PartOfSet" => t.disc = first_number(words) ?? 0,
         _ => {},
     }

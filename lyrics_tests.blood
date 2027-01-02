@@ -1,0 +1,22 @@
+namespace bloodshelf
+
+priv fn lines_of(text: str) -> Vec<(i64, str)> { [(l.at_ms, l.text.clone()) for l in parse_lyrics(text)] }
+
+test "the lines of an .lrc file have their times, and a line can come more than one time" {
+    let text = "[ar:Ada]\r\n[offset:+500]\r\n\r\n[00:10.50]The tide\r\n[01:02.5][00:20]<00:20.10>comes <00:20.90>in\r\n[00:15.000]\r\n"
+    assert lines_of(text) == [(10_000i64, "The tide"), (14_500, ""), (19_500, "comes in"), (62_000, "comes in")]
+}
+
+test "words without times keep their order and their empty lines" {
+    assert lines_of("\n[Chorus]\nA < B\n\nThe end\n\n") == [(-1i64, "[Chorus]"), (-1, "A < B"), (-1, ""), (-1, "The end")]
+    assert parse_lyrics("").is_empty()
+}
+
+test "an MP3 file gives the words with times before those without" {
+    let plain: Vec<u8> = ['e', 'n', 'g', 0xff, 0xfe, 0, 0, 0xff, 0xfe, 'H', 0, 'i', 0, '\n', 0, 0xe9, 0]
+    let timed: Vec<u8> = ['e', 'n', 'g', 2, 1, 'x', 0, '\n', 'H', 'i', 0, 0, 0, 4, 0, 'B', 'o', 0, 0, 1, 0, 0]
+    let first = frame("USLT", 1, plain)
+    assert read_id3(3, 0, first).lyrics == "Hi\né"
+    first.push_bytes(frame("SYLT", 0, timed))
+    assert lines_of(read_id3(3, 0, first).lyrics) == [(1024i64, "Hi"), (65_536, "Bo")]
+}

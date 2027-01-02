@@ -234,8 +234,12 @@ priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { Ree
             let .Some(bytes) = song_part(path, part)? else { return not_found() }
             segment_response(move bytes)
         },
+        SUNG_ROUTE => http.Response.json(200, song_lyrics(path)?),
         COVER_ROUTE => {
-            let .Some(picture) = song_cover(path)? else { return http.Response.no_content() }
+            // A browser shows a broken picture when there is none.
+            let own = first_picture(song_cover(path)?)
+            if own.is_none() && std.text.from_utf8_lossy(req.query()) == "clear" { own = .Some(CLEAR_PICTURE.to_vec()) }
+            let .Some(picture) = move own else { return http.Response.no_content() }
             let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
             picture_answer(req, move picture, kind)
         },
@@ -251,5 +255,6 @@ priv fn add_music_routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     b.add(.Get, "/music/{id}", SONG_ROUTE)?
     b.add(.Get, "/music/{id}/cover", COVER_ROUTE)?
     b.add(.Get, "/music/{id}/aac/{part}", SONG_PART_ROUTE)?
+    b.add(.Get, "/api/music/{id}/words", SUNG_ROUTE)?
     b.add(.Put, "/api/music/{id}/heard", HEARD_ROUTE)?
 }

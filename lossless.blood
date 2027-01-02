@@ -230,6 +230,7 @@ priv fn fill_tags(mut t: Tags, more: Tags) {
     if t.disc == 0 { t.disc = more.disc }
     if t.track == 0 { t.track = more.track }
     if t.genres.is_empty() { t.genres = more.genres.clone() }
+    if t.lyrics.is_empty() { t.lyrics = more.lyrics.clone() }
     if t.cover.is_empty() { t.cover = more.cover.clone() }
     if t.duration_ms == 0 { t.duration_ms = more.duration_ms }
     if t.codec.is_empty() { t.codec = more.codec.clone() }

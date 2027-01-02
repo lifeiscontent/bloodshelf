@@ -255,6 +255,10 @@ pub enum Ask {
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "" }
 
+/// A line of the words of a song. The page does not know where the song is, thus it does not use the time.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct SungLine { pub at_ms: i64, pub text: str }
+
 /// Why the page sent a request.
 @derive(Copy, Eq, Show, web.Wire)
 pub enum Job {
@@ -274,6 +278,8 @@ pub enum Job {
     Music
     Heard
     Playlists
+    /// The words of a song.
+    Sung { id: i64 }
     /// A title is on the list for later, or not any more.
     Saved { yes: bool }
     /// The new order of a playlist is saved.
@@ -348,6 +354,8 @@ pub struct State {
     pub music_genre: str
     /// The song in the strip at the bottom.
     pub tune: Option<Tune>
+    /// The words of that song.
+    pub sung: Vec<SungLine>
     pub playlists: Vec<Playlist>
     /// The page of a playlist shows the buttons that change its order.
     pub arranging: bool

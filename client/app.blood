@@ -76,6 +76,8 @@ pub enum Msg {
     Age { age: i64 }
     /// Puts a video between the photos, or back between the films.
     HomeVideo { id: i64, yes: bool }
+    /// Shows the words of the song, or the songs that come next.
+    Sing { on: bool }
     /// Saves a title for later, or takes it off that list.
     Later { id: i64, yes: bool }
     See { n: u64 }
@@ -347,6 +349,10 @@ pub struct State {
     pub pictures: std.Map<str, Loaded> = std.Map.new(),
     pub abouts: std.Map<i64, About> = std.Map.new(),
     /// The chapters of the films, and the film whose page shows all of them.
+    /// The words of the songs, and how they move. `sings` shows them in the place of the next songs.
+    pub sung: std.Map<i64, Vec<SungLine>> = std.Map.new(),
+    pub sings: bool = false,
+    pub singing: Singing = Singing {},
     pub chapters: std.Map<i64, Vec<ChapterMark>> = std.Map.new(),
     pub all_chapters: i64 = 0,
     /// The ids of the videos of each actor that the person chose.
@@ -1073,6 +1079,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             silence(mut s)
         },
         .Again => change_again(mut s),
+        .Sing { on } => { s.sings = on; s.singing = Singing {} },
         .Mix => mix_queue(mut s),
         .Playlist { id } => s.pages.push(.Playlist { id }),
         .PlayList { id, n, mix } => { if find_list(s, id) is .Some(at) { 

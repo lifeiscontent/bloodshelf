@@ -32,6 +32,8 @@ priv const PINK: ui.Color = ui.Color.from_rgb(0xFF5C7F, 1.0)
 /// Thin white over a picture. The apps blend in linear light, thus the same look needs less white than in a browser.
 priv const VEIL: ui.Color = ui.Color.srgb(255, 255, 255, 0.035)
 priv const VEIL2: ui.Color = ui.Color.srgb(255, 255, 255, 0.075)
+/// Large words that wait for their time.
+priv const FAINT: ui.Color = ui.Color.srgb(255, 255, 255, 0.24)
 priv const CLEAR: ui.Color = ui.Color.srgb(255, 255, 255, 0.0)
 priv const BLACK: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
 /// Behind white words or icons that stand on a picture.
