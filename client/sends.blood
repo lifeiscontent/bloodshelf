@@ -43,9 +43,9 @@ priv const AWAY_PAUSE: i64 = 3
 /// The page shows only this number of files.
 priv const MOST_ROWS: u64 = 6
 
-priv const SENDS: [str; 66] = [
+priv const SENDS: [str; 69] = [
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".divx", ".wmv", ".asf",
-    ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod", ".3gp",
+    ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod", ".3gp", ".3g2", ".flv", ".f4v",
     ".srt", ".vtt", ".ass", ".ssa", ".smi", ".sup", ".idx", ".sub", ".nfo", ".mp3", ".m4a", ".flac", ".wav", ".aif", ".aiff", ".aifc", ".aac", ".ogg", ".oga", ".opus", ".wma",
     ".jpg", ".jpeg", ".jpe", ".tbn", ".png", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".heic", ".heif",
     ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw",

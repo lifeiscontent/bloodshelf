@@ -309,7 +309,7 @@ pub fn needs_reel(name: str) -> bool {
     REELS.any({ end => n.ends_with(end) })
 }
 
-priv const REELS: [str; 16] = [".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
+priv const REELS: [str; 17] = [".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
 
 /// The first bytes tell the format. The ending of the name is often wrong.
 priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
@@ -318,6 +318,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
     if four(d, 0) == "OGGS" { return index_ogg(mut t)? }
     if le(d, 0, 4) == ASF_HEAD { return index_asf(mut t)? }
     if four(d, 0) == "RIFF" { return index_avi(mut t)? }
+    if d[0] == 'F' && d[1] == 'L' && d[2] == 'V' { return index_flv(mut t)? }
     if four(d, 0) == "FORM" { return index_aiff(mut t)? }
     if d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0xBA { return index_program(mut t)? }
     if packet_size_of(t.bytes(0, std.num.min(t.size, 4096))?).is_none() {

@@ -177,7 +177,7 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8]) -> Option<i64> {
             let head = wma.read_head(wave_format(t))?
             .Some((head.frames(d) * head.frame).to_i64())
         },
-        .Old => .Some(old_wave(t)?.samples(d.len()).to_i64()),
+        .Old => { let w = old_wave(t)?; .Some((if w.kind == .Flash { w.flash_samples(if d.is_empty() { 0 } else { d[0] }, d.len()) } else { w.samples(d.len()) }).to_i64()) },
         .Flac => flac_samples(d),
         .Aac => .Some(1024),
         // The decoder tells how long these are.

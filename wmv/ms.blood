@@ -6,7 +6,7 @@
 namespace wmv
 
 @derive(Copy, Eq, Show)
-pub enum Old { V1, V2, V3, V7, V8 }
+pub enum Old { V1, V2, V3, V7, V8, H263, Spark }
 
 /// The codes for the numbers of a block. `most` has the largest number for each count of zeros, and `far` the most zeros for
 /// each number. Their first half is for the numbers that are not the last one.
@@ -39,6 +39,11 @@ priv const WHOLE_KINDS_2: [u32; 4] = [1 << 27 | 1, 3 << 27, 3 << 27 | 1, 2 << 27
 /// Tells if a picture needs no other picture.
 pub fn is_whole(version: Old, d: [u8]) -> bool {
     if version is .V8 { return !d.is_empty() && d[0] < 128 }
+    if version is .H263 | .Spark {
+        let b = Bits { d: d.to_vec(), at: 0 }
+        let lead: Option<Lead> = try lead_of(version, mut b)
+        return if lead is .Some(l) { l.is_whole } else { false }
+    }
     let b = Bits { d: d.to_vec(), at: if version is .V1 { 37 } else { 0 } }
     b.left() >= 2 && b.read(2) == 0
 }
@@ -60,6 +65,12 @@ pub struct Decoder {
     pub trouble: str
     /// The lines of macroblocks that know each other.
     slice: u64
+    /// For H.263: the first macroblock after the last header, and the quality, which each macroblock can change.
+    start: u64, quality: i64
+    /// For Spark: the newer way to write large numbers, and a picture that no other picture uses.
+    is_late: bool, is_spare: bool, had_spare: bool
+    /// For H.263: the header of the picture before this one.
+    lead: Option<Lead>
     /// The pictures take turns with the direction in which they round.
     turns: bool, down_next: bool
     runs: Vec<Runs>, joint: Vec<Moves>
@@ -95,13 +106,13 @@ pub fn Decoder.new(version: Old, width: u64, height: u64, extra: [u8] = []) -> D
         now: planes(across, down), before: planes(across, down),
         near: [near(across * 2, down * 2), near(across, down), near(across, down)], last: [128, 128, 128],
         moves: Vec.filled(across * down * 4, (0, 0)),
-        full: Vec.filled(across * down * 4, false), has_picture: false, trouble: "", slice: std.num.max(down / film.slices, 1), turns: version is .V8, down_next: false,
+        full: Vec.filled(across * down * 4, false), has_picture: false, trouble: "", slice: std.num.max(down / film.slices, 1), start: 0, quality: 1, is_late: false, is_spare: false, had_spare: false, lead: .None, turns: version is .V8, down_next: false,
         runs: [Runs.new(RUNS_0, RUN_VALUES_0), Runs.new(RUNS_1, RUN_VALUES_1), Runs.new(RUNS_2, RUN_VALUES_2), Runs.new(RUNS_3, RUN_VALUES_3), Runs.new(RUNS_4, RUN_VALUES_4), Runs.new(RUNS_5, RUN_VALUES_5)],
         joint: [Moves { codes: Codes.new(MOVES_0), values: MOVE_VALUES_0.to_vec() }, Moves { codes: Codes.new(MOVES_1), values: MOVE_VALUES_1.to_vec() }],
         blocks_i: Codes.new(BLOCKS_I), blocks_p: Codes.new(BLOCKS_P),
-        averages: if !(version is .V1 | .V2) { [Codes.new(LIGHT_DC_0), Codes.new(COLOUR_DC_0), Codes.new(LIGHT_DC_1), Codes.new(COLOUR_DC_1)] } else { [Codes.new(OLD_LIGHT_DC), Codes.new(OLD_COLOUR_DC)] },
-        kinds: if version is .V1 { Codes.new(OLD_KINDS_1) } else { Codes.new(OLD_KINDS_2) },
-        whole_kinds: if version is .V1 { Codes.new(WHOLE_KINDS_1) } else { Codes.new(WHOLE_KINDS_2) },
+        averages: if !(version is .V1 | .V2 | .H263 | .Spark) { [Codes.new(LIGHT_DC_0), Codes.new(COLOUR_DC_0), Codes.new(LIGHT_DC_1), Codes.new(COLOUR_DC_1)] } else { [Codes.new(OLD_LIGHT_DC), Codes.new(OLD_COLOUR_DC)] },
+        kinds: if version is .V1 | .H263 | .Spark { Codes.new(OLD_KINDS_1) } else { Codes.new(OLD_KINDS_2) },
+        whole_kinds: if version is .H263 | .Spark { Codes.new(WHOLE_KINDS_263) } else if version is .V1 { Codes.new(WHOLE_KINDS_1) } else { Codes.new(WHOLE_KINDS_2) },
         old_blocks: Codes.new(OLD_BLOCKS), old_moves: Codes.new(OLD_MOVES),
         rate: 0, film, skipped: Vec.filled(across * down, false),
         kinds_8: if version is .V8 { [Codes.new(KINDS_8_0), Codes.new(KINDS_8_1), Codes.new(KINDS_8_2)] } else { [] },
@@ -121,6 +132,10 @@ struct OldHead {
     own_split: bool, split: u64,
 }
 
+/// Tells if the numbers of the blocks have only one kind of escape.
+@inline
+fn Decoder.is_plain(x: Decoder) -> bool { x.version is .V1 | .H263 | .Spark }
+
 /// Tells if the version is WMV 7 or WMV 8.
 @inline
 fn Decoder.is_new(x: Decoder) -> bool { x.version is .V7 | .V8 }
@@ -137,6 +152,7 @@ fn OldHead.new(is_whole: bool, quality: i64) -> OldHead {
 
 fn Decoder.head(mut x: Decoder, mut b: Bits) -> OldHead fails { Error } {
     if x.version is .V8 { return x.head_8(mut b)? }
+    if x.version is .H263 | .Spark { return x.head_263(mut b)? }
     if x.version is .V1 { b.at += 37 }
     let (kind, quality) = (b.read(2), b.read(5).to_i64())
     if kind > 1 { fail bad("the picture has a kind that does not exist") }
@@ -186,8 +202,11 @@ pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
     let b = Bits { d: d.to_vec(), at: 0 }
     let h = x.head(mut b)?
     // What the picture does not tell stays as it was.
-    let old = std.mem.replace(mut x.now, [])
-    x.now = std.mem.replace(mut x.before, old)
+    // After a picture that no other picture uses, the one before it stays the base.
+    if x.had_spare { x.had_spare = false } else {
+        let old = std.mem.replace(mut x.now, [])
+        x.now = std.mem.replace(mut x.before, old)
+    }
     for p in 0..3u64 { for n in 0..x.now[p].d.len() { x.now[p].d[n] = x.before[p].d[n] } }
     for n in 0..x.moves.len() { x.moves[n] = (0, 0) }
     x.sizes = Sizes { level: 0, run: 0, is_wide: h.quality < 8 }
@@ -196,6 +215,7 @@ pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
     x.has_picture = true
     if h.is_whole && x.version is .V3 { x.tail(mut b) }
     if x.film.smooths { x.smooth(h.quality) }
+    x.had_spare = x.is_spare
     x.visible()
 }
 
@@ -221,9 +241,12 @@ fn Decoder.macroblocks(mut x: Decoder, h: OldHead, mut b: Bits) fails { Error } 
         // The averages of WMV 7 and 8 go on over the sides of the slices.
         if y % x.slice == 0 && (y == 0 || !x.is_new()) { for p in 0..3u64 { for n in 0..x.near[p].here.len() { x.near[p].here[n] = false } } }
         x.last = [128, 128, 128]
+        if x.version is .H263 && y > 0 { x.group(y, mut b) }
         for at in 0..x.across {
             if b.left() <= 0 && !x.skipped[y * x.across + at] { fail bad("the picture is cut short") }
             let own = h
+            if x.version is .H263 { x.cut(y * x.across + at, mut b)? }
+            if x.version is .H263 | .Spark { x.macroblock_263(h, at, y, mut b)?; continue }
             x.macroblock(mut own, at, y, mut b)?
         }
     }
@@ -273,7 +296,7 @@ fn Decoder.kind(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) -> Kin
             if !is_whole && code & 3 != 3 { light = 15 - light }
             Kind { is_whole, blocks: light << 2 | code & 3, is_near, moves: 1 }
         },
-        .V1 => {
+        _ => {
             let code = if h.is_whole { x.whole_kinds.read(mut b)? + 12 } else { x.kinds.read(mut b)? }
             if code > 19 { fail bad("the macroblock has a kind that does not exist") }
             let light = x.old_blocks.read(mut b)?
@@ -320,9 +343,16 @@ fn Decoder.guess(x: Decoder, at: u64, y: u64, n: u64) -> (i64, i64) {
     let wide = x.across * 2
     let (column, line) = (at * 2 + n % 2, y * 2 + n / 2)
     let here = line * wide + column
-    let is_top = n < 2 && y % x.slice == 0
-    let left: Option<(i64, i64)> = if column > 0 { .Some(x.moves[here - 1]) } else { .None }
-    if is_top { return left ?? (0, 0) }
+    let count = y * x.across + at
+    let is_top = n < 2 && (y % x.slice == 0 || count < x.start + x.across)
+    let left: Option<(i64, i64)> = if column > 0 && (count > x.start || n % 2 == 1) { .Some(x.moves[here - 1]) } else { .None }
+    if is_top {
+        // A slice of H.263 can start in the line above, after this place.
+        if count + 1 != x.start + x.across || at + 1 == x.across { return left ?? (0, 0) }
+        let c = x.moves[(line - 1) * wide + at * 2 + 2]
+        let .Some(a) = left else { return if at == 0 { c } else { (middle(0, 0, c.0), middle(0, 0, c.1)) } }
+        return (middle(a.0, 0, c.0), middle(a.1, 0, c.1))
+    }
     let (a, top) = (left ?? (0, 0), x.moves[if n == 3 { here - wide - 1 } else { here - wide }])
     // The third one is above to the right.
     let c: (i64, i64) = match n {
@@ -337,9 +367,10 @@ fn Decoder.guess(x: Decoder, at: u64, y: u64, n: u64) -> (i64, i64) {
 priv fn wrapped(v: i64) -> i64 { if v > 63 { v - 64 } else if v < -63 { v + 64 } else { v } }
 
 fn Decoder.move_of(x: Decoder, h: OldHead, guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
-    if x.version is .V1 | .V2 {
+    if x.is_plain() || x.version is .V2 {
         let across = x.old_moves.read(mut b)?.to_i64()
         let down = x.old_moves.read(mut b)?.to_i64()
+        if !(x.version is .V1 | .V2) { return ((across + guess.0 + 64) % 64 - 32, (down + guess.1 + 64) % 64 - 32) }
         return (wrapped(across - 32 + guess.0), wrapped(down - 32 + guess.1))
     }
     let code = x.joint[h.moves].codes.read(mut b)?
@@ -375,7 +406,7 @@ priv fn half(v: i64) -> i64 {
 /// The middle of four movements, in steps of half a point of colour.
 priv fn quarter(sum: i64) -> i64 {
     let m = sum.abs()
-    let r = (m >> 3) * 2 + [0i64, 0, 1, 1, 1, 1, 1, 2][(m & 7).to_u64()]
+    let r = (m >> 4) * 2 + [0i64, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2][(m & 15).to_u64()]
     if sum < 0 { -r } else { r }
 }
 
@@ -427,14 +458,14 @@ fn Decoder.numbers(mut x: Decoder, table: u64, mut b: Bits, first: u64, order: [
         if code < escape {
             let v = taken(r.values[code]); last = v.0; run = v.1; level = v.2
             if b.flag() { level = -level }
-        } else if !(x.version is .V1) && b.flag() {
+        } else if !x.is_plain() && b.flag() {
             // A larger number.
             let c = r.codes.read(mut b)?
             if c >= escape { fail bad("an escape has an escape in it") }
             let v = taken(r.values[c]); last = v.0; run = v.1; level = v.2
             level += r.most[last * 64 + run].to_i64()
             if b.flag() { level = -level }
-        } else if !(x.version is .V1) && b.flag() {
+        } else if !x.is_plain() && b.flag() {
             // More zeros.
             let c = r.codes.read(mut b)?
             if c >= escape { fail bad("an escape has an escape in it") }
@@ -449,9 +480,12 @@ fn Decoder.numbers(mut x: Decoder, table: u64, mut b: Bits, first: u64, order: [
             level = b.read(x.sizes.level).to_i64()
             if is_less { level = -level }
         } else {
+            let is_long = x.is_late && b.flag()
             last = b.read(1)
             run = b.read(6)
-            level = b.read(8).to_u8().to_i8().to_i64()
+            let bits: u64 = if !x.is_late { 8 } else if is_long { 11 } else { 7 }
+            let v = b.read(bits).to_i64()
+            level = if v >> (bits - 1).to_i64() == 1 { v - (1i64 << bits.to_i64()) } else { v }
         }
         at += run
         if at >= order.len() { fail bad("a block has too many numbers") }

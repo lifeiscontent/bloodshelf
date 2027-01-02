@@ -141,6 +141,7 @@ priv fn starts_picture_group(format: [u8], d: [u8]) -> bool {
     let name = four(format, 16)
     match avi_picture_codec(name) {
         "msmpeg4" => return wmv.is_whole(microsoft_version(name), d),
+        "vp6" => return vp6.is_whole(d),
         "wmv3" => return wmv.vc_is_whole(format[40..], false, d),
         "vc1" => return wmv.vc_is_whole(format[40..], true, d),
         _ => {},
@@ -154,9 +155,10 @@ priv fn starts_picture_group(format: [u8], d: [u8]) -> bool {
 /// The codec of the pictures of an AVI file. The result is empty for one that the server does not know.
 priv fn avi_picture_codec(name: str) -> str {
     match name {
-        "XVID" | "DIVX" | "DX50" | "FMP4" | "MP4V" | "MP4S" | "M4S2" | "XVIX" | "3IV2" | "RMP4" | "ZMP4" | "SIPP" | "BLZ0" | "DXGM" | "H263" | "U263" | "X263" => "mpeg4",
+        "XVID" | "DIVX" | "DX50" | "FMP4" | "MP4V" | "MP4S" | "M4S2" | "XVIX" | "3IV2" | "RMP4" | "ZMP4" | "SIPP" | "BLZ0" | "DXGM" => "mpeg4",
         "MPG2" | "MPEG" | "MPG1" | "MMES" | "DVR." | "M2V1" | "M1V1" => "mpeg2",
-        "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" | "WMV1" | "WMV2" => "msmpeg4",
+        "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" | "WMV1" | "WMV2" | "FLV1" | "H263" | "S263" | "U263" | "X263" => "msmpeg4",
+        "VP60" | "VP61" | "VP62" | "VP6F" | "FLV4" => "vp6",
         "WMV3" => "wmv3",
         "WVC1" | "WMVA" => "vc1",
         "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",

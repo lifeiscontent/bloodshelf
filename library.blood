@@ -174,14 +174,14 @@ priv enum FileClass { Direct, Segmented, Unsupported, Other }
 
 priv fn classify(name: str) -> FileClass {
     let n = std.text.ascii_lower_str(name)
-    if n.ends_with(".mp4") || n.ends_with(".m4v") || n.ends_with(".mov") || n.ends_with(".3gp") { return .Direct }
+    if n.ends_with(".mp4") || n.ends_with(".m4v") || n.ends_with(".mov") || n.ends_with(".3gp") || n.ends_with(".3g2") || n.ends_with(".f4v") { return .Direct }
     if n.ends_with(".mkv") || n.ends_with(".webm") || needs_reel(n) { return .Segmented }
     if UNKNOWN_FILMS.any({ end => n.ends_with(end) }) { return .Unsupported }
     .Other
 }
 
 /// Films that the server cannot open. The owner sees them in the list of problems.
-priv const UNKNOWN_FILMS: [str; 9] = [".flv", ".f4v", ".ogv", ".ogm", ".rm", ".rmvb", ".wtv", ".dvr-ms", ".iso"]
+priv const UNKNOWN_FILMS: [str; 7] = [".ogv", ".ogm", ".rm", ".rmvb", ".wtv", ".dvr-ms", ".iso"]
 
 priv fn stem(name: str) -> str {
     let end = name.len()
@@ -346,7 +346,7 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
     let items = sql"""
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
-        NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
+        NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp' OR path LIKE '%.3g2' OR path LIKE '%.f4v') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
         COALESCE(NULLIF(o.name, ''), e.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
         COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age, items.home, items.turn
         FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person

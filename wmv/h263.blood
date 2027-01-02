@@ -1,0 +1,217 @@
+/// Decodes H.263, which old phones have in 3GP files, and the version of Sorenson in Flash films (Spark). The MPEG-4 of
+/// Microsoft started from it, thus most of the work is in `ms.blood`. See ITU-T H.263 and the file format of Flash Video.
+namespace wmv
+
+/// The blocks of colour that are not empty, in a complete picture. The last one fills a hole.
+const WHOLE_KINDS_263: [u32; 9] = [1 << 27 | 1, 3 << 27 | 1, 3 << 27 | 2, 3 << 27 | 3, 4 << 27 | 1, 6 << 27 | 1, 6 << 27 | 2, 6 << 27 | 3, 9 << 27 | 1]
+priv const PHONE_SIZES: [(u64, u64); 6] = [(0, 0), (128, 96), (176, 144), (352, 288), (704, 576), (1408, 1152)]
+priv const FLASH_SIZES: [(u64, u64); 7] = [(0, 0), (0, 0), (352, 288), (176, 144), (128, 96), (320, 240), (160, 120)]
+priv const CHANGES: [i64; 4] = [-1, -2, 1, 2]
+
+/// The start of a picture.
+@derive(Copy)
+struct Lead { width: u64, height: u64, is_whole: bool, is_spare: bool, quality: i64, rounds_down: bool, is_late: bool, has_clock: bool, is_far: bool, is_cut: bool, is_long: bool }
+
+priv fn flash_lead(mut b: Bits) -> Lead fails { Error } {
+    if b.read(17) != 1 { fail bad("the picture has no start") }
+    let form = b.read(5)
+    if form > 1 { fail bad("the picture has a kind that does not exist") }
+    b.at += 8
+    let size = b.read(3)
+    let (width, height) = match size { 0 => (b.read(8), b.read(8)), 1 => (b.read(16), b.read(16)), 7 => fail bad("the size of the picture is not possible"), _ => FLASH_SIZES[size] }
+    let kind = b.read(2)
+    // One bit tells an old player to smooth the picture.
+    b.at += 1
+    let quality = b.read(5).to_i64()
+    Lead { width, height, is_whole: kind == 0, is_spare: kind == 2, quality, rounds_down: false, is_late: form == 1, has_clock: false, is_far: false, is_cut: false, is_long: false }
+}
+
+/// A short header tells only some facts. The other ones stay as they were in `before`, and the width is then 0.
+priv fn phone_lead(mut b: Bits, before: Option<Lead>) -> Lead fails { Error } {
+    if b.read(22) != 32 { fail bad("the picture has no start") }
+    b.at += 8
+    if b.read(2) != 2 { fail bad("the picture has no start") }
+    b.at += 3
+    let size = b.read(3)
+    let l = Lead { width: 0, height: 0, is_whole: false, is_spare: false, quality: 0, rounds_down: false, is_late: false, has_clock: false, is_far: false, is_cut: false, is_long: false }
+    if size != 7 {
+        if size == 0 || size > 5 { fail bad("the size of the picture is not possible") }
+        l.width = PHONE_SIZES[size].0
+        l.height = PHONE_SIZES[size].1
+        l.is_whole = !b.flag()
+        l.is_long = b.flag()
+        let extras = b.read(3)
+        if extras != 0 { fail bad("the server does not know this kind of H.263") }
+        l.quality = b.read(5).to_i64()
+        if b.flag() { b.at += 2 }
+        return l
+    }
+    let is_full = b.read(3) == 1
+    let form: u64 = 0
+    if is_full {
+        form = b.read(3)
+        l.has_clock = b.flag()
+        l.is_far = b.flag()
+        let extras = b.read(4)
+        l.is_cut = b.flag()
+        extras += b.read(4)
+        b.at += 4
+        if extras != 0 { fail bad("the server does not know this kind of H.263") }
+    } else if before is .Some(a) { l.has_clock = a.has_clock; l.is_far = a.is_far; l.is_cut = a.is_cut }
+    let kind = b.read(3)
+    if kind > 1 || b.read(2) != 0 { fail bad("the server does not know this kind of H.263") }
+    l.is_whole = kind == 0
+    l.rounds_down = b.flag()
+    b.at += 3
+    if b.flag() { b.at += 2 }
+    if form == 6 {
+        let shape = b.read(4)
+        l.width = (b.read(9) + 1) * 4
+        b.at += 1
+        l.height = b.read(9) * 4
+        if shape == 15 { b.at += 16 }
+    } else if form > 0 && form < 6 { l.width = PHONE_SIZES[form].0; l.height = PHONE_SIZES[form].1 } else if is_full { fail bad("the size of the picture is not possible") }
+    if l.has_clock { b.at += if is_full { 10 } else { 2 } }
+    // The movements can have a limit, which a decoder does not need.
+    if is_full && l.is_far && !b.flag() { b.at += 1 }
+    if is_full && l.is_cut && b.read(2) != 0 { fail bad("the server does not know this kind of H.263") }
+    l.quality = b.read(5).to_i64()
+    l
+}
+
+fn lead_of(version: Old, mut b: Bits, before: Option<Lead> = .None) -> Lead fails { Error } {
+    let l = if version is .Spark { flash_lead(mut b)? } else { phone_lead(mut b, before)? }
+    while b.left() > 0 && b.flag() { b.at += 8 }
+    if l.quality == 0 { fail bad("the header of the picture is damaged") }
+    l
+}
+
+/// The size of the picture in the header of Spark.
+pub fn spark_size(d: [u8]) -> (u64, u64) fails { Error } {
+    let b = Bits { d: d.to_vec(), at: 0 }
+    let l = lead_of(.Spark, mut b)?
+    if l.width == 0 || l.height == 0 { fail bad("the header of the picture is damaged") }
+    (l.width, l.height)
+}
+
+/// The size of H.263 is in the pictures. It can change, and the file can tell a different one. The result is a decoder for the
+/// picture `d`.
+pub fn Decoder.fitting(move x: Decoder, d: [u8]) -> Decoder {
+    if !(x.version is .H263 | .Spark) { return x }
+    let b = Bits { d: d.to_vec(), at: 0 }
+    let lead: Option<Lead> = try lead_of(x.version, mut b, x.lead)
+    let .Some(l) = lead else { return x }
+    if !l.is_whole || l.width == 0 || l.height == 0 || l.width == x.width && l.height == x.height { return x }
+    let made: Option<Decoder> = try Decoder.new(x.version, l.width, l.height)
+    if move made is .Some(now) { now } else { x }
+}
+
+/// The width and the height of the pictures.
+pub fn Decoder.size(x: Decoder) -> (u64, u64) { (x.width, x.height) }
+
+fn Decoder.head_263(mut x: Decoder, mut b: Bits) -> OldHead fails { Error } {
+    let l = lead_of(x.version, mut b, x.lead)?
+    if (x.version is .Spark || l.width > 0) && (l.width != x.width || l.height != x.height) { fail bad("the size of the picture changed") }
+    if !l.is_whole && !x.has_picture { fail bad("the first picture is absent") }
+    x.slice = x.down
+    x.start = 0
+    if l.is_cut { b.at += 2 + place_bits(x.across * x.down) }
+    x.quality = l.quality
+    x.is_late = l.is_late
+    x.lead = .Some(l)
+    x.is_spare = l.is_spare
+    let h = OldHead.new(l.is_whole, l.quality)
+    h.rounds_down = l.rounds_down
+    h
+}
+
+/// A group of blocks can have a header. The movements before it then do not count.
+fn Decoder.group(mut x: Decoder, y: u64, mut b: Bits) {
+    if x.lead is .Some(l) && l.is_cut { return }
+    let (at, zeros) = (b.at, 0u64)
+    while zeros < 24 && b.left() > 0 && !b.flag() { zeros += 1 }
+    if zeros < 16 || zeros > 23 { b.at = at; return }
+    b.at += 7
+    x.quality = std.num.max(b.read(5).to_i64(), 1)
+    x.start = y * x.across
+}
+
+/// The size of the number of a macroblock.
+priv fn place_bits(count: u64) -> u64 { if count <= 48 { 6 } else if count <= 99 { 7 } else if count <= 396 { 9 } else if count <= 1584 { 11 } else if count <= 6336 { 13 } else { 14 } }
+
+/// A slice can start before each macroblock.
+fn Decoder.cut(mut x: Decoder, place: u64, mut b: Bits) fails { Error } {
+    let .Some(l) = x.lead else { return }
+    if !l.is_cut || place == 0 || b.look() >> 16 != 0 { return }
+    while b.left() > 0 && !b.flag() { }
+    let count = x.across * x.down
+    b.at += 1
+    if b.read(place_bits(count)) != place { fail bad("a part of the picture is absent") }
+    if count > 1583 { b.at += 1 }
+    x.quality = std.num.max(b.read(5).to_i64(), 1)
+    b.at += 3
+    x.start = place
+}
+
+/// Reads a movement that can leave the picture. Its codes are the usual ones, but it goes back only at a larger distance.
+fn Decoder.long_move(x: Decoder, guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
+    let (across, down) = (x.old_moves.read(mut b)?.to_i64() - 32, x.old_moves.read(mut b)?.to_i64() - 32)
+    (long_step(guess.0, across), long_step(guess.1, down))
+}
+
+priv fn long_step(guess: i64, step: i64) -> i64 {
+    let v = guess + step
+    if guess < -31 && v < -63 { v + 64 } else if guess > 32 && v > 63 { v - 64 } else { v }
+}
+
+/// Reads a movement that has its own codes and no limit.
+priv fn far_move(guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
+    let (across, down) = (far_step(mut b)?, far_step(mut b)?)
+    // One more bit keeps the code of two such steps different from the start of a picture.
+    if across == 1 && down == 1 { b.at += 1 }
+    (guess.0 + across, guess.1 + down)
+}
+
+priv fn far_step(mut b: Bits) -> i64 fails { Error } {
+    if b.flag() { return 0 }
+    let code = 2 + b.read(1)
+    while b.flag() {
+        code = code * 2 + b.read(1)
+        if code >= 32768 { fail bad("a movement is too long") }
+    }
+    let size = (code / 2).to_i64()
+    if code % 2 == 1 { -size } else { size }
+}
+
+fn Decoder.macroblock_263(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) fails { Error } {
+    let code: u64 = 20
+    while code == 20 {
+        if !h.is_whole && b.flag() { return }
+        code = if h.is_whole { x.whole_kinds.read(mut b)? + 12 } else { x.kinds.read(mut b)? }
+        if b.left() <= 0 { fail bad("the picture is cut short") }
+    }
+    let (kind, is_whole) = (code / 4, code >= 12)
+    let light = x.old_blocks.read(mut b)?
+    let blocks = (if is_whole { light } else { 15 - light }) << 2 | code & 3
+    if kind == 1 || kind == 4 { x.quality = std.num.clamp(x.quality + CHANGES[b.read(2)], 1, 31) }
+    if !is_whole {
+        let count: u64 = if kind == 2 { 4 } else { 1 }
+        let (is_far, is_long) = if x.lead is .Some(l) { (l.is_far, l.is_long) } else { (false, false) }
+        for n in 0..count {
+            let guess = x.guess(at, y, n)
+            let m = if is_far { far_move(guess, mut b)? } else if is_long { x.long_move(guess, mut b)? } else { x.move_of(h, guess, mut b)? }
+            if count == 1 { for i in 0..4u64 { x.moves[x.spot(at, y, i)] = m } } else { x.moves[x.spot(at, y, n)] = m }
+        }
+        x.carry(at, y, count, h.rounds_down)
+    }
+    for n in 0..6u64 {
+        let has = blocks >> (5 - n) & 1 == 1
+        if !is_whole && !has { continue }
+        let block: [i64; 64] = [0; 64]
+        let average = if is_whole { b.read(8).to_i64() } else { 0 }
+        if has { let _ = x.numbers(4, mut b, if is_whole { 1 } else { 0 }, ZIGZAG, is_whole, mut block)? }
+        for i in 0..64u64 { block[i] = scaled(block[i], x.quality) }
+        if is_whole { block[0] = if average == 255 { 1024 } else { average * 8 } }
+        x.put(at, y, n, block, !is_whole)
+    }
+}

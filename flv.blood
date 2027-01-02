@@ -1,0 +1,183 @@
+/// Reads Flash films (FLV). Such a file is a list of small parts, each with its time in milliseconds: a picture, some
+/// sound, or facts. See "Adobe Flash Video File Format Specification", version 10.1, and its extension "Enhanced RTMP".
+namespace bloodshelf
+
+/// One part of the pictures or of the sound: where it is, and its time.
+@derive(Copy)
+priv struct FlvPart { at: u64, size: u64, time: i64, key: bool }
+
+priv struct Flv {
+    /// The codec of the pictures, such as `avc1`, and the facts for its decoder.
+    picture: str = "", config: Vec<u8> = [], pictures: Vec<FlvPart> = [], crop: u8 = 0
+    /// The first byte of the sound tells its format.
+    sound: Option<u8> = .None, sound_config: Vec<u8> = [], sounds: Vec<FlvPart> = []
+}
+
+priv fn short_time(d: [u8], at: u64) -> i64 {
+    let v = (d[at].to_u64() << 16 | d[at + 1].to_u64() << 8 | d[at + 2].to_u64()).to_i64()
+    if v >= 1 << 23 { v - (1 << 24) } else { v }
+}
+
+/// Keeps one part. `d` has its first bytes, `at` is its place in the file, and `size` its full size.
+fn Flv.take_picture(mut f: Flv, d: [u8], config: [u8], at: u64, size: u64, time: i64) {
+    if d.is_empty() { return }
+    let key = d[0] >> 4 & 7 == 1
+    // A command for the player has no picture.
+    if d[0] >> 4 & 7 == 5 { return }
+    let (name, kind, skip, shift): (str, u64, u64, i64) = if d[0] & 0x80 != 0 {
+        if d.len() < 8 { return }
+        let (form, name) = ((d[0] & 15).to_u64(), std.text.ascii_lower_str(four(d, 1)))
+        let moves = form == 1 && name != "av01"
+        (name, if form == 0 { 0 } else if form == 1 || form == 3 { 1 } else { 2 }, if moves { 8 } else { 5 }, if moves { short_time(d, 5) } else { 0 })
+    } else {
+        match d[0] & 15 {
+            2 => ("flv1", 1, 1, 0),
+            // The pictures of VP6 can have a mask after them. The server does not use it.
+            4 => ("vp6f", 1, 2, 0),
+            5 => ("vp6a", 1, 5, 0),
+            7 | 12 => if d.len() < 5 { return } else { (if d[0] & 15 == 7 { "avc1" } else { "hvc1" }, d[1].to_u64(), 5, short_time(d, 2)) },
+            _ => return,
+        }
+    }
+    if size <= skip { return }
+    if kind == 0 {
+        // The pictures after a change of their form would need a second track.
+        if f.config.is_empty() { f.picture = name; f.config = config[skip..].to_vec() }
+        return
+    }
+    if kind != 1 { return }
+    // For VP6: how much of the last macroblocks is not in the picture.
+    if f.pictures.is_empty() && name.starts_with("vp6") { f.crop = d[1] }
+    if f.picture.is_empty() { f.picture = name.clone() }
+    if f.picture == name { f.pictures.push(FlvPart { at: at + skip, size: size - skip, time: time + shift, key }) }
+}
+
+fn Flv.take_sound(mut f: Flv, d: [u8], config: [u8], at: u64, size: u64, time: i64) {
+    if d.len() < 2 { return }
+    if f.sound is .Some(s) && s >> 4 != d[0] >> 4 { return }
+    f.sound = .Some(d[0])
+    let is_aac = d[0] >> 4 == 10
+    if is_aac && d[1] == 0 { if f.sound_config.is_empty() { f.sound_config = config[2..].to_vec() }; return }
+    let skip: u64 = if is_aac { 2 } else { 1 }
+    if size > skip { f.sounds.push(FlvPart { at: at + skip, size: size - skip, time, key: true }) }
+}
+
+priv fn read_flv(mut t: Tape) -> Flv needs { remux.Source } fails { BadMedia } {
+    let f = Flv {}
+    let at = std.num.max(std.bytes.load_u32_be(t.bytes(0, 9)?, 5).to_u64(), 9) + 4
+    while at + 11 <= t.size {
+        let h = t.bytes(at, 11)?
+        let size = h[1].to_u64() << 16 | h[2].to_u64() << 8 | h[3].to_u64()
+        let time = (h[7].to_u64() << 24 | h[4].to_u64() << 16 | h[5].to_u64() << 8 | h[6].to_u64()).to_u32().to_i32().to_i64()
+        // The recording can stop in the middle of a part.
+        if size > t.size - at - 11 { break }
+        let from = t.reach(at + 11, std.num.min(size, 16))?
+        let d = t.window[from..from + std.num.min(size, 16)].to_vec()
+        // Only the facts for the decoder are necessary in full.
+        let is_config = size < 65_536 && d.len() > 1 && (h[0] == 9 && (d[0] & 0x8f == 0x80 || d[0] & 15 is 7 | 12 && d[1] == 0) || h[0] == 8 && d[1] == 0)
+        let config: Vec<u8> = if is_config { t.bytes(at + 11, size)? } else { Vec.filled(16, 0) }
+        if h[0] == 9 { f.take_picture(d, config, at + 11, size, time) } else if h[0] == 8 { f.take_sound(d, config, at + 11, size, time) } else if h[0] & 31 != 18 && h[0] & 31 != 15 {
+            if f.pictures.is_empty() { fail bad_reel("the Flash file is damaged") }
+            break
+        }
+        at += 11 + size + 4
+    }
+    f
+}
+
+priv fn Strip.fill(mut s: Strip, parts: [FlvPart]) {
+    for p in parts {
+        s.runs.push(Run { from: s.size, at: p.at })
+        s.clips.push(Clip { from: s.size, size: p.size, at: p.time * s.rate / 1000, key: p.key })
+        s.size += p.size
+    }
+}
+
+priv fn flv_pictures(mut t: Tape, f: Flv) -> Strip needs { remux.Source } fails { BadMedia } {
+    let first = f.pictures[0]
+    let d = t.bytes(first.at, std.num.min(first.size, 64))?
+    let (entry, width, height): (Vec<u8>, u64, u64) = match f.picture {
+        "avc1" => {
+            let found: Option<avchead.Config> = try avchead.parse(f.config)
+            let .Some(c) = found else { fail bad_reel("the header of H.264 is damaged") }
+            (picture_entry("avc1", c.width, c.height, [mp4_box("avcC", [f.config.clone()])]), c.width, c.height)
+        },
+        "hvc1" => {
+            let sets: Vec<Vec<u8>> = [f.config[from..to].to_vec() for (from, to) in hevc_sets(f.config)]
+            let .Some((_, w, h)) = hevc_config(sets) else { fail bad_reel("the header of HEVC is damaged") }
+            (picture_entry("hvc1", w, h, [mp4_box("hvcC", [f.config.clone()])]), w, h)
+        },
+        "flv1" => {
+            let (w, h) = wmv.spark_size(d) catch { wmv.Error { reason } => fail bad_reel(reason) }
+            (old_picture_entry("msmpeg4", "FLV1", [], w, h), w, h)
+        },
+        "vp6f" | "vp6a" => {
+            let (w, h) = vp6.size_of(d) catch { vp6.Error { reason } => fail bad_reel(reason) }
+            let (wide, high) = (w - (f.crop >> 4).to_u64(), h - (f.crop & 15).to_u64())
+            (old_picture_entry("vp6", "VP6F", [], wide, high), wide, high)
+        },
+        _ => fail bad_reel("the server does not know the pictures of type ${f.picture}"),
+    }
+    let count = f.pictures.len()
+    let strip = Strip { is_video: true, entry, rate: 1000, width, height, last: 40 }
+    if count > 1 { strip.last = std.num.max((f.pictures[count - 1].time - first.time) / (count - 1).to_i64(), 1) }
+    strip.fill(f.pictures)
+    if !strip.clips.any({ c => c.key }) { strip.clips[0].key = true }
+    strip
+}
+
+/// The result is `None` for a sound that the server does not know. The pictures then play without sound.
+priv fn flv_sound(mut t: Tape, f: Flv) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
+    let form = f.sound?
+    let (kind, channels) = (form >> 4, if form & 1 == 1 { 2u64 } else { 1u64 })
+    let rate = [5512u64, 11025, 22050, 44100][(form >> 2 & 3).to_u64()]
+    let strip = Strip { is_video: false, entry: [], rate: rate.to_i64() }
+    if kind == 2 || kind == 14 {
+        strip.fill(f.sounds)
+        let cutter = Cutter { kind: .Mpeg }
+        for p in f.sounds {
+            let from = t.reach(p.at, p.size)?
+            cutter.take(t.window[from..from + p.size], .Some(p.time * REEL_CLOCK / 1000))
+        }
+        return cut_strip(move cutter, move strip)
+    }
+    let bits: u64 = if form & 2 == 2 { 16 } else { 8 }
+    match kind {
+        0 | 3 => strip.entry = sound_entry(if bits == 8 { "raw " } else { "sowt" }, channels, bits, rate, []),
+        1 => strip.entry = sound_entry("swfa", channels, 16, rate, []),
+        7 | 8 => { strip.rate = 8000; strip.entry = sound_entry(if kind == 7 { "alaw" } else { "ulaw" }, channels, 16, 8000, []) },
+        10 => {
+            let (speed, sides) = aac_core(f.sound_config)?
+            strip.rate = speed.to_i64()
+            strip.entry = sound_entry("mp4a", sides, 16, speed, [mpeg_box(0x40, false, f.sound_config)])
+        },
+        _ => return .None,
+    }
+    strip.fill(f.sounds)
+    let old = OldWave { kind: .Flash, channels, block: 1 }
+    let now = if strip.clips.is_empty() { 0i64 } else { strip.clips[0].at }
+    for n in 0..strip.clips.len() {
+        let size = strip.clips[n].size
+        let long: u64 = match kind {
+            10 => 1024,
+            1 => { let from = t.reach(f.sounds[n].at, 1)?; old.flash_samples(t.window[from], size) },
+            7 | 8 => size / channels,
+            _ => size / (channels * bits / 8),
+        }
+        // The times count milliseconds. The parts follow each other if none is absent.
+        if (strip.clips[n].at - now).abs() > strip.rate / 20 { now = strip.clips[n].at }
+        strip.clips[n].at = now
+        now += long.to_i64()
+        strip.last = long.to_i64()
+    }
+    .Some(strip)
+}
+
+/// Makes the tracks of a Flash film.
+priv fn index_flv(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let f = read_flv(mut t)?
+    if f.pictures.is_empty() { fail bad_reel("no pictures") }
+    let out: Vec<Strip> = [flv_pictures(mut t, f)?]
+    if flv_sound(mut t, f)? is .Some(made) { out.push(made) }
+    out
+}

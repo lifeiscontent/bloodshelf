@@ -1,0 +1,566 @@
+/// Decodes VP6, which most Flash films from 2005 to 2010 have. See "VP6 Bitstream & Decoder Specification" of On2.
+///
+/// A picture is complete, or it changes one of two old pictures: the one before it, or the golden one, which stays for longer.
+/// It has macroblocks of 16 x 16 points: four blocks of light and two blocks of colour. The chances of the codes change from
+/// picture to picture.
+namespace vp6
+
+/// The kinds of macroblocks. `Same` has no movement, `New` has its own one, and `First` and `Second` use the movement of a
+/// macroblock near it. The last four use the golden picture.
+priv const SAME: u64 = 0
+priv const WHOLE: u64 = 1
+priv const NEW: u64 = 2
+priv const FIRST: u64 = 3
+priv const SECOND: u64 = 4
+priv const GOLD_SAME: u64 = 5
+priv const GOLD_NEW: u64 = 6
+priv const FOUR: u64 = 7
+priv const GOLD_FIRST: u64 = 8
+
+/// Where a macroblock takes its points from.
+@derive(Copy, Eq)
+priv enum Base { Nothing, Itself, Last, Golden }
+
+priv const NEAR: [(i64, i64); 12] = [(0, -1), (-1, 0), (-1, -1), (1, -1), (0, -2), (-2, 0), (-2, -1), (-1, -2), (1, -2), (2, -1), (-2, -2), (2, -2)]
+priv const GROUPS: [u64; 64] = [
+    0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+]
+priv const FIRST_PLACES: [u64; 16] = [1, 2, 5, 11, 13, 16, 20, 22, 27, 29, 35, 37, 43, 49, 54, 58]
+/// The group of each place for a picture with lines of two moments.
+priv const LACED_PLACES: [u64; 64] = [
+    0, 1, 0, 1, 1, 2, 5, 3, 2, 2, 2, 2, 4, 7, 8, 10,
+    9, 7, 5, 4, 2, 3, 5, 6, 8, 9, 11, 12, 13, 12, 11, 10,
+    9, 7, 5, 4, 6, 7, 9, 11, 12, 12, 13, 13, 14, 12, 11, 9,
+    7, 9, 11, 12, 14, 14, 14, 15, 13, 11, 13, 15, 15, 15, 15, 15,
+]
+/// The chances of the bits of a large number, from the highest bit.
+priv const LARGE: [(i64, [u64; 11], u64); 6] = [
+    (5, [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1),
+    (7, [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2),
+    (11, [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0], 3),
+    (19, [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0], 4),
+    (35, [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0], 5),
+    (67, [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129], 11),
+]
+
+/// The chances for one direction of a movement.
+priv struct Steps { is_long: u64, sign: u64, short: Vec<u64>, bits: Vec<u64> }
+
+/// The average of a block near this one, and its base. `has` tells if its average has its own number.
+@derive(Copy)
+priv struct Edge { base: Base, average: i64, has: bool }
+
+@derive(Copy)
+priv enum Packing { Together, Apart, Huffman }
+
+/// Where the numbers of the blocks are: after the movements, or in a part of their own.
+priv struct Numbers {
+    packing: Packing, bools: Bools, bits: Bits
+    averages: Vec<Tree> = [], others: Vec<Tree> = [], zeros: Vec<Tree> = []
+    /// How many of the next blocks have no average, and no other numbers.
+    empty: Vec<u64> = [0, 0, 0, 0]
+}
+
+pub struct Decoder {
+    /// The number of macroblocks.
+    across: u64, down: u64
+    version: u64
+    is_simple: bool
+    now: Vec<Plane>, last: Vec<Plane>, golden: Vec<Plane>
+    has_picture: bool
+    /// Why the last picture is not complete.
+    pub trouble: str
+    filter: Filter, softens: bool
+    averages: Vec<u64>, others: Vec<u64>, zeros: Vec<u64>, groups: Vec<u64>, order: Vec<u64>
+    /// The chances of the averages with the blocks near them.
+    near_averages: Vec<u64>
+    counts: Vec<i64>
+    steps: Vec<Steps>
+    /// How many places come in the order before one that is after the tenth.
+    short: u64,
+    /// With lines of two moments, each macroblock tells if its blocks of light have every second line. `lace` is the chance
+    /// that they have all lines, and `has_lace` is the answer of the last macroblock.
+    is_laced: bool, lace: u64, has_lace: bool,
+    kinds: Vec<u64>, moves: Vec<(i64, i64)>
+    above: Vec<Vec<Edge>>, left: Vec<Edge>
+    /// The last average of each plane and each base.
+    before: Vec<i64>
+}
+
+priv fn planes(across: u64, down: u64) -> Vec<Plane> {
+    [Plane { wide: across * (if p == 0 { 16 } else { 8 }), high: down * (if p == 0 { 16 } else { 8 }), d: Vec.filled(across * down * (if p == 0 { 256 } else { 64 }), if p == 0 { 0 } else { 128 }) } for p in 0..3u64]
+}
+
+/// Tells if a picture needs no other picture.
+pub fn is_whole(d: [u8]) -> bool { !d.is_empty() && d[0] < 128 }
+
+/// The size of a complete picture in its header, in points. Both sides are multiples of 16.
+pub fn size_of(d: [u8]) -> (u64, u64) fails { Error } {
+    if d.len() < 8 || !is_whole(d) { fail bad("the picture has no header") }
+    let at: u64 = if d[0] & 1 == 1 || d[1] & 6 == 0 { 4 } else { 2 }
+    if d[1] >> 3 > 8 || d[at] == 0 || d[at + 1] == 0 { fail bad("the header of the picture is damaged") }
+    (d[at + 1].to_u64() * 16, d[at].to_u64() * 16)
+}
+
+pub fn Decoder.new() -> Decoder {
+    Decoder {
+        across: 0, down: 0, short: 0, is_laced: false, lace: 128, has_lace: false, version: 0, is_simple: true, now: [], last: [], golden: [], has_picture: false, trouble: "",
+        filter: Filter { limit: 0, way: .Soft, most: 0, least: 0, set: 16, rise: 0 }, softens: true,
+        averages: [], others: [], zeros: [], groups: [], order: [], near_averages: [], counts: [], steps: [], kinds: [], moves: [], above: [], left: [], before: [],
+    }
+}
+
+/// The width and the height of the pictures.
+pub fn Decoder.size(x: Decoder) -> (u64, u64) { (x.across * 16, x.down * 16) }
+
+/// Decodes one picture. The result has the light, then the two colours with a quarter of the points.
+pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
+    if d.len() < 4 { fail bad("the picture is cut short") }
+    let (whole, quality, is_apart) = (is_whole(d), (d[0] >> 1 & 63).to_u64(), d[0] & 1 == 1)
+    let at: u64 = 1
+    if whole {
+        let (w, h) = size_of(d)?
+        x.is_laced = d[1] & 1 == 1
+        x.has_lace = false
+        x.filter.rise = 0
+        x.start(w / 16, h / 16)
+        x.version = (d[1] >> 3).to_u64()
+        x.is_simple = d[1] & 6 == 0
+        at = 2
+    } else if !x.has_picture { fail bad("the first picture is absent") }
+    let second: u64 = 0
+    if is_apart || x.is_simple {
+        second = d[at].to_u64() << 8 | d[at + 1].to_u64()
+        at += 2
+        if second < at || second >= d.len() { fail bad("the header of the picture is damaged") }
+    }
+    if whole { at += 4 }
+    let b = Bools.new(d[at..])
+    let keeps_golden = true
+    let tells_filter = !x.is_simple
+    if whole { let _ = b.read(2) } else {
+        keeps_golden = !b.flag()
+        if !x.is_simple {
+            x.softens = b.flag()
+            if x.softens { let _ = b.flag() }
+            tells_filter = x.version > 7 && b.flag()
+        }
+    }
+    if tells_filter {
+        if b.flag() {
+            x.filter.way = .Chosen
+            x.filter.least = b.read(5).to_i64() << (if x.version < 8 { 5 } else { 0 })
+            x.filter.most = 2i64 << b.read(3).to_i64()
+        } else { x.filter.way = if b.flag() { .Sharp } else { .Soft } }
+        x.filter.set = if x.version > 7 { b.read(4) } else { 16 }
+    }
+    x.filter.limit = if x.softens && !x.is_simple { EDGE_LIMITS[quality].to_i64() } else { 0 }
+    let is_huffman = b.flag()
+    if !whole { x.change_counts(mut b); x.change_steps(mut b) }
+    x.change_numbers(whole, mut b)
+    if x.is_laced { x.lace = b.read(8) }
+    let source = if second == 0 { Numbers { packing: .Together, bools: Bools.new([]), bits: Bits { d: [], at: 0 } } } else if is_huffman { x.huffman(d[second..]) } else { Numbers { packing: .Apart, bools: Bools.new(d[second..]), bits: Bits { d: [], at: 0 } } }
+    // After an error, the rest of the picture stays as it was two pictures before.
+    x.trouble = ""
+    try { x.macroblocks(whole, quality, mut source, mut b)? } catch { Error { reason } => { x.trouble = reason.clone() } }
+    if x.trouble != "" && !x.has_picture { fail bad(x.trouble) }
+    let old = std.mem.replace(mut x.last, [])
+    x.last = std.mem.replace(mut x.now, old)
+    if whole || !keeps_golden { for p in 0..3u64 { x.golden[p].d = x.last[p].d.clone() } }
+    x.has_picture = true
+    let out: Vec<u8> = Vec.with_capacity(x.across * x.down * 384)
+    for p in x.last { out.push_bytes(p.d) }
+    out
+}
+
+/// Makes all things new before a complete picture.
+priv fn Decoder.start(mut x: Decoder, across: u64, down: u64) {
+    if across != x.across || down != x.down {
+        x.across = across
+        x.down = down
+        x.now = planes(across, down)
+        x.last = planes(across, down)
+        x.golden = planes(across, down)
+        x.kinds = Vec.filled(across * down, WHOLE)
+        x.moves = Vec.filled(across * down, (0, 0))
+    }
+    x.averages = Vec.filled(22, 128)
+    x.others = Vec.filled(396, 128)
+    x.zeros = FIRST_ZEROS.to_vec()
+    x.groups = Vec.filled(64, 0)
+    for n in 1..64u64 { x.groups[n] = if x.is_laced { LACED_PLACES[n] } else { (FIRST_PLACES.find_index({ first => first > n }) ?? 16) - 1 } }
+    x.make_order()
+    x.counts = FIRST_KINDS.to_vec()
+    x.steps = [
+        Steps { is_long: 162, sign: 128, short: [225, 146, 172, 147, 214, 39, 156], bits: [247, 210, 135, 68, 138, 220, 239, 246] },
+        Steps { is_long: 164, sign: 128, short: [204, 170, 119, 235, 140, 230, 228], bits: [244, 184, 201, 44, 173, 221, 239, 253] },
+    ]
+}
+
+priv fn Decoder.make_order(mut x: Decoder) {
+    x.order = [0]
+    let places: Vec<u64> = [0]
+    for group in 0..16u64 { for n in 1..64u64 { if x.groups[n] == group { x.order.push(ZIGZAG[n].to_u64()); places.push(n) } } }
+    let most: u64 = 0
+    x.short = 0
+    for n in places { most = std.num.max(most, n); if most <= 10 { x.short += 1 } }
+}
+
+/// The old versions use only the first ten numbers of a block that ends near its start, although the place after them
+/// belongs to the same group. `at` is the place of the end.
+@inline
+priv fn Decoder.shorten(x: Decoder, at: u64, mut block: [i64; 64]) {
+    if x.version < 7 && at < x.short { block[ZIGZAG[10].to_u64()] = 0 }
+}
+
+/// The counts tell how often a kind of macroblock comes after another one. Each has one byte, and a change can pass its end.
+priv fn Decoder.change_counts(mut x: Decoder, mut b: Bools) {
+    for k in 0..3u64 {
+        if b.take(174) {
+            let set = b.read(4)
+            for n in 0..20u64 { x.counts[k * 20 + n] = KIND_SETS[(k * 16 + set) * 20 + n].to_i64() }
+        }
+        if !b.take(254) { continue }
+        for n in 0..20u64 {
+            if !b.take(205) { continue }
+            let is_less = b.flag()
+            let size: i64 = if !b.take(171) { if b.take(83) { 4 } else { 8 } } else if b.take(199) { b.read(7).to_i64() * 4 } else if b.take(140) { 12 } else if b.take(125) { 16 } else if b.take(104) { 20 } else { 24 }
+            x.counts[k * 20 + n] = x.counts[k * 20 + n] + (if is_less { -size } else { size }) & 255
+        }
+    }
+}
+
+priv fn Decoder.change_steps(mut x: Decoder, mut b: Bools) {
+    for n in 0..2u64 {
+        if b.take([237u64, 231][n]) { x.steps[n].is_long = b.chance() }
+        if b.take([246u64, 243][n]) { x.steps[n].sign = b.chance() }
+    }
+    for n in 0..2u64 {
+        for i in 0..7u64 { if b.take(if i == 0 { [253u64, 245][n] } else if i == 1 { 253 } else { 254 }) { x.steps[n].short[i] = b.chance() } }
+    }
+    for n in 0..2u64 {
+        let changes: [u64; 8] = if n == 0 { [254, 254, 254, 254, 254, 250, 250, 252] } else { [254, 254, 254, 254, 254, 251, 251, 254] }
+        for i in 0..8u64 { if b.take(changes[i]) { x.steps[n].bits[i] = b.chance() } }
+    }
+}
+
+/// In a complete picture, a chance that does not change is the last new one for the same node.
+priv fn Decoder.change_numbers(mut x: Decoder, whole: bool, mut b: Bools) {
+    let usual: [u64; 11] = [128; 11]
+    for n in 0..22u64 {
+        if b.take(AVERAGE_CHANGES[n]) { usual[n % 11] = b.chance(); x.averages[n] = usual[n % 11] } else if whole { x.averages[n] = usual[n % 11] }
+    }
+    if b.flag() {
+        for n in 1..64u64 { if b.take(PLACE_CHANGES[n]) { x.groups[n] = b.read(4) } }
+        x.make_order()
+    }
+    for n in 0..28u64 { if b.take(ZERO_CHANGES[n]) { x.zeros[n] = b.chance() } }
+    for n in 0..396u64 {
+        if b.take(NUMBER_CHANGES[n]) { usual[n % 11] = b.chance(); x.others[n] = usual[n % 11] } else if whole { x.others[n] = usual[n % 11] }
+    }
+    x.near_averages = []
+    for plane in 0..2u64 {
+        for near in 0..3u64 {
+            for n in 0..11u64 {
+                let v = x.averages[plane * 11 + n]
+                x.near_averages.push(if n >= 5 { v } else {
+                    let (factor, more) = (AVERAGE_LINES[n * 6 + near * 2], AVERAGE_LINES[n * 6 + near * 2 + 1])
+                    std.num.clamp((v.to_i64() * factor + 128 >> 8) + more, 1, 255).to_u64()
+                })
+            }
+        }
+    }
+}
+
+/// The Huffman codes come from the same chances.
+priv fn Decoder.huffman(x: Decoder, d: [u8]) -> Numbers {
+    let others: Vec<Tree> = []
+    for plane in 0..2u64 { for size in 0..3u64 { for group in 0..4u64 {
+        let from = (size * 12 + plane * 6 + group) * 11
+        others.push(Tree.new(number_weights(x.others[from..from + 11])))
+    } } }
+    Numbers {
+        packing: .Huffman, bools: Bools.new([]), bits: Bits { d: d.to_vec(), at: 0 }, averages: [Tree.new(number_weights(x.averages[0..11])), Tree.new(number_weights(x.averages[11..22]))],
+        others, zeros: [Tree.new(zero_weights(x.zeros[0..8])), Tree.new(zero_weights(x.zeros[14..22]))],
+    }
+}
+
+/// The chances of the symbols: 0 to 4, six groups of larger numbers, and the end.
+priv fn number_weights(p: [u64]) -> Vec<u64> {
+    let large = (255 - p[0]) * (255 - p[2]) >> 8
+    let small = large * p[3] >> 8
+    let three = small * (255 - p[4]) >> 8
+    let higher = large * (255 - p[3]) >> 8
+    let low = higher * p[6] >> 8
+    let high = higher * (255 - p[6]) >> 8
+    let middle = high * p[8] >> 8
+    let top = high * (255 - p[8]) >> 8
+    [
+        p[0] * (255 - p[1]) >> 8, (255 - p[0]) * p[2] >> 8, small * p[4] >> 8, three * p[5] >> 8, three * (255 - p[5]) >> 8,
+        low * p[7] >> 8, low * (255 - p[7]) >> 8, middle * p[9] >> 8, middle * (255 - p[9]) >> 8, top * p[10] >> 8, top * (255 - p[10]) >> 8,
+        p[0] * p[1] >> 8,
+    ]
+}
+
+priv fn zero_weights(p: [u64]) -> Vec<u64> {
+    let (one, three) = (p[0] * p[1] >> 8, p[0] * (255 - p[1]) >> 8)
+    let many = (255 - p[0]) * p[4] >> 8
+    let (five, seven) = (many * p[5] >> 8, many * (255 - p[5]) >> 8)
+    [
+        one * p[2] >> 8, one * (255 - p[2]) >> 8, three * p[3] >> 8, three * (255 - p[3]) >> 8,
+        five * p[6] >> 8, five * (255 - p[6]) >> 8, seven * p[7] >> 8, seven * (255 - p[7]) >> 8, (255 - p[0]) * (255 - p[4]) >> 8,
+    ]
+}
+
+priv fn Decoder.macroblocks(mut x: Decoder, whole: bool, quality: u64, mut source: Numbers, mut b: Bools) fails { Error } {
+    let empty = Edge { base: .Nothing, average: 0, has: false }
+    x.above = [Vec.filled(x.across * 2, empty), Vec.filled(x.across, empty), Vec.filled(x.across, empty)]
+    x.before = [0, 0, 0, 128, 0, 0, 128, 0, 0]
+    let chances = if whole { [] } else { kind_chances(x.counts) }
+    let kind = SAME
+    let (first, others) = (LIGHT_STEPS[quality].to_i64(), STEPS[quality].to_i64())
+    for y in 0..x.down {
+        x.left = Vec.filled(4, empty)
+        for at in 0..x.across {
+            let moves: [(i64, i64); 6] = [(0, 0); 6]
+            if x.is_laced { x.pick_lines(at, mut b) }
+            kind = if whole { WHOLE } else { x.way(chances, kind, at, y, mut b, mut moves) }
+            x.kinds[y * x.across + at] = kind
+            let base = base_of(kind)
+            // A block with every second line reaches into the block below it. Thus the copies come before all blocks.
+            if base != .Itself { for n in 0..6u64 {
+                let (p, bx, by, step) = x.place(n, at, y)
+                if base == .Golden { carry(x.golden[p], mut x.now[p], bx, by, step, moves[n], p == 0, x.filter) } else { carry(x.last[p], mut x.now[p], bx, by, step, moves[n], p == 0, x.filter) }
+            } }
+            for n in 0..6u64 {
+                let (p, place, side) = if n < 4 { (0u64, at * 2 + n % 2, n / 2) } else { (n - 3, at, n - 2) }
+                let block: [i64; 64] = [0; 64]
+                let (above, left) = (x.above[p][place], x.left[side])
+                let near = (if above.has { 1u64 } else { 0u64 }) + (if left.has { 1u64 } else { 0u64 })
+                let plane: u64 = if p == 0 { 0 } else { 1 }
+                let is_flat = match source.packing {
+                    .Together => x.numbers(plane, near, others, mut b, mut block),
+                    .Apart => x.numbers(plane, near, others, mut source.bools, mut block),
+                    .Huffman => x.huffman_numbers(plane, source.averages[plane], source.others[plane * 12..plane * 12 + 12], source.zeros, mut source.empty, others, mut source.bits, mut block),
+                }
+                let has = block[0] != 0
+                let guess = if left.base == base && above.base == base { half(left.average + above.average) } else if left.base == base { left.average } else if above.base == base { above.average } else { x.before[p * 3 + base_index(base)] }
+                let average = block[0] + guess
+                x.before[p * 3 + base_index(base)] = average
+                let edge = Edge { base, average, has }
+                x.above[p][place] = edge
+                x.left[side] = edge
+                block[0] = average * first
+                let (_, bx, by, step) = x.place(n, at, y)
+                if base == .Itself || !is_flat || block[0] != 0 { to_points(mut block, is_flat); put(mut x.now[p], bx, by, step, block, base == .Itself) }
+            }
+            if b.is_past() { fail bad("the picture is cut short") }
+        }
+    }
+}
+
+/// The plane of block `n` of a macroblock, its first point, and the distance of its lines.
+@inline
+priv fn Decoder.place(x: Decoder, n: u64, at: u64, y: u64) -> (u64, u64, u64, u64) {
+    if n > 3 { (n - 3, at * 8, y * 8, 1) } else if x.has_lace { (0, at * 16 + n % 2 * 8, y * 16 + n / 2, 2) } else { (0, at * 16 + n % 2 * 8, y * 16 + n / 2 * 8, 1) }
+}
+
+/// A macroblock probably has the same lines as the one to its left.
+priv fn Decoder.pick_lines(mut x: Decoder, at: u64, mut b: Bools) {
+    x.has_lace = b.take(if at == 0 { x.lace } else if x.has_lace { x.lace - (x.lace >> 1) } else { x.lace + (256 - x.lace >> 1) })
+    x.filter.rise = if x.has_lace { 2 } else { 0 }
+}
+
+priv fn half(v: i64) -> i64 { if v < 0 { -(-v / 2) } else { v / 2 } }
+
+priv fn base_of(kind: u64) -> Base { if kind == WHOLE { .Itself } else if kind == FOUR || kind < GOLD_SAME { .Last } else { .Golden } }
+
+@inline
+priv fn base_index(b: Base) -> u64 { match b { .Last => 1, .Golden => 2, _ => 0 } }
+
+priv fn put(mut to: Plane, left: u64, top: u64, step: u64, block: [i64; 64], is_whole: bool) {
+    for y in 0..8u64 {
+        let t = (top + y * step) * to.wide + left
+        for x in 0..8u64 {
+            let old: i64 = if is_whole { 128 } else { to.d[t + x].to_i64() }
+            to.d[t + x] = std.num.clamp(block[y * 8 + x] + old, 0, 255).to_u8()
+        }
+    }
+}
+
+/// For each situation and each kind before: the chance of the same kind, and of the nine choices between the other ones.
+priv fn kind_chances(counts: [i64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(300)
+    for k in 0..3u64 {
+        for before in 0..10u64 {
+            let (same, other) = (counts[k * 20 + before * 2], counts[k * 20 + before * 2 + 1])
+            let c: Vec<i64> = [if n == before { 0 } else { counts[k * 20 + n * 2 + 1] * 100 } for n in 0..10u64]
+            let (near, plain, four) = (c[FIRST] + c[SECOND], c[SAME] + c[NEW], c[WHOLE] + c[FOUR])
+            let (gold, gold_near) = (c[GOLD_SAME] + c[GOLD_NEW], c[GOLD_FIRST] + c[GOLD_FIRST + 1])
+            out.push((255 - 255 * same / (1 + same + other)).to_u64())
+            for (part, all) in [
+                (plain + near, plain + near + four + gold + gold_near), (plain, plain + near), (four, four + gold + gold_near), (c[SAME], plain), (c[FIRST], near),
+                (c[WHOLE], four), (gold, gold + gold_near), (c[GOLD_SAME], gold), (c[GOLD_FIRST], gold_near),
+            ] { out.push((1 + 255 * part / (1 + all)).to_u64()) }
+        }
+    }
+    out
+}
+
+/// Finds two different movements near a macroblock, from the same base. `is_close` tells if the first one is from the
+/// macroblock above it or to the left.
+priv fn Decoder.near(x: Decoder, at: u64, y: u64, base: Base) -> (Vec<(i64, i64)>, bool) {
+    let (found, is_close): (Vec<(i64, i64)>, bool) = ([], false)
+    for n in 0..12u64 {
+        let (column, line) = (at.to_i64() + NEAR[n].0, y.to_i64() + NEAR[n].1)
+        if column < 0 || line < 0 || column >= x.across.to_i64() { continue }
+        let place = line.to_u64() * x.across + column.to_u64()
+        let m = x.moves[place]
+        if m == (0, 0) || base_of(x.kinds[place]) != base || !found.is_empty() && found[0] == m { continue }
+        if found.is_empty() { is_close = n < 2 }
+        found.push(m)
+        if found.len() == 2 { break }
+    }
+    (found, is_close)
+}
+
+/// Reads the kind of a macroblock and its movements. The last two movements are for the colours.
+priv fn Decoder.way(mut x: Decoder, chances: [u64], before: u64, at: u64, y: u64, mut b: Bools, mut moves: [(i64, i64); 6]) -> u64 {
+    let (found, is_close) = x.near(at, y, .Last)
+    let situation: u64 = match found.len() { 0 => 1, 1 => 2, _ => 0 }
+    let p = chances[(situation * 10 + before) * 10..(situation * 10 + before) * 10 + 10]
+    let kind = if b.take(p[0]) { before } else if !b.take(p[1]) {
+        if !b.take(p[2]) { if b.take(p[4]) { NEW } else { SAME } } else if b.take(p[5]) { SECOND } else { FIRST }
+    } else if !b.take(p[3]) { if b.take(p[6]) { FOUR } else { WHOLE } } else if !b.take(p[7]) { if b.take(p[8]) { GOLD_NEW } else { GOLD_SAME } } else if b.take(p[9]) { GOLD_FIRST + 1 } else { GOLD_FIRST }
+    if kind == FOUR {
+        let ways: Vec<u64> = [b.read(2) for _ in 0..4u64]
+        let sum: (i64, i64) = (0, 0)
+        for n in 0..4u64 {
+            moves[n] = match ways[n] { 0 => (0, 0), 1 => x.new_move(found, is_close, mut b), v => if found.len() > v - 2 { found[v - 2] } else { (0, 0) } }
+            sum = (sum.0 + moves[n].0, sum.1 + moves[n].1)
+        }
+        let middle = (quarter(sum.0), quarter(sum.1))
+        moves[4] = middle
+        moves[5] = middle
+        x.moves[y * x.across + at] = moves[3]
+        return kind
+    }
+    let (own, close) = if kind > GOLD_SAME { x.near(at, y, .Golden) } else { (found, is_close) }
+    let m: (i64, i64) = match kind {
+        NEW | GOLD_NEW => x.new_move(own, close, mut b),
+        FIRST | GOLD_FIRST => if own.is_empty() { (0, 0) } else { own[0] },
+        SAME | WHOLE | GOLD_SAME => (0, 0),
+        _ => if own.len() > 1 { own[1] } else { (0, 0) },
+    }
+    for n in 0..6u64 { moves[n] = m }
+    x.moves[y * x.across + at] = m
+    kind
+}
+
+/// A quarter of a movement, rounded.
+priv fn quarter(v: i64) -> i64 { if v < 0 { -((2 - v) / 4) } else { (v + 2) / 4 } }
+
+/// A new movement is a change of a close one.
+priv fn Decoder.new_move(x: Decoder, found: [(i64, i64)], is_close: bool, mut b: Bools) -> (i64, i64) {
+    let m: (i64, i64) = if is_close && !found.is_empty() { found[0] } else { (0, 0) }
+    let across = x.step(0, mut b)
+    (m.0 + across, m.1 + x.step(1, mut b))
+}
+
+priv fn Decoder.step(x: Decoder, direction: u64, mut b: Bools) -> i64 {
+    let s = x.steps[direction]
+    let size: i64 = 0
+    if b.take(s.is_long) {
+        for n in [0u64, 1, 2, 7, 6, 5, 4] { if b.take(s.bits[n]) { size += 1i64 << n.to_i64() } }
+        // A short step has its own codes, thus this bit is certain if no higher one is there.
+        if size < 16 || b.take(s.bits[3]) { size += 8 }
+    } else if b.take(s.short[0]) {
+        size = if b.take(s.short[4]) { if b.take(s.short[6]) { 7 } else { 6 } } else if b.take(s.short[5]) { 5 } else { 4 }
+    } else { size = if b.take(s.short[1]) { if b.take(s.short[3]) { 3 } else { 2 } } else if b.take(s.short[2]) { 1 } else { 0 } }
+    if size > 0 && b.take(s.sign) { -size } else { size }
+}
+
+/// Reads the numbers of a block. The result tells if the block has only an average.
+priv fn Decoder.numbers(x: Decoder, plane: u64, near: u64, factor: i64, mut b: Bools, mut block: [i64; 64]) -> bool {
+    let (at, size, is_flat) = (0u64, 1u64, true)
+    loop {
+        // The chances of the small numbers of an average depend on the blocks near it.
+        let p = if at == 0 { x.near_averages[(plane * 3 + near) * 11..(plane * 3 + near) * 11 + 11] } else {
+            let from = (size * 12 + plane * 6 + GROUPS[at]) * 11
+            x.others[from..from + 11]
+        }
+        let run: u64 = 1
+        if at > 1 && size == 0 || b.take(p[0]) {
+            let v: i64 = 1
+            if b.take(p[2]) {
+                if !b.take(p[3]) { v = if b.take(p[4]) { if b.take(p[5]) { 4 } else { 3 } } else { 2 } } else {
+                    let group: u64 = if !b.take(p[6]) { if b.take(p[7]) { 1 } else { 0 } } else if !b.take(p[8]) { if b.take(p[9]) { 3 } else { 2 } } else if b.take(p[10]) { 5 } else { 4 }
+                    let more: i64 = 0
+                    for n in 0..LARGE[group].2 { more = more * 2 + (if b.take(LARGE[group].1[n]) { 1 } else { 0 }) }
+                    v = LARGE[group].0 + more
+                }
+                size = 2
+            } else { size = 1 }
+            if b.flag() { v = -v }
+            if at == 0 { block[0] = v } else { block[x.order[at]] = v * factor; is_flat = false }
+        } else {
+            size = 0
+            if at > 0 {
+                if !b.take(p[1]) { x.shorten(at, mut block); return is_flat }
+                let from: u64 = if at >= 6 { 14 } else { 0 }
+                let z = x.zeros[from..from + 14]
+                run = if !b.take(z[0]) {
+                    if !b.take(z[1]) { if b.take(z[2]) { 2 } else { 1 } } else if b.take(z[3]) { 4 } else { 3 }
+                } else if !b.take(z[4]) {
+                    if !b.take(z[5]) { if b.take(z[6]) { 6 } else { 5 } } else if b.take(z[7]) { 8 } else { 7 }
+                } else {
+                    let more: u64 = 9
+                    for n in 0..6u64 { if b.take(z[8 + n]) { more += 1u64 << n } }
+                    more
+                }
+            }
+        }
+        at += run
+        if at >= 64 { return is_flat }
+    }
+}
+
+/// The same as `numbers`, but for Huffman codes. `empty` counts the blocks after this one that have no average, and those that
+/// have no other number.
+priv fn Decoder.huffman_numbers(x: Decoder, plane: u64, averages: Tree, others: [Tree], zeros: [Tree], mut empty: Vec<u64>, factor: i64, mut b: Bits, mut block: [i64; 64]) -> bool {
+    let (at, size, is_flat) = (0u64, 0u64, true)
+    loop {
+        let run: u64 = 1
+        if at < 2 && empty[at * 2 + plane] > 0 {
+            empty[at * 2 + plane] -= 1
+            if at == 1 { x.shorten(at, mut block); return is_flat }
+            size = 0
+        } else {
+            let code = if at == 0 { averages.read(mut b) } else { others[size * 4 + std.num.min(GROUPS[at], 3)].read(mut b) }
+            if code == 0 {
+                if at == 0 { empty[plane] = empty_blocks(mut b) } else {
+                    run += zeros[if at >= 6 { 1 } else { 0 }].read(mut b)
+                    if run == 9 { run += b.read(6) }
+                }
+                size = 0
+            } else if code == 11 {
+                if at == 1 { empty[2 + plane] = empty_blocks(mut b) }
+                x.shorten(at, mut block)
+                return is_flat
+            } else {
+                let v: i64 = if code < 5 { code.to_i64() } else { LARGE[code - 5].0 + b.read(LARGE[code - 5].2).to_i64() }
+                size = if v > 1 { 2 } else { 1 }
+                if b.read(1) == 1 { v = -v }
+                if at == 0 { block[0] = v } else { block[x.order[at]] = v * factor; is_flat = false }
+            }
+        }
+        at += run
+        if at >= 64 { return is_flat }
+    }
+}
+
+/// How many more blocks are empty.
+priv fn empty_blocks(mut b: Bits) -> u64 {
+    match b.read(2) { 0 => 0, 1 => 1, 2 => 2 + b.read(2), _ => if b.read(1) == 1 { 10 + b.read(6) } else { 6 + b.read(2) } }
+}

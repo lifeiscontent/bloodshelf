@@ -267,7 +267,8 @@ priv fn read_moov(fd: std.os.Fd, size: u64) -> Vec<u8> needs { std.sys.Fs } fail
     while at + 8 <= size && seen < MAX_TOP_BOXES {
         let head = std.sys.Fs.read_exact_at(fd, at, std.num.min(16, size - at))?
         let b = box_header(head, at, size)?
-        if seen == 0 && b.kind != FTYP { fail BadMedia { reason: "no ftyp box" } }
+        // The first films of QuickTime do not tell their type.
+        if seen == 0 && !(b.kind is FTYP | MOOV | 0x6d646174 | 0x66726565 | 0x736b6970 | 0x77696465 | 0x706e6f74) { fail BadMedia { reason: "no ftyp box" } }
         if b.kind == MOOV {
             let len = b.end - b.body
             if len > MAX_MOOV { fail BadMedia { reason: "moov box is too large" } }

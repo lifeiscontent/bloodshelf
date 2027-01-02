@@ -1,0 +1,123 @@
+/// Copies blocks from a picture before this one.
+namespace vp6
+
+/// A plane of a picture. Its sides are multiples of the macroblock.
+struct Plane { wide: u64, high: u64, d: Vec<u8> }
+
+/// How a place between the points gets its value.
+@derive(Copy)
+enum Way { Soft, Sharp, Chosen }
+
+/// `limit` is for the sides of the blocks that the old picture shows, and 0 leaves them. `most` and `least` are for the way
+/// `Chosen`: a longer movement and a smoother block get the soft filter. `set` selects the sharp filter. For the colours of a
+/// macroblock with every second line, the old sides are `rise` lines higher than they should be.
+@derive(Copy)
+struct Filter { limit: i64, way: Way, most: i64, least: i64, set: u64, rise: u64 }
+
+priv const WINDOW: u64 = 12
+/// The block in the window, after two points above it and to the left.
+priv const START: u64 = 2 * WINDOW + 2
+
+/// Makes the four points at the side of a block more equal.
+@inline
+priv fn soften(mut w: [i64; 144], at: u64, step: u64, limit: i64) {
+    let (a, b) = (w[at - step], w[at])
+    let v = w[at - step * 2] - a * 3 + b * 3 - w[at + step] + 4 >> 3
+    let size = v.abs()
+    let change = if size >= limit * 2 { 0 } else if size <= limit { v } else if v < 0 { size - limit * 2 } else { limit * 2 - size }
+    w[at - step] = std.num.clamp(a + change, 0, 255)
+    w[at] = std.num.clamp(b - change, 0, 255)
+}
+
+/// How different the points are.
+priv fn variance(w: [i64; 144]) -> i64 {
+    let (sum, squares) = (0i64, 0i64)
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            let v = w[START + y * 2 * WINDOW + x * 2]
+            sum += v
+            squares += v * v
+        }
+    }
+    16 * squares - sum * sum >> 8
+}
+
+@inline
+priv fn sharp(w: [i64; 144], at: u64, step: u64, f: u64) -> i64 {
+    std.num.clamp(w[at - step] * SHARP[f].to_i64() + w[at] * SHARP[f + 1].to_i64() + w[at + step] * SHARP[f + 2].to_i64() + w[at + step * 2] * SHARP[f + 3].to_i64() + 64 >> 7, 0, 255)
+}
+
+/// Copies a block of 8 x 8 points to (`left`, `top`). The movement `m` counts quarters of a point of light, or eighths of a
+/// point of colour. `step` is the distance of its lines. The points past the sides of the picture are the same as those at the sides.
+fn carry(from: Plane, mut to: Plane, left: u64, top: u64, step: u64, m: (i64, i64), is_light: bool, f: Filter) {
+    let (shift, unit): (i64, i64) = if is_light { (2, 4) } else { (3, 8) }
+    // The whole points, without the sign.
+    let whole = (if m.0 < 0 { -(-m.0 >> shift) } else { m.0 >> shift }, if m.1 < 0 { -(-m.1 >> shift) } else { m.1 >> shift })
+    let (fx, fy) = ((m.0 & unit - 1).to_u64(), (m.1 & unit - 1).to_u64())
+    let (cx, cy) = ((whole.0 & 7).to_u64(), (whole.1 & 7).to_u64())
+    let (x0, y0) = (left.to_i64() + whole.0 - 2, top.to_i64() + whole.1 - 2 * step.to_i64())
+    let wide = from.wide
+    let is_inside = x0 >= 0 && y0 >= 0 && x0 + 12 <= wide.to_i64() && y0 + (11 * step).to_i64() < from.high.to_i64()
+    if is_inside && fx == 0 && fy == 0 && (f.limit == 0 || cx == 0 && cy == 0) {
+        let at = (y0.to_u64() + 2 * step) * wide + x0.to_u64() + 2
+        for y in 0..8u64 {
+            let t = (top + y * step) * wide + left
+            for x in 0..8u64 { to.d[t + x] = from.d[at + y * step * wide + x] }
+        }
+        return
+    }
+    let w: [i64; 144] = [0; 144]
+    for y in 0..WINDOW {
+        if is_inside {
+            let at = (y0.to_u64() + y * step) * wide + x0.to_u64()
+            for x in 0..WINDOW { w[y * WINDOW + x] = from.d[at + x].to_i64() }
+        } else {
+            let at = std.num.clamp(y0 + (y * step).to_i64(), 0, from.high.to_i64() - 1).to_u64() * wide
+            for x in 0..WINDOW { w[y * WINDOW + x] = from.d[at + std.num.clamp(x0 + x.to_i64(), 0, wide.to_i64() - 1).to_u64()].to_i64() }
+        }
+    }
+    if f.limit > 0 {
+        let rise: u64 = if is_light { 0 } else { f.rise }
+        if cx > 0 { for n in 0..WINDOW - rise { soften(mut w, n * WINDOW + 10 - cx, 1, f.limit) } }
+        if cy > 0 && 10 - cy >= rise + 2 { for n in 0..WINDOW { soften(mut w, (10 - cy - rise) * WINDOW + n, WINDOW, f.limit) } }
+    }
+    let is_sharp = match f.way {
+        .Soft => false,
+        .Sharp => is_light,
+        .Chosen => is_light && !(f.most > 0 && (m.0.abs() > f.most || m.1.abs() > f.most)) && !(f.least > 0 && variance(w) < f.least),
+    }
+    let start = START - (if m.0 < 0 && fx > 0 { 1u64 } else { 0u64 }) - (if m.1 < 0 && fy > 0 { WINDOW } else { 0u64 })
+    if is_sharp {
+        let (sx, sy) = (f.set * 32 + fx * 8, f.set * 32 + fy * 8)
+        let between: [i64; 144] = [0; 144]
+        if fx > 0 {
+            for y in 0..11u64 { for x in 0..8u64 { between[y * WINDOW + x] = sharp(w, start + y * WINDOW + x - WINDOW, 1, sx) } }
+        } else {
+            for y in 0..11u64 { for x in 0..8u64 { between[y * WINDOW + x] = w[start + y * WINDOW + x - WINDOW] } }
+        }
+        for y in 0..8u64 {
+            let t = (top + y * step) * wide + left
+            for x in 0..8u64 {
+                let at = (y + 1) * WINDOW + x
+                to.d[t + x] = (if fy > 0 { sharp(between, at, WINDOW, sy) } else { between[at] }).to_u8()
+            }
+        }
+        return
+    }
+    let (ax, ay) = (if is_light { fx * 2 } else { fx }, if is_light { fy * 2 } else { fy })
+    let (bx, by) = (ax.to_i64(), ay.to_i64())
+    let between: [i64; 72] = [0; 72]
+    for y in 0..9u64 {
+        for x in 0..8u64 {
+            let at = start + y * WINDOW + x
+            between[y * 8 + x] = if bx == 0 { w[at] } else { w[at] * (8 - bx) + w[at + 1] * bx + 4 >> 3 }
+        }
+    }
+    for y in 0..8u64 {
+        let t = (top + y * step) * wide + left
+        for x in 0..8u64 {
+            let at = y * 8 + x
+            to.d[t + x] = (if by == 0 { between[at] } else { between[at] * (8 - by) + between[at + 8] * by + 4 >> 3 }).to_u8()
+        }
+    }
+}

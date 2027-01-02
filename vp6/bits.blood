@@ -1,0 +1,92 @@
+namespace vp6
+
+@derive(Show, Eq)
+pub struct Error { pub reason: str }
+
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// Bits that are packed by their chance. `value` has `spare` bits more than the eight that count now.
+struct Bools { d: Vec<u8>, at: u64, value: u64, spare: i64, range: u64 }
+
+fn Bools.new(d: [u8]) -> Bools { Bools { d: d.to_vec(), at: 0, value: 0, spare: -8, range: 255 } }
+
+/// Tells if the reader went past the end by more than its store.
+fn Bools.is_past(b: Bools) -> bool { b.at > b.d.len() + 16 }
+
+/// Reads one bit. `chance` of 256 tells how probable a 0 is.
+@inline
+fn Bools.take(mut b: Bools, chance: u64) -> bool {
+    while b.spare < 0 {
+        b.value = b.value << 8 | (if b.at < b.d.len() { b.d[b.at].to_u64() } else { 0 })
+        b.at += 1
+        b.spare += 8
+    }
+    let split = 1 + ((b.range - 1) * chance >> 8)
+    let high = split << b.spare.to_u64()
+    let is_one = b.value >= high
+    if is_one { b.value -= high; b.range -= split } else { b.range = split }
+    while b.range < 128 { b.range = b.range << 1; b.spare -= 1 }
+    is_one
+}
+
+@inline
+fn Bools.flag(mut b: Bools) -> bool { b.take(128) }
+
+fn Bools.read(mut b: Bools, count: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..count { out = out << 1 | (if b.take(128) { 1 } else { 0 }) }
+    out
+}
+
+/// A new chance. It is never zero.
+fn Bools.chance(mut b: Bools) -> u64 {
+    let v = b.read(7) * 2
+    if v == 0 { 1 } else { v }
+}
+
+/// Plain bits from the most significant end. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+fn Bits.read(mut b: Bits, count: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..count {
+        let byte = b.at >> 3
+        out = out << 1 | (if byte < b.d.len() { b.d[byte].to_u64() >> (7 - (b.at & 7)) & 1 } else { 0 })
+        b.at += 1
+    }
+    out
+}
+
+/// A Huffman tree. The first `count` nodes are the symbols, and the last node is the root.
+struct Tree { count: u64, ways: Vec<(u64, u64)> }
+
+/// Makes the tree from how frequent each symbol is.
+fn Tree.new(weights: [u64]) -> Tree {
+    let all: Vec<u64> = [std.num.max(w & 255, 1) for w in weights]
+    let ways: Vec<(u64, u64)> = [(0, 0) for _ in weights]
+    // The rarest node comes first. A new node comes before the nodes that are equal to it.
+    let line: Vec<u64> = []
+    for n in 0..all.len() { enter(mut line, all, n) }
+    for _ in 1..weights.len() {
+        let (a, b) = (line[0], line[1])
+        line = line[2..].to_vec()
+        ways.push((a, b))
+        all.push(all[a] + all[b])
+        enter(mut line, all, all.len() - 1)
+    }
+    Tree { count: weights.len(), ways }
+}
+
+priv fn enter(mut line: Vec<u64>, all: [u64], node: u64) {
+    let at = line.find_index({ other => all[other] >= all[node] }) ?? line.len()
+    let rest = line[at..].to_vec()
+    line.truncate(at)
+    line.push(node)
+    line.append_copy(rest)
+}
+
+fn Tree.read(t: Tree, mut b: Bits) -> u64 {
+    let node = t.ways.len() - 1
+    while node >= t.count { node = if b.read(1) == 1 { t.ways[node].1 } else { t.ways[node].0 } }
+    node
+}

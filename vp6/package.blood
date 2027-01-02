@@ -1,0 +1,2 @@
+/// Decodes the pictures of VP6, which most Flash films have. It knows nothing about the server.
+Package { name: "vp6", deps: [] }

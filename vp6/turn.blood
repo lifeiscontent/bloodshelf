@@ -1,0 +1,47 @@
+namespace vp6
+
+priv const C1: i64 = 64277
+priv const C2: i64 = 60547
+priv const C3: i64 = 54491
+priv const C4: i64 = 46341
+priv const C5: i64 = 36410
+priv const C6: i64 = 25080
+priv const C7: i64 = 12785
+
+/// Changes eight numbers of a spectrum to eight points. They start at `at`, and `step` is the distance between them.
+@inline
+priv fn line(mut d: [i64; 64], at: u64, step: u64, add: i64, shift: i64) {
+    let (v0, v1, v2, v3) = (d[at], d[at + step], d[at + step * 2], d[at + step * 3])
+    let (v4, v5, v6, v7) = (d[at + step * 4], d[at + step * 5], d[at + step * 6], d[at + step * 7])
+    let a = (C1 * v1 >> 16) + (C7 * v7 >> 16)
+    let b = (C7 * v1 >> 16) - (C1 * v7 >> 16)
+    let c = (C3 * v3 >> 16) + (C5 * v5 >> 16)
+    let e = (C3 * v5 >> 16) - (C5 * v3 >> 16)
+    let (ac, be) = (C4 * (a - c) >> 16, C4 * (b - e) >> 16)
+    let (cd, dd) = (a + c, b + e)
+    let (p, q) = (C4 * (v0 + v4) >> 16, C4 * (v0 - v4) >> 16)
+    let g = (C2 * v2 >> 16) + (C6 * v6 >> 16)
+    let h = (C6 * v2 >> 16) - (C2 * v6 >> 16)
+    let (low, high) = (p - g, p + g)
+    let (near, far) = (q + ac, q - ac)
+    let (minus, plus) = (be - h, be + h)
+    d[at] = high + cd + add >> shift
+    d[at + step] = near + plus + add >> shift
+    d[at + step * 2] = near - plus + add >> shift
+    d[at + step * 3] = low + dd + add >> shift
+    d[at + step * 4] = low - dd + add >> shift
+    d[at + step * 5] = far + minus + add >> shift
+    d[at + step * 6] = far - minus + add >> shift
+    d[at + step * 7] = high - cd + add >> shift
+}
+
+/// Changes the spectrum of a block to its points.
+fn to_points(mut d: [i64; 64], is_flat: bool) {
+    if is_flat {
+        let v = d[0] + 15 >> 5
+        for n in 0..64u64 { d[n] = v }
+        return
+    }
+    for n in 0..8u64 { line(mut d, n * 8, 1, 0, 0) }
+    for n in 0..8u64 { line(mut d, n, 8, 8, 4) }
+}

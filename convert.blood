@@ -443,7 +443,9 @@ priv fn Converter.make(mut c: Converter, start: i64, end: i64, waiting: std.sync
     c.ready = move rest
     shots.sort_by { a, b => a.at.cmp(b.at) }
     if shots.is_empty() { return ([], .None) }
-    let frame_ns = std.num.clamp((shots[shots.len() - 1].at - shots[0].at) / std.num.max(shots.len() - 1, 1).to_i64(), 1_000_000, 1_000_000_000)
+    // A picture that is alone stays for the full piece, thus it can have all of its bytes.
+    let length = if shots.len() == 1 { end - shots[0].at } else { (shots[shots.len() - 1].at - shots[0].at) / (shots.len() - 1).to_i64() }
+    let frame_ns = std.num.clamp(length, 1_000_000, 1_000_000_000)
     let decode_ns = decoding.elapsed_ns().to_f64()
     let encoding = std.time.Timer.start()
     let coded = encode_all(shots, size, c.size.bitrate, frame_ns.to_u64(), made_colour(t))?

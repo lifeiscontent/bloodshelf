@@ -3,7 +3,7 @@
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-priv enum WaveKind { Alaw, Mulaw, Ms, Ima, Ima4 }
+priv enum WaveKind { Alaw, Mulaw, Ms, Ima, Ima4, Flash }
 
 /// `block` is the size of one block for all channels.
 @derive(Copy, Eq, Show)
@@ -30,6 +30,7 @@ priv fn old_wave(t: remux.Track) -> Option<OldWave> {
         "alaw" => return .Some(OldWave { kind: .Alaw, channels, block: channels }),
         "ulaw" => return .Some(OldWave { kind: .Mulaw, channels, block: channels }),
         "ima4" => return .Some(OldWave { kind: .Ima4, channels, block: channels * 34 }),
+        "swfa" => return .Some(OldWave { kind: .Flash, channels, block: 1 }),
         _ => {},
     }
     old_wave_of(wave_of(wave_format(t))?)
@@ -57,6 +58,48 @@ fn OldWave.in_block(w: OldWave, size: u64) -> u64 {
     }
 }
 
+/// The samples of a packet of Flash with `size` bytes. Its first two bits tell how many bits each sample has. After each
+/// 4096 samples, the packet tells a full sample again.
+fn OldWave.flash_samples(w: OldWave, first: u8, size: u64) -> u64 {
+    let (start, one) = (22 * w.channels, ((first >> 6).to_u64() + 2) * w.channels)
+    let whole = start + 4095 * one
+    let bits = (size * 8).saturating_sub(2)
+    let rest = bits % whole
+    bits / whole * 4096 + (if rest < start { 0 } else { (rest - start) / one + 1 })
+}
+
+priv const FLASH_MOVES: [[i64; 16]; 4] = [
+    [-1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [-1, -1, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [-1, -1, -1, -1, 2, 4, 6, 8, 0, 0, 0, 0, 0, 0, 0, 0], [-1, -1, -1, -1, -1, -1, -1, -1, 1, 2, 4, 6, 8, 10, 13, 16],
+]
+
+fn OldWave.flash_decode(w: OldWave, d: [u8]) -> Vec<f32> {
+    if d.is_empty() { return [] }
+    let (all, size) = (w.flash_samples(d[0], d.len()), (d[0] >> 6).to_u64() + 2)
+    let out: Vec<f32> = Vec.with_capacity(all * w.channels)
+    let b = mpeg2.bits_at(0)
+    let _ = b.read(d, 2)
+    let (level, index): ([i64; 2], [i64; 2]) = ([0, 0], [0, 0])
+    for n in 0..all {
+        for c in 0..w.channels {
+            if n % 4096 == 0 {
+                level[c] = short_of(b.read(d, 16))
+                index[c] = std.num.min(b.read(d, 6).to_i64(), 88)
+            } else {
+                let code = b.read(d, size)
+                let (step, top) = (IMA_STEPS[index[c].to_u64()], 1u64 << size - 1)
+                // Half of a step, and then a half of it for each lower bit.
+                let change = step >> (size - 1).to_i64()
+                for k in 0..size - 1 { if code >> (size - 2 - k) & 1 == 1 { change += step >> k.to_i64() } }
+                level[c] = std.num.clamp(if code & top != 0 { level[c] - change } else { level[c] + change }, -32768, 32767)
+                index[c] = std.num.clamp(index[c] + FLASH_MOVES[size - 2][code & top - 1], 0, 88)
+            }
+            out.push((level[c].to_f64() / 32768.0).to_f32())
+        }
+    }
+    out
+}
+
 priv fn short_of(n: u64) -> i64 { let v = n.to_i64(); if v >= 32768 { v - 65536 } else { v } }
 
 priv fn ima_step(mut level: i64, mut index: i64, code: u64) {
@@ -71,6 +114,7 @@ priv fn ima_step(mut level: i64, mut index: i64, code: u64) {
 
 /// Decodes one packet. The channels follow each other.
 fn OldWave.decode(w: OldWave, d: [u8]) -> Vec<f32> {
+    if w.kind == .Flash { return w.flash_decode(d) }
     let all = w.samples(d.len())
     let out: Vec<i64> = Vec.filled(all * w.channels, 0)
     if w.kind == .Alaw || w.kind == .Mulaw {

@@ -1,0 +1,47 @@
+namespace vp6
+
+/// Makes six pictures from numbers in a fixed order. The coder accepts all bytes, so they reach parts of the decoder that
+/// real films use rarely. Each part starts with a byte that a real encoder can write.
+priv fn pictures(version: u64, filter: u64, laced: u64, apart: u64, first: u64) -> Vec<Vec<u8>> {
+    let seed = first
+    [{
+        let d: Vec<u8> = [((if k == 0 { 0u64 } else { 128 }) | 63 - k % 2 << 1 | apart).to_u8()]
+        if k == 0 { d.push((version << 3 | filter << 1 | laced).to_u8()) }
+        if apart == 1 || filter == 0 { d.push_bytes([2, 88]) }
+        if k == 0 { d.push_bytes([2, 3, 2, 3]) }
+        let start = d.len()
+        while d.len() < 1200 {
+            seed = seed * 48271 % 2147483647
+            d.push((seed >> 8 & (if d.len() == start || d.len() == 600 { 127 } else { 255 })).to_u8())
+        }
+        d
+    } for k in 0..6u64]
+}
+
+/// Adler-32, as in zlib.
+priv fn sum_of(all: [u8]) -> u64 {
+    let (a, b) = (1u64, 0u64)
+    for v in all { a = (a + v.to_u64()) % 65521; b = (b + a) % 65521 }
+    b << 16 | a
+}
+
+test "the pictures are the same as those of ffmpeg" {
+    for (version, filter, laced, apart, seed, sum) in [
+        (6u64, 0u64, 0u64, 0u64, 29u64, 934543062u64), (6, 0, 0, 0, 38, 832647778), (8, 3, 0, 1, 21, 2529527795),
+        (7, 3, 0, 1, 17, 191846906), (6, 3, 1, 1, 12, 2945026995), (8, 3, 1, 1, 36, 2084075342),
+    ] {
+        let (d, all) = (Decoder.new(), Vec.new<u8>())
+        for p in pictures(version, filter, laced, apart, seed) { all.push_bytes(d.decode(p)?); assert d.trouble == "" }
+        assert sum_of(all) == sum
+    }
+}
+
+test "damage does not stop the pictures after it" {
+    let all = pictures(8, 3, 1, 1, 7)
+    let d = Decoder.new()
+    let early: Option<Vec<u8>> = try d.decode(all[1])
+    assert early.is_none()
+    let _ = d.decode(all[0])?
+    for size in [0u64, 1, 3, 40, 700] { let _: Option<Vec<u8>> = try d.decode(all[1][..size]) }
+    assert d.decode(all[2])?.len() == 48 * 32 * 3 / 2
+}
