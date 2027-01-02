@@ -2,7 +2,7 @@
 # Installs the Bloodshelf server on Linux, starts it with the computer, and updates it each night.
 #
 # On a computer that has its own name on the internet:
-#     curl -fsSL https://raw.githubusercontent.com/lifeiscontent/bloodshelf/main/scripts/install.sh | sudo sh -s -- --name media.example.com
+#     curl -fsSL https://raw.githubusercontent.com/seriouslyseriousllc/bloodshelf/main/scripts/install.sh | sudo sh -s -- --name media.example.com
 # At home, without HTTPS: the same command without `--name ...`.
 #
 # --name NAME    The name of this computer. The script gets a certificate for it from Let's Encrypt.
@@ -13,7 +13,7 @@
 # A second run changes the settings that you give, and keeps the others.
 set -eu
 
-repo=https://github.com/lifeiscontent/bloodshelf
+repo=https://github.com/seriouslyseriousllc/bloodshelf
 top=/opt/bloodshelf
 data=/var/lib/bloodshelf
 settings=/etc/bloodshelf/settings

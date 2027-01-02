@@ -43,7 +43,7 @@ The web app cannot do this. A TV with Chromecast or AirPlay cannot play from a s
 You need a computer with Linux and systemd, and a name that has the address of that computer. This command installs the server, gets a certificate from Let's Encrypt, and starts the server with the computer. It needs the first release, which does not exist yet.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/lifeiscontent/bloodshelf/main/scripts/install.sh |
+curl -fsSL https://raw.githubusercontent.com/seriouslyseriousllc/bloodshelf/main/scripts/install.sh |
     sudo sh -s -- --name media.example.com
 ```
 
@@ -93,7 +93,7 @@ Open your account page and push "Add channels". Bloodshelf finds an [HDHomeRun](
 
 Recordings go in the directory `Recordings` of your media directory, and they are in the library after their end. The server starts one minute early and stops two minutes late. It stops with a message when the disk is full. The channels that people watch use up to some gigabytes beside the database, and the server removes them after that.
 
-Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the tests, but not yet with a real tuner. If yours does not work, [open an issue](https://github.com/lifeiscontent/bloodshelf/issues).
+Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the tests, but not yet with a real tuner. If yours does not work, [open an issue](https://github.com/seriouslyseriousllc/bloodshelf/issues).
 
 ## What it does
 
@@ -164,7 +164,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 - The web app plays one song at a time: you start the next song yourself. In a playlist of films, you also start the next film. The keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
-- In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files and live TV. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
+- In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files and live TV. The [open issues](https://github.com/seriouslyseriousllc/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - Firefox and a server that is too slow to change the pictures show a film with only Dolby Vision (profile 5) with wrong colours. On the Mac, the app shows such a film with normal light, not with HDR.
 - A browser does not show the subtitles that are pictures. On an iPhone or iPad, they are not in the small picture above other apps or on a TV with AirPlay.
 - A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original, and a channel that sends interlaced H.264 has no smaller quality.

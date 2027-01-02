@@ -5,7 +5,7 @@
 /// Seriously Serious LLC and a higher version. Thus an app that somebody built does not update itself.
 namespace bloodshelf_mac
 
-priv const FEED: str = "https://api.github.com/repos/lifeiscontent/bloodshelf/releases/latest"
+priv const FEED: str = "https://api.github.com/repos/seriouslyseriousllc/bloodshelf/releases/latest"
 priv const SIGNER: str = "=anchor apple generic and identifier \"com.seriouslyseriousllc.bloodshelf.mac\" and certificate leaf[subject.OU] = \"RBNBVK3YH4\""
 /// The app can stop between two pieces. A slow line gets a piece in this time.
 priv const PIECE: u64 = 1_000_000

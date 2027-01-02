@@ -5,7 +5,7 @@ cask "bloodshelf" do
   url "@URL@"
   name "Bloodshelf"
   desc "Media server and player for films, shows, music, photos and live TV"
-  homepage "https://github.com/lifeiscontent/bloodshelf"
+  homepage "https://github.com/seriouslyseriousllc/bloodshelf"
 
   livecheck do
     url :url

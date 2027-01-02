@@ -18,7 +18,7 @@ brew tap-new --no-git "$tap" >/dev/null
 casks="$(brew --repo "$tap")/Casks"
 # First the cask as people get it, for the style. Then the same one with the local file.
 bash "$here/.github/release/render-cask.sh" "$here/packaging/homebrew/bloodshelf.rb" "$version" \
-  "https://github.com/lifeiscontent/bloodshelf/releases/download/v$version/$(basename "$image")" "$image" "$casks/bloodshelf.rb"
+  "https://github.com/seriouslyseriousllc/bloodshelf/releases/download/v$version/$(basename "$image")" "$image" "$casks/bloodshelf.rb"
 if brew trust --help >/dev/null 2>&1; then brew trust "$tap"; fi
 brew style --cask "$tap/bloodshelf"
 bash "$here/.github/release/render-cask.sh" "$here/packaging/homebrew/bloodshelf.rb" "$version" "file://$image" "$image" "$casks/bloodshelf.rb"
