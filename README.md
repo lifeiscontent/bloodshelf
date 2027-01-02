@@ -103,7 +103,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It plays films with Dolby Vision. A film with only Dolby Vision (profile 5) goes unchanged to an iPhone, an iPad or a browser that says that it can show it. For all other screens, the server calculates the correct colours from the data of Dolby in the file. From the other profiles, it uses the HDR10 or HLG picture, without the additional layer of a disc.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
 - A device gets Dolby Digital and FLAC sound as the file has it, when it can play that. Other devices get AAC.
-- It changes the sound of old cameras and games to AAC: ADPCM (Microsoft, IMA and QuickTime), A-law and µ-law.
+- It changes the sound of old cameras, games and QuickTime movies to AAC: sound without compression in all its forms, ADPCM (Microsoft, IMA and QuickTime), A-law and µ-law.
 - It changes sound with more than 96000 samples in a second to AAC with 48000 or 44100.
 - It makes 5.1 sound from a track with more than two channels, also from one with 7.1. A slow network and a Chromecast get stereo sound.
 - It changes WMA (versions 1 and 2), DTS and Dolby TrueHD to AAC, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.

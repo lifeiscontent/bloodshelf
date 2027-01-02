@@ -3,7 +3,7 @@
 Package {
     name: "demo"
     deps: [
-        Dep { name: "remux", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "remux" }, caps: [] }
+        Dep { name: "remux", source: .Git { url: "https://github.com/lifeiscontent/remux.blood.git", rev: "5cc3964e732d17e1aec89a75ff32f10369e88884", path: "remux" }, caps: [] }
         Dep { name: "avcquant", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avcquant" }, caps: [.Scheduler] }
         Dep { name: "aacenc", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "aacenc" }, caps: [.Fs] }
         Dep { name: "jpeg", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "jpeg" }, caps: [] }

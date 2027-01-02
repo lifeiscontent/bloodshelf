@@ -442,17 +442,17 @@ Lock {
     }
     LockedDep {
       name: "remux"
-      url: "https://github.com/8bury/remux.blood.git"
+      url: "https://github.com/lifeiscontent/remux.blood.git"
       version: "0.1.0"
-      commit: "53e06be346e71e3dc84dd6f34787a2277829c9e3"
-      hash: "blake3:85da4eac1df57fb529b27b3b9085ea6a316fada2c1be3db6801952661c062405"
+      commit: "5cc3964e732d17e1aec89a75ff32f10369e88884"
+      hash: "blake3:8c1c9b21b810f83a9d8a2aa74d784281801fedf37a2f735f911eb120a14a63c0"
       path: "remux"
     }
     LockedDep {
       name: "remux.file"
-      url: "https://github.com/8bury/remux.blood.git"
+      url: "https://github.com/lifeiscontent/remux.blood.git"
       version: "0.1.0"
-      commit: "53e06be346e71e3dc84dd6f34787a2277829c9e3"
+      commit: "5cc3964e732d17e1aec89a75ff32f10369e88884"
       hash: "blake3:a88ad53ff15ead377777be9a831536bbd1f85a59ba94d71e2e032d8323c4ee8b"
       path: "file"
       deps: ["remux"]

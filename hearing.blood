@@ -27,7 +27,7 @@ priv fn sound_codec(t: remux.Track) -> Option<SoundCodec> {
         .Flac => if flac_format(t).is_some() { .Some(.Flac) } else { .None },
         .Aac => if aac_core(t.codec_private).is_some() { .Some(.Aac) } else { .None },
         .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); if f.is_some() { .Some(.Alac) } else { .None } },
-        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "aacs" => if aac_core(aac_setups(t)[0].1).is_some() { .Some(.Aac) } else { .None }, "wvpk" | "A_WAVPACK4" => .Some(.Wavpack), "dsd " => if dsd_facts(t).is_some() { .Some(.Dsd) } else { .None }, "shn " => if shn_facts(t).is_some() { .Some(.Shn) } else { .None }, "mpc " => if mpc_facts(t).is_some() { .Some(.Mpc) } else { .None }, "ape " => if ape_facts(t).is_some() { .Some(.Ape) } else { .None }, "dvau" => if dv_facts(t).is_some() { .Some(.Dv) } else { .None }, "tta1" | "A_TTA1" => if tta_facts(t).is_some() { .Some(.Tta) } else { .None }, "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else if old_wave(t).is_some() { .Some(.Old) } else { .None }, _ => if old_wave(t).is_some() { .Some(.Old) } else { .None } },
+        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "aacs" => if aac_core(aac_setups(t)[0].1).is_some() { .Some(.Aac) } else { .None }, "wvpk" | "A_WAVPACK4" => .Some(.Wavpack), "dsd " => if dsd_facts(t).is_some() { .Some(.Dsd) } else { .None }, "shn " => if shn_facts(t).is_some() { .Some(.Shn) } else { .None }, "mpc " => if mpc_facts(t).is_some() { .Some(.Mpc) } else { .None }, "ape " => if ape_facts(t).is_some() { .Some(.Ape) } else { .None }, "dvau" | "dvca" | "vdva" => if dv_facts(t).is_some() { .Some(.Dv) } else { .None }, "tta1" | "A_TTA1" => if tta_facts(t).is_some() { .Some(.Tta) } else { .None }, "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else if old_wave(t).is_some() { .Some(.Old) } else { .None }, _ => if old_wave(t).is_some() { .Some(.Old) } else { .None } },
     }
 }
 
@@ -99,12 +99,13 @@ priv fn pcm_kind(t: remux.Track) -> Option<PcmKind> {
         "twos" | "in24" | "in32" | "A_PCM/INT/BIG" => k.big = true,
         "raw " => k.offset = true,
         "dvd " => { k.pairs = true; k.low_bits = if t.bit_depth == 20u16 { 4 } else { 8 } },
-        "fl32" => k.float = true,
+        "fl32" | "fl64" | "lpcm" => { k.float = t.float; k.big = true },
         "A_PCM/FLOAT/IEEE" => k.float = true,
         _ => return .None,
     }
+    if t.little_endian { k.big = false }
     if k.bytes == 1 && t.codec_id == "A_PCM/INT/LIT" { k.offset = true }
-    if k.float { if k.bytes == 4 { .Some(k) } else { .None } } else if k.bytes >= 1 && k.bytes <= 4 { .Some(k) } else { .None }
+    if k.float { if k.bytes == 4 || k.bytes == 8 { .Some(k) } else { .None } } else if k.bytes >= 1 && k.bytes <= 4 { .Some(k) } else { .None }
 }
 
 /// The three packets with which a Vorbis track starts. MKV puts them one after the other.
@@ -389,7 +390,7 @@ priv fn pcm_samples(d: [u8], k: PcmKind) -> Vec<f32> {
     for n in 0..d.len() / k.bytes {
         let word: u64 = 0
         for i in 0..k.bytes { word = word | d[n * k.bytes + i].to_u64() << ((if k.big { k.bytes - 1 - i } else { i }) * 8) }
-        if k.float { out.push(std.f32.from_bits(word.to_u32())); continue }
+        if k.float { out.push(if k.bytes == 8 { std.f64.from_bits(word).to_f32() } else { std.f32.from_bits(word.to_u32()) }); continue }
         let whole = 1i64 << (k.bytes * 8 - 1).to_i64()
         let value = word.to_i64()
         let level = if k.offset { value - whole } else if value >= whole { value - whole * 2 } else { value }

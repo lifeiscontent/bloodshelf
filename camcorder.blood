@@ -70,9 +70,12 @@ priv fn dv_sound(d: [u8], f: DvFacts, rate: u64) -> Vec<f32> {
 priv struct DvFacts { head: dv.Head, pair: u64 }
 
 priv fn dv_facts(t: remux.Track) -> Option<DvFacts> {
+    let head = dv.Head { slow: t.block == 144_000u32, channels: 1, colour: .Four, wide: false, laced: true, top_first: false }
+    // QuickTime can have the same frames two times: for the pictures, and for the sound.
+    if (t.codec_id == "dvca" || t.codec_id == "vdva") && (head.slow || t.block == 120_000u32) { return .Some(DvFacts { head, pair: 0 }) }
     let d = packed_facts(t)
     if t.codec_id != "dvau" || d.len() < 3 { return .None }
-    .Some(DvFacts { head: dv.Head { slow: d[0] == 1, channels: d[1].to_u64(), colour: .Four, wide: false, laced: true, top_first: false }, pair: d[2].to_u64() })
+    .Some(DvFacts { head: dv.Head { slow: d[0] == 1, channels: d[1].to_u64(), ..head }, pair: d[2].to_u64() })
 }
 
 /// Makes a track for each pair of channels that has sound. `step` is the length of a frame, and `clock` counts it.

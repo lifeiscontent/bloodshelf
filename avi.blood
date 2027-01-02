@@ -242,7 +242,8 @@ priv fn wave_entry(w: Wave, format: [u8]) -> Vec<u8> {
     let more: Vec<u8> = if format.len() > 18 { format[18..].to_vec() } else { [] }
     match w.tag {
         1 => sound_entry(if w.bits == 8 { "raw " } else { "sowt" }, w.channels, w.bits, w.rate, []),
-        3 => sound_entry("fl32", w.channels, w.bits, w.rate, []),
+        // QuickTime has the high byte first, if the box `enda` does not tell a different order.
+        3 => sound_entry("fl32", w.channels, w.bits, w.rate, [mp4_box("enda", [[0, 1]])]),
         0xff => sound_entry("mp4a", w.channels, 16, w.rate, [mpeg_box(0x40, false, more)]),
         0x160 | 0x161 => sound_entry("wma ", w.channels, 16, w.rate, [mp4_box("wfex", [format.to_vec()])]),
         2 | 6 | 7 | 0x11 => sound_entry("wave", w.channels, 16, w.rate, [mp4_box("wfex", [format.to_vec()])]),

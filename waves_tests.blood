@@ -23,3 +23,15 @@ test "a damaged ADPCM block does not stop the server" {
         for kind in [WaveKind.Ms, .Ima, .Ima4] { let c = n % 2 + 1; let w = OldWave { kind, channels: c, block: if kind == .Ima4 { c * 34 } else { n % 27 + 14 } }; assert w.decode(d).len() == w.samples(d.len()) * w.channels }
     }
 }
+
+test "the samples of an old QuickTime movie can have each form" {
+    let track = remux.Track { index: 0, id: 1, kind: .Audio, codec: .Pcm, codec_id: "in24", time_base: remux.TimeBase { num: 1, den: 48_000 }, channels: 2, bit_depth: 24 }
+    for (name, bits, low_first, is_float, d) in [
+        ("in24", 24u32, false, false, [0x40u8, 0, 0, 0, 0, 0, 0, 0]), ("in24", 24, true, false, [0, 0, 0x40, 0, 0, 0, 0, 0]), ("fl32", 32, false, true, [0x3F, 0, 0, 0, 0, 0, 0, 0]),
+        ("lpcm", 32, true, true, [0, 0, 0, 0x3F, 0, 0, 0, 0]), ("fl64", 64, false, true, [0x3F, 0xE0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        let t = remux.Track { codec_id: name.clone(), bit_depth: bits, little_endian: low_first, float: is_float, ..track.clone() }
+        let .Some(kind) = pcm_kind(t) else { assert false; return }
+        assert pcm_samples(d[0..(bits / 8).to_u64()], kind) == [0.5f32]
+    }
+}

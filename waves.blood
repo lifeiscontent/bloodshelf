@@ -33,7 +33,8 @@ priv fn old_wave(t: remux.Track) -> Option<OldWave> {
         "swfa" => return .Some(OldWave { kind: .Flash, channels, block: 1 }),
         _ => {},
     }
-    old_wave_of(wave_of(wave_format(t))?)
+    // QuickTime has the codecs of Windows too, with the same description.
+    old_wave_of(wave_of(if t.codec_id.starts_with("ms\0") { t.codec_private } else { wave_format(t) })?)
 }
 
 priv fn old_wave_of(w: Wave) -> Option<OldWave> {

@@ -25,8 +25,8 @@ Package {
         // It reads the guide of the TV channels.
         Dep { name: "xml", source: .Blood }
         // Pre-alpha and without a release, thus the commit is pinned.
-        Dep { name: "remux", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "remux" }, caps: [] }
-        Dep { name: "remux.file", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "file" }, caps: [.Fs] }
+        Dep { name: "remux", source: .Git { url: "https://github.com/lifeiscontent/remux.blood.git", rev: "5cc3964e732d17e1aec89a75ff32f10369e88884", path: "remux" }, caps: [] }
+        Dep { name: "remux.file", source: .Git { url: "https://github.com/lifeiscontent/remux.blood.git", rev: "5cc3964e732d17e1aec89a75ff32f10369e88884", path: "file" }, caps: [.Fs] }
         // Version 0.2.1. It draws the QR code for an authenticator app.
         Dep { name: "bqr", source: .Git { url: "https://github.com/B-Kingston/bqr.git", rev: "1480a81e82a73302624254aa6a64207eba585baa", path: "bqr" }, caps: [] }
         // It opens FLAC sound.

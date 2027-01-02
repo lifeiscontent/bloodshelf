@@ -29,6 +29,7 @@ anomalyco/blood 15259 Write the age rule of `library.blood` with BETWEEN, if tha
 anomalyco/blood 15260 Remove our `blood_ui_font` from `ios/phone.m`.
 anomalyco/blood 2827 Our issue 6: write the rectangles of the views next to each picture of `mac/shots.blood`.
 8bury/remux.blood 1 Use `Track.turn` in place of our own code in `turn.blood`.
+8bury/remux.blood 2 Pin remux.blood to 8bury again, also in `demo/package.blood`.
 LIST
 # The next version of Blood has the packages `crypto` and `dtls` that blood-p2p needs.
 newest=$(gh api repos/anomalyco/blood/git/matching-refs/tags/v --jq '[.[].ref | ltrimstr("refs/tags/v") | split(".") | map(tonumber? // 0)] | max | map(tostring) | join(".")')
