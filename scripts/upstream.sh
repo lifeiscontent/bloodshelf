@@ -24,6 +24,7 @@ anomalyco/blood-web 174 Our issue 14: add films in the web app.
 anomalyco/blood-web 186 Our issue 15: ask the browser what it can play.
 anomalyco/blood-web 187 Our issue 16: media keys in the web app.
 anomalyco/blood-web 188 Our issue 16: AirPlay and Cast in the web app.
+anomalyco/blood-p2p 54 Pin blood-p2p to anomalyco, if a path with 1 % loss carries at least 2 MB/s.
 anomalyco/blood 15259 Write the age rule of `library.blood` with BETWEEN, if that is simpler.
 anomalyco/blood 15260 Remove our `blood_ui_font` from `ios/phone.m`.
 8bury/remux.blood 1 Use `Track.turn` in place of our own code in `turn.blood`.
