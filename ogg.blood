@@ -187,8 +187,9 @@ priv fn song_parts(seconds: f64) -> Vec<SegmentTime> {
 }
 
 /// The sound at the start of an Opus file that nobody must hear, in nanoseconds. RFC 7845, section 4.2.
+/// The times in a WebM file already leave it out.
 priv fn opus_early(t: remux.Track) -> i64 {
-    if t.codec is .Opus && t.codec_private.len() > 11 { le(t.codec_private, 10, 2).to_i64() * 1_000_000_000 / 48_000 } else { 0 }
+    if t.codec is .Opus && t.sample_entry.is_some() && t.codec_private.len() > 11 { le(t.codec_private, 10, 2).to_i64() * 1_000_000_000 / 48_000 } else { 0 }
 }
 
 priv fn song_length(media: remux.Media) -> f64 { (media.duration ?? 0.0) - (if media.tracks.is_empty() { 0.0 } else { opus_early(media.tracks[0]).to_f64() / 1_000_000_000.0 }) }

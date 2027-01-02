@@ -1,0 +1,2 @@
+/// Changes the sound of an SACD, which has one bit for each sample, to normal samples. It knows nothing about the server.
+Package { name: "dsd", deps: [] }

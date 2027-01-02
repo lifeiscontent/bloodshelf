@@ -1,0 +1,61 @@
+namespace bloodshelf
+
+/// A tone of 440 Hz in packets of AC-3, with no file around them.
+priv const AC3_FILE: str = "C3d6K4BAL4QrAU76sP3z8y/q1BCbzXkQlDjS6m9flQRhN9Z72Wiw4XgFpju7E2QNTKSLmJYNI9WFNvfnnVuauXS7LyT+EZ7ec5i+tRSu9pCXF46HWBn7kiBgELJ+e31ewlqxCNJ+9oyHHCk0pvoYAgZuxdr076rqqdYhVC3JQD37DPYZgxuZmblkJcei0oAICgsP7fHT7cBxFyOQ7CUA9/ux6KKoQOMLWlK63qFKACAI7B28v6+76M5ZhoOakOkUC3fUq4BAL4QpAwCFk/PcKorcwlTqDYhi5Di3bSVqdYy/tvDsAa3R/SYR0Dx4YO9lhOn2Pm8tBHaEkFySACv7JHH8s93gUe9EPy1WLfKDXyH1mVtdshQDsBG4FBjoYH3I4edFrtNkXPmHs1IvKRaOaACn1ouHqq7JB4U6X2y+2m7GDOaIkmRGUxdQDtBu9hDuo9PrDJC+NbBHs2voSs9I26rOpaACfxnxvaO0sDUc0A13+XoXWC1KG9NQeqx6ALfwC3f60YBAL4QpA0AFk9/ex+/c1Y6qFDfJJDi5Rm03Vcy/tnDeIo40Won5+BEoNtRRj1VLew3+2gZXmlogA/uMsHMCq7kjSqYlFg5LUICWCFxbZXBDdAOYoqIRzi2B13u282fALxab8Ef7VSMQeuCADOukMcFR56V/J4Xx7FspGsG2YXAd6RElkA7CvIJIWNEPRQNGid7Yd55/2UvtarCGoGoAI6pNZukkBphlD+jBi3XEBwPVgcJvfy2JAAAAAOPnC3c+boBAL4QpA0CFL/Pe0jYc0lz6k+uDF7jg9e13Ucy/ujD1FbrXR5DeGpvr3ndAEwVpBT/FcDVgaqTJAATqwJ+3uQLlZQwC6b9S/4r4gAqANw90mmUAABSD/Ef0HCubmRvEQET7iQXANXA404hMZQD77DeAuZrFKGIsxgDBKQlbAD+qoDa0YyMtAAoSDOZDoFiLoZlXUzxs8fD2AJUgtKM9Wy0A8e9u7sAjiy9ZIIy7xvMSkxf/Sy+4XcsoZJaVC3cfc4BAL4QrAYJ8+cKY4y/sxAAKABwKgDtI9fWxGtaZPSc1wA9BIAAYAP///wAAAAAAAAAIAAAAAAADu7tY0aYCofVh++fgXwRElW1rEph5bjRQF79cEMITTaiPZAU07RRO8mv4sDYt9IPKfzN1LB7tJKhGLjKcZlFprYUURcQaA64soasmjRFaxs1xIncFuOo3LfDJ/piFXKIH/Or58+fPnz58+fPnz58+fPnz58+fAOxAHYgDsQB2AAAAAIrS"
+/// A short tone as FLAC in an MKV file with tags.
+priv const MKA_FILE: str = "GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAACyhFNm3TAv4RPkLAFTbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yB1027jFOrhBJUw2dTrIIBXk27jFOrhBxTu2tTrIICruwBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZrG/hELLqDMq17GDD0JAe6mITG93IFRpZGVNgIRMYXZmV0GETGF2ZkSJiEBJAAAAAAAAFlSua0CBv4SuKiVrrgEAAAAAAABy14EBc8WIAAAAAAAAAAGcgQAitZyDdW5kiIEAhoZBX0ZMQUODgQIj44OEAvrwgOGRn4EBtYhAv0AAAAAAAGJkgRBV7oEAY6KqZkxhQ4AAACIBkAGQAADGAADGAfQA8AAAAZCbGfA0kXS+fHG2JaA4ABUGElTDZ++/hPqmwotzc5hjwIBnyJJFo4tQQVJUX05VTUJFUkSHgTNzc8tjwItjxYgAAAAAAAAAAWfIlkWjh0VOQ09ERVJEh4lMYXZjIGZsYWNnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjA1MDAwMDAwMAAfQ7Z1QNa/hIfcDYvngQCjQMqBAACA//h0CAABjyROAAAFawoyDcUPtg/NDgUKlOYyIIeAiUOT8KO+ruIW/lKAKatRQTEhGE5WmJiLIWUk11JSFlFKkYRlqFkUTCcplyiSJKEavLiYVCkUtGJzCMSkUJieWy1QoklSmWtSUEYWUmXrEYlIWSl10mFIiyWI0mrUUExIRhOVpiYiyFlJNdSUhZRSpGEZahZFEwnKZcokiShGry4mFQpFLRicwjEpFCYnlstUKJJUplrUlBGFlJl6xGJSFkpddJhSIHItHFO7a5e/hOHazbS7j7OBALeK94EB8YIB0vCBCQ=="
+
+/// A tone of 440 Hz as the bits of an SACD: each bit adds what the bits before it left over.
+priv fn dsf_file() -> Vec<u8> {
+    let (out, all): (Vec<u8>, u64) = (Vec.filled(92 + 4096 * 4, 0), 4096 * 4)
+    for (at, text) in [(0u64, "DSD "), (28, "fmt "), (80, "data")] {
+        let d = std.bytes.of_str(text)
+        for n in 0..d.len() { out[at + n] = d[n] }
+    }
+    for (at, n) in [(4u64, 28u64), (12, 92 + all), (32, 52), (40, 1), (48, 1), (52, 1), (56, 2_822_400), (60, 1), (64, all * 8), (72, 4096), (84, all + 12)] {
+        for k in 0..4u64 { out[at + k] = (n >> (k * 8) & 255).to_u8() }
+    }
+    let (rest, more): (f64, f64) = (0.0, 0.0)
+    for n in 0..all * 8 {
+        let want = 0.5 * std.f64.sin(n.to_f64() * 440.0 * 2.0 * std.f64.PI / 2_822_400.0)
+        let bit = more >= 0.0
+        let level = if bit { 1.0 } else { -1.0 }
+        rest += want - level
+        more += rest - level
+        if bit { out[92 + n / 8] = out[92 + n / 8] | (1u8 << (n % 8).to_u8()) }
+    }
+    out
+}
+
+/// How much of a sound is a tone of 440 Hz, from 0 to 1.
+priv fn tone_share(d: Vec<i64>, rate: f64) -> f64 {
+    let (a, b, all): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for n in 0..d.len() {
+        let (turn, v) = (n.to_f64() * 440.0 * 2.0 * std.f64.PI / rate, d[n].to_f64())
+        a += v * std.f64.sin(turn)
+        b += v * std.f64.cos(turn)
+        all += v * v
+    }
+    (a * a + b * b) * 2.0 / (all * d.len().to_f64())
+}
+
+test "a stream of packets, an MKV file with only sound and the sound of an SACD are songs" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.ac3", std.enc.base64_decode_vec(std.bytes.of_str(AC3_FILE), .Standard)?)?
+        std.sys.Fs.write("/v/a.mka", std.enc.base64_decode_vec(std.bytes.of_str(MKA_FILE), .Standard)?)?
+        std.sys.Fs.write("/v/a.dsf", dsf_file())?
+        for (path, kind, want, rate) in [("/v/a.ac3", SongKind.Stream, "ac3", 32_000u64), ("/v/a.mka", .Mka, "flac", 8000), ("/v/a.dsf", .Dsd, "dsd", 44_100)] {
+            assert song_kind(path) == .Some(kind)
+            let tags = read_tags(path, kind)?
+            assert tags.codec == want && tags.duration_ms >= 46 && tags.duration_ms < 260
+            assert is_far_song(path)
+            // The first packet holds the start of the filter.
+            let d = left_side(path, rate, rate / 25)?
+            assert tone_share(d[rate / 100..].to_vec(), rate.to_f64()) > 0.98
+        }
+        let tags = read_tags("/v/a.mka", .Mka)?
+        assert tags.title == "Low Tide" && tags.track == 3
+    }
+}

@@ -25,13 +25,13 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta, Stream, Mka, Dsd }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
     let n = std.text.ascii_lower_str(name)
     if n.ends_with(".mp3") { return .Some(.Mp3) }
-    if n.ends_with(".m4a") { return .Some(.M4a) }
+    if n.ends_with(".m4a") || n.ends_with(".m4b") || n.ends_with(".m4r") { return .Some(.M4a) }
     if n.ends_with(".flac") { return .Some(.Flac) }
     if n.ends_with(".wav") { return .Some(.Wav) }
     if n.ends_with(".aif") || n.ends_with(".aiff") || n.ends_with(".aifc") { return .Some(.Aiff) }
@@ -41,11 +41,16 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if is_wavpack(n) { return .Some(.Wavpack) }
     if is_ape(n) { return .Some(.Ape) }
     if is_tta(n) { return .Some(.Tta) }
+    if is_stream(n) { return .Some(.Stream) }
+    if is_mka(n) { return .Some(.Mka) }
+    if is_dsd(n) { return .Some(.Dsd) }
     .None
 }
 
 /// Tells if the server changes the song to AAC, because many players cannot play it.
-pub fn is_far_song(name: str) -> bool { is_ogg(name) || is_wma(name) || is_wavpack(name) || is_ape(name) || is_tta(name) }
+pub fn is_far_song(name: str) -> bool {
+    match song_kind(name) { .Some(.Mp3 | .M4a | .Flac | .Wav | .Aiff | .Aac) | .None => false, _ => true }
+}
 
 /// Reads the number at the start of a text such as `3/12` or `1997-05-21`.
 priv fn first_number(text: str) -> Option<i64> {
@@ -527,7 +532,7 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
         .Flac => read_flac(fd, size)?,
         _ => provide { remux.file.OnDisk(path) } {
             let tape = Tape.open()?
-            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, _ => ogg_tags(mut tape)? }
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, .Stream => stream_tags(mut tape)?, .Mka => mka_tags()?, .Dsd => dsd_tags(mut tape)?, _ => ogg_tags(mut tape)? }
         },
     }
 }

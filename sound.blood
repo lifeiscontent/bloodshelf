@@ -146,6 +146,8 @@ priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from:
             goes_on = .Some(place_of_packet + length)
         }
         if codec is .TrueHd { place_of_packet = run.place(since, length, rate) }
+        // The filter gives each sample when it has all bits around it.
+        if codec is .Dsd { place_of_packet -= dsd.LATE }
         let at = NANOSECOND.convert(begin - zero, samples) + place_of_packet
         if at >= to { break }
         // One damaged packet is silent. The decoder must start again after it.

@@ -1,0 +1,130 @@
+/// Files with only sound that no other program of the server reads: a stream of AC-3, E-AC-3, DTS or MPEG packets, MKV
+/// files without pictures, and the sound of an SACD.
+namespace bloodshelf
+
+/// Tells if the file is a list of packets and nothing else.
+pub fn is_stream(name: str) -> bool { ends_in(name, [".ac3", ".eac3", ".ec3", ".dts", ".dtshd", ".mp2", ".mpa", ".mp1"]) }
+pub fn is_mka(name: str) -> bool { ends_in(name, [".mka", ".weba"]) }
+pub fn is_dsd(name: str) -> bool { ends_in(name, [".dsf", ".dff"]) }
+
+/// The kind of the packets that start at `at`. The second packet must follow the first.
+priv fn stream_kind(mut t: Tape, at: u64) -> Option<FrameKind> needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(at, std.num.min(t.size - at, 65_536))?
+    for kind in [FrameKind.Ac3, .Dts, .Mpeg] {
+        let .Some(h) = frame_head(kind, d) else { continue }
+        if h.samples > 0 && h.size + head_bytes(kind) <= d.len() && frame_head(kind, d[h.size..]).is_some() { return .Some(kind) }
+    }
+    // A file of DTS-HD has facts before its first packet.
+    if four(d, 0) == "DTSH" { .Some(.Dts) } else { .None }
+}
+
+priv fn index_stream(mut t: Tape, base: u64, kind: FrameKind) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (c, at) = (Cutter { kind, from: base }, base)
+    while at < t.size {
+        let size = std.num.min(TAPE_WINDOW, t.size - at)
+        c.take(t.bytes(at, size)?, .None)
+        at += size
+        if c.clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
+        if c.clips.is_empty() && at > base + TAPE_WINDOW * 4 { break }
+    }
+    let .Some(entry) = c.entry() else { fail bad_reel("the file has no sound") }
+    [Strip { is_video: false, entry, rate: c.rate.to_i64(), last: c.samples.to_i64(), size: t.size, runs: [Run { from: 0, at: 0 }], clips: c.clips.clone() }]
+}
+
+/// Where the bits of an SACD are in a file.
+priv struct DsdHead { rate: u64, channels: u64, from: u64, size: u64, samples: u64, low_first: bool, apart: bool, tag: u64 = 0 }
+
+/// DSF files come from Sony. DFF files come from Philips, and their numbers have the other order.
+priv fn read_dsd(mut t: Tape) -> DsdHead needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(0, std.num.min(t.size, 92))?
+    if d.len() < 92 { fail bad_reel("the file is too small") }
+    let h = DsdHead { rate: 0, channels: 0, from: 0, size: 0, samples: 0, low_first: true, apart: true }
+    if four(d, 0) == "DSD." {
+        h = DsdHead { rate: le(d, 56, 4), channels: le(d, 52, 4), from: 92, size: le(d, 84, 8).saturating_sub(12), samples: le(d, 64, 8), low_first: le(d, 60, 4) == 1, apart: true, tag: le(d, 20, 8) }
+        if le(d, 72, 4) != DSD_BLOCK { fail bad_reel("the server does not know this DSF file") }
+    } else if four(d, 0) == "FRM8" {
+        h.low_first = false
+        h.apart = false
+        let (at, packed): (u64, bool) = (16, false)
+        while at + 12 <= t.size && h.size == 0 {
+            let b = t.bytes(at, 12)?
+            let (name, size) = (four(b, 0), std.bytes.load_u64_be(b, 4))
+            at += 12
+            if name == "PROP" { at += 4; continue }
+            if name == "FS.." { h.rate = std.bytes.load_u32_be(t.bytes(at, 4)?, 0).to_u64() }
+            if name == "CHNL" { h.channels = std.bytes.load_u16_be(t.bytes(at, 2)?, 0).to_u64() }
+            if name == "CMPR" && four(t.bytes(at, 4)?, 0) == "DST." { packed = true }
+            if name == "DSD." { h.from = at; h.size = size }
+            if size > t.size { break }
+            at += size + (size & 1)
+        }
+        if packed { fail bad_reel("the server does not know the packed sound of an SACD (DST)") }
+        if h.channels > 0 { h.samples = h.size / h.channels * 8 }
+    }
+    if h.channels == 0 || h.channels > 8 || h.size == 0 || h.from >= t.size || dsd.step_of(h.rate).is_none() { fail bad_reel("the head of the song is damaged") }
+    h.size = std.num.min(h.size, t.size - h.from)
+    h
+}
+
+/// The bytes of one channel in a packet.
+priv const DSD_BLOCK: u64 = 4096
+
+priv fn index_dsd(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let h = read_dsd(mut t)?
+    let step = dsd.step_of(h.rate) ?? 64
+    let (rate, block, count) = (h.rate / step, DSD_BLOCK * h.channels, DSD_BLOCK * 8 / step)
+    // The last packet of a DSF file is full, and what is after the end is silence.
+    let all = h.size / block
+    if all == 0 { fail bad_reel("the file has no sound") }
+    let clips: Vec<Clip> = [Clip { from: n * block, size: block, at: (n * count).to_i64(), key: true } for n in 0..all]
+    let facts: [u8; 3] = [std.num.min(step / 64, 255).to_u8(), if h.low_first { 1 } else { 0 }, if h.apart { 1 } else { 0 }]
+    [Strip { is_video: false, entry: sound_entry("dsd ", h.channels, 16, rate, [mp4_box("pack", [facts.to_vec()])]), rate: rate.to_i64(), last: std.num.max((h.samples / step).to_i64() - ((all - 1) * count).to_i64(), 1), size: all * block, runs: [Run { from: 0, at: h.from }], clips }]
+}
+
+@derive(Copy)
+priv struct DsdFacts { channels: u64, step: u64, low_first: bool, apart: bool }
+
+priv fn dsd_facts(t: remux.Track) -> Option<DsdFacts> {
+    let d = packed_facts(t)
+    if t.codec_id != "dsd " || d.len() < 3 || d[0] == 0 || d[0] > 8 || t.channels == 0u32 { return .None }
+    .Some(DsdFacts { channels: t.channels.to_u64(), step: d[0].to_u64() * 64, low_first: d[1] == 1, apart: d[2] == 1 })
+}
+
+priv fn dsd_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let h = read_dsd(mut t)?
+    let out = Tags { codec: "dsd", duration_ms: (h.samples.to_f64() * 1000.0 / h.rate.to_f64()).to_i64() }
+    if h.tag > 0 && h.tag + 10 <= t.size {
+        let d = t.bytes(h.tag, 10)?
+        let size = std.num.min(load_soft_u32(d, 6), t.size - h.tag - 10)
+        if size <= MAX_TAG && four(d, 0).starts_with("ID3") && d[3] >= 2 && d[3] <= 4 { fill_tags(mut out, read_id3(d[3], d[5], t.bytes(h.tag + 10, size)?)) }
+    }
+    out
+}
+
+priv fn stream_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let at = past_id3(mut t)?
+    let .Some(kind) = stream_kind(mut t, at)? else { fail bad_reel("the file has no sound") }
+    let s = index_stream(mut t, at, kind)?
+    let n = s[0].clips.len()
+    if n == 0 { fail bad_reel("the file has no sound") }
+    let out = Tags { codec: match kind { .Dts => "dts", .Ac3 => "ac3", _ => "mp2" }, duration_ms: (s[0].clips[n - 1].at + s[0].last) * 1000 / s[0].rate }
+    if at > 10 {
+        let d = t.bytes(0, 10)?
+        if at - 10 <= MAX_TAG && d[3] >= 2 && d[3] <= 4 { fill_tags(mut out, read_id3(d[3], d[5], t.bytes(10, load_soft_u32(d, 6))?)) }
+    }
+    let _: Option<()> = try tail_tags(mut t, mut out)
+    out
+}
+
+/// The tags of an MKV file with only sound. Its tags have the names of FLAC tags, or almost.
+priv fn mka_tags() -> Tags needs { remux.Source } fails { BadMedia } {
+    let media = remux.open() catch { e => fail bad(e) }
+    let .Some(at) = media.tracks.find_index({ t => t.kind is .Audio }) else { fail bad_reel("the file has no sound") }
+    let out = Tags { codec: sound_codec_name(media.tracks[at]), duration_ms: ((media.duration ?? 0.0) * 1000.0).to_i64() }
+    for tag in media.tags {
+        let name = std.text.ascii_lower_str(tag.name)
+        take_comment(mut out, match name { "part_number" => "track", "date_released" | "date_recorded" => "date", "album_artist" => "album artist", _ => name }, tag.value)
+    }
+    if out.title.is_empty() { out.title = media.title ?? "" }
+    out
+}

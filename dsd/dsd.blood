@@ -1,0 +1,68 @@
+/// The mean of many bits is the sound. A filter takes the mean and leaves out what is too high to hear.
+namespace dsd
+
+/// The bits of silence.
+priv const QUIET: u8 = 0x69
+/// The length of the filter, in samples of the result.
+priv const WIDTH: u64 = 66
+
+/// The result comes this number of samples late.
+pub const LATE: i64 = 32
+
+/// `step` bits become one sample.
+pub struct Decoder { priv channels: u64, priv step: u64, priv table: Vec<f32>, priv past: Vec<Vec<u8>> }
+
+/// The bits for each sample: the result has 44100 or 48000 samples in a second. It is `None` for a rate that no file has.
+pub fn step_of(rate: u64) -> Option<u64> {
+    for step in [64u64, 128, 256, 512] { if rate == step * 44_100 || rate == step * 48_000 { return .Some(step) } }
+    .None
+}
+
+/// `low_first` tells that the first bit of each byte is its lowest one.
+pub fn Decoder.new(channels: u64, step: u64, low_first: bool) -> Decoder {
+    let bits = WIDTH * step
+    let (taps, all): (Vec<f64>, f64) = (Vec.with_capacity(bits), 0.0)
+    for n in 0..bits {
+        let x = n.to_f64() + 0.5 - bits.to_f64() / 2.0
+        let (turn, wave) = (2.0 * std.f64.PI * (n.to_f64() + 0.5) / bits.to_f64(), std.f64.PI * x / step.to_f64())
+        let window = 0.35875 - 0.48829 * std.f64.cos(turn) + 0.14128 * std.f64.cos(turn * 2.0) - 0.01168 * std.f64.cos(turn * 3.0)
+        let tap = std.f64.sin(wave) / wave * window
+        taps.push(tap)
+        all += tap
+    }
+    // The sum for each value of each byte is made only once.
+    let table: Vec<f32> = Vec.with_capacity(bits * 32)
+    for byte in 0..bits / 8 {
+        for value in 0..256u64 {
+            let sum: f64 = 0.0
+            for n in 0..8u64 {
+                let bit = value >> (if low_first { n } else { 7 - n }) & 1
+                sum += if bit == 1 { taps[byte * 8 + n] } else { -taps[byte * 8 + n] }
+            }
+            table.push((sum / all).to_f32())
+        }
+    }
+    let past: Vec<Vec<u8>> = []
+    for _ in 0..channels { past.push(Vec.filled(bits / 8, QUIET)) }
+    Decoder { channels, step, table, past }
+}
+
+/// Decodes some bytes of each channel. The bytes of one channel follow each other when they are `apart`. If not, the
+/// channels are in turn. The result has the channels in turn, from -1 to 1.
+pub fn Decoder.decode(mut x: Decoder, d: [u8], apart: bool) -> Vec<f32> {
+    let bytes = d.len() / x.channels
+    let (count, long, each) = (bytes * 8 / x.step, x.table.len() / 256, x.step / 8)
+    let out: Vec<f32> = Vec.filled(count * x.channels, 0.0)
+    for c in 0..x.channels {
+        let all = x.past[c].clone()
+        for n in 0..bytes { all.push(if apart { d[c * bytes + n] } else { d[n * x.channels + c] }) }
+        for n in 0..count {
+            let from = (n + 1) * each
+            let sum: f32 = 0.0
+            for k in 0..long { sum += x.table[k << 8 | all[from + k].to_u64()] }
+            out[n * x.channels + c] = sum
+        }
+        x.past[c] = all[all.len() - long..].to_vec()
+    }
+    out
+}
