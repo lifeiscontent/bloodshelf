@@ -19,6 +19,7 @@
 /// for the first app, and `join` is for the second one. With `stay`, the app waits for another device, and
 /// with `watch` it joins and then only watches. Each app writes where its film is.
 /// With `SHOTS_WORDS`, which is a part of the film from 0 to 1, it shows the first subtitles there.
+/// With `SHOTS_SPEED`, it plays the film faster, and shows the choices.
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
@@ -147,6 +148,17 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/words-controls.png" },
                 bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Seek { part: at ?? 0.5 }) },
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/words.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_SPEED") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/speed-choices.png", msg: .Some(.Speed { percent: 150 }) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/speed-set.png", msg: .Some(.Toggle) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Toggle) },
+                bloodshelf_mac.Step { seconds: 10.0, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/speed-after.png", letter: .Some(']') },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/speed-key.png", msg: .Some(.Back) },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_SKIPS") is .Some(_) {
             for step in [

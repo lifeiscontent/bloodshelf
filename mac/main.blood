@@ -223,6 +223,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
                         if script.len() > 0 { film[0].set_volume(0.0f32) }
+                        film[0].keep_rate(bloodshelf_client.speed_of(s))
                         if s.together.id == 0 { film[0].play() }
                     }
                     saved = s.now
@@ -251,6 +252,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     bloodshelf_client.save(mut s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
+                .Speed => { if film.len() > 0 { film[0].keep_rate(bloodshelf_client.speed_of(s)) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {
                     bloodshelf_client.save(mut s, mut l)

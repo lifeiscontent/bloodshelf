@@ -1,0 +1,64 @@
+/// The speed of a film or a show: slower for a hard language, faster for a slow talk.
+namespace bloodshelf_client
+
+/// The speeds in percent. All of them keep the height of the voices.
+priv const SPEEDS: [u64; 6] = [50, 75, 100, 125, 150, 200]
+
+/// People who watch together have one speed, and a channel cannot go faster than its time.
+pub fn has_speed(s: State) -> bool { s.film.len() > 0 && s.film[0].channel == 0 && s.together.id == 0 }
+
+/// The speed for the player. 1 is the usual speed.
+pub fn speed_of(s: State) -> f32 { if has_speed(s) { s.speed.to_f32() / 100.0 } else { 1.0 } }
+
+priv fn speed_name(percent: u64) -> str {
+    if percent == 100 { return "Normal" }
+    let (whole, rest) = (percent / 100, percent % 100)
+    if rest == 0 { "$whole×" } else if rest % 10 == 0 { "$whole.${rest / 10}×" } else { "$whole.$rest×" }
+}
+
+/// The next speed of the list in this direction, or the same one at an end.
+priv fn speed_by(now: u64, by: i64) -> u64 {
+    let found = now
+    for n in 0..SPEEDS.len() {
+        if by > 0 && found == now && SPEEDS[n] > now { found = SPEEDS[n] }
+        if by < 0 && SPEEDS[n] < now { found = SPEEDS[n] }
+    }
+    found
+}
+
+priv fn set_speed(mut s: State, percent: u64) {
+    if has_speed(s) {
+        s.speed = percent
+        s.orders.push(.Speed)
+    }
+    wake(mut s)
+}
+
+/// The speeds in one row below the other choices.
+priv fn speeds(mut v: ui.View<Msg>, now: u64) {
+    v.col("speeds", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+        panel_title(mut v, "Speed")
+        v.row("row", ui.Box { w: .Hug, gap: 4.0, pad: insets(19.0, 0.0, 0.0, 0.0) }) { mut v =>
+            for n in 0..SPEEDS.len() {
+                let (percent, on) = (SPEEDS[n], SPEEDS[n] == now)
+                let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL2) })
+                let name = speed_name(percent)
+                v.row_at("speed", n, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+                    v.on_click(.Speed { percent })
+                    v.describe_label(name)
+                    write(mut v, "name", name, face(if on { BOLD } else { MEDIUM }, 14.0), if on { INK } else { TEXT })
+                }
+            }
+        }
+    }
+}
+
+test "The speed goes up and down in its list and stops at the ends" {
+    assert speed_by(100, 1) == 125
+    assert speed_by(100, -1) == 75
+    assert speed_by(200, 1) == 200
+    assert speed_by(50, -1) == 50
+    assert speed_name(150) == "1.5×"
+    assert speed_name(75) == "0.75×"
+    assert speed_name(200) == "2×"
+}

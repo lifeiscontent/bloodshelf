@@ -543,6 +543,8 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
         CMTime near = CMTimeMake(100, 1000);
         [p seekToTime:CMTimeMake(ms, 1000) toleranceBefore:near toleranceAfter:near];
     }
+    // People who watch together have one speed.
+    _player.speeds = @[];
     p.rate = rate;
 }
 

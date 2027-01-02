@@ -54,6 +54,7 @@ pub extern service Av {
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
     @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)
     @objc("rate") priv fn rate(p: objc.Id<objc.AnyObj>) -> f32
+    @objc("setDefaultRate:") priv fn set_default_rate(p: objc.Id<objc.AnyObj>, rate: f32)
     @objc("setRate:") priv fn set_rate(p: objc.Id<objc.AnyObj>, rate: f32)
     @objc("timeControlStatus") priv fn control_status(p: objc.Id<objc.AnyObj>) -> i64
     @objc("isPlaybackLikelyToKeepUp") priv fn keeps_up(item: objc.Id<objc.AnyObj>) -> bool
@@ -234,6 +235,11 @@ pub fn Film.set_volume(f: Film, volume: f32) needs { Av } { objc.with_id(f.playe
 /// Plays at this speed. 1 is the usual speed, and 0 is a pause.
 pub fn Film.set_rate(f: Film, rate: f32) needs { Av } {
     objc.with_id(f.player) { p => if std.f32.abs(Av.rate(p) - rate) > 0.004 { Av.set_rate(p, rate) } }
+}
+/// Plays at this speed now, if it plays, and after each pause.
+pub fn Film.keep_rate(f: Film, rate: f32) needs { Av } {
+    objc.with_id(f.player) { p => Av.set_default_rate(p, rate) }
+    if f.is_playing() { f.set_rate(rate) }
 }
 pub fn Film.rate(f: Film) -> f32 needs { Av } { objc.with_id(f.player) { p => Av.rate(p) } }
 /// The player has the pictures for the next seconds.
