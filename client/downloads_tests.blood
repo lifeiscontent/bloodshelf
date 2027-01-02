@@ -6,6 +6,13 @@ priv fn piece_of(id: i64, title: str, episode: i64) -> Download {
 
 priv fn line_for_test() -> Line { Line { to: Server { address: "http://s", person: 1 }, asked: std.Set.new() } }
 
+test "a person without the right to download gets no button for it" {
+    let s = State {}
+    assert can_download(s)
+    s.account.downloads = false
+    assert !can_download(s)
+}
+
 test "without the server, the library has the complete downloads, and a position stays" {
     let (s, l) = (State { now: 9.0 }, line_for_test())
     let half = piece_of(8, "Copper", 0)

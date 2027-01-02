@@ -1,4 +1,5 @@
-/// What each person can see: the libraries that the owner chose for them, and the highest age.
+/// What each person can see: the libraries that the owner chose for them, and the highest age. The owner also chooses who
+/// can download.
 ///
 /// A library is a directory inside the directory with the films, if it has two or more titles. All other
 /// films together are the library `OTHERS`. The view `shown` has one row for each person and each item that
@@ -36,6 +37,9 @@ WHERE (p.age_limit < 0 OR (COALESCE(a.age, f.age, -1) >= 0 AND COALESCE(a.age, f
 AND (p.sees = '' OR instr(p.sees, char(10) || CASE WHEN i.folder IN (SELECT folder FROM items GROUP BY folder HAVING COUNT(DISTINCT lower(title)) > 1) THEN i.folder ELSE '/' END || char(10)) > 0)
 """
 
+/// `downloads` is 0 for a person who cannot take a video with them.
+priv const DOWNLOADS: str = "ALTER TABLE people ADD COLUMN downloads INTEGER NOT NULL DEFAULT 1"
+
 /// The directory of a video inside `root`, or `OTHERS` when the video is not in one.
 pub fn folder_of(root: str, path: str) -> str {
     let start = if root.ends_with("/") { root.clone() } else { "$root/" }
@@ -68,21 +72,21 @@ pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
 /// What a person can see. `age` is -1 when they have no limit. `all` is true when they see each library, also the
 /// new ones.
 @derive(std.Json, Eq, Show)
-pub struct Limits { pub age: i64, pub all: bool, pub libraries: Vec<Library> }
+pub struct Limits { pub age: i64, pub all: bool, pub downloads: bool, pub libraries: Vec<Library> }
 
 @derive(std.Json)
-priv struct NewLimits { age: i64 = -1, all: bool = true, sees: Vec<str> = [] }
+priv struct NewLimits { age: i64 = -1, all: bool = true, downloads: bool = true, sees: Vec<str> = [] }
 
 @derive(std.Json, Copy)
 priv struct NewAge { age: i64 }
 
 @derive(sql.Row)
-priv struct LimitRow { age_limit: i64, sees: str }
+priv struct LimitRow { age_limit: i64, sees: str, downloads: bool }
 
 /// A library on a drive that is not connected stays in the list with no titles. Without it, the owner
 /// cannot see that a person does not see it, and "all" would open it.
 priv fn limits_of(id: i64) -> Option<Limits> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT age_limit, sees FROM people WHERE id = $id".query_as<LimitRow>()?
+    let rows = sql"SELECT age_limit, sees, downloads FROM people WHERE id = $id".query_as<LimitRow>()?
     if rows.is_empty() { return .None }
     let sees = rows[0].sees.clone()
     let libraries = sql"""
@@ -91,8 +95,11 @@ priv fn limits_of(id: i64) -> Option<Limits> needs { sql.Db } fails { sql.Error 
         FROM (SELECT folder, COUNT(DISTINCT title) AS titles, COUNT(DISTINCT CASE WHEN missing = 0 THEN title END) AS present FROM titles GROUP BY folder)
         GROUP BY name ORDER BY name = '/', name COLLATE NOCASE
         """.query_as<Library>()?
-    .Some(Limits { age: rows[0].age_limit, all: sees.is_empty(), libraries })
+    .Some(Limits { age: rows[0].age_limit, all: sees.is_empty(), downloads: rows[0].downloads, libraries })
 }
+
+/// True when this person can keep videos on a device.
+pub fn can_download(id: i64) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT COUNT(*) FROM people WHERE id = $id AND downloads = 1".scalar<i64>()? > 0 }
 
 /// True when this person can see less than the owner.
 pub fn is_limited(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
@@ -107,7 +114,7 @@ priv fn set_limits(id: i64, new: NewLimits) -> bool needs { sql.Db } fails { sql
         sees.push("\n")
         for l in now.libraries { if new.sees.contains(l.name) { sees.push("${l.name}\n") } }
     }
-    sql"UPDATE people SET age_limit = ${new.age}, sees = $sees WHERE id = $id AND role <> 'owner'".exec()? > 0
+    sql"UPDATE people SET age_limit = ${new.age}, sees = $sees, downloads = ${new.downloads} WHERE id = $id AND role <> 'owner'".exec()? > 0
 }
 
 /// An invitation that nobody used yet. `name` is the person who gets a new password. `left` is in seconds.

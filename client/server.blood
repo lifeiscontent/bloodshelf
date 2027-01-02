@@ -73,6 +73,7 @@ pub struct Person {
     pub age: i64 = -1,
     /// They do not see each library.
     pub some: bool = false,
+    pub downloads: bool = true,
 }
 
 @derive(std.Json, Eq, Show)
@@ -80,10 +81,10 @@ pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
 
 /// What a person can see. `age` is -1 when they have no limit.
 @derive(std.Json, Eq, Show)
-pub struct Limits { pub age: i64 = -1, pub libraries: Vec<Library> = [] }
+pub struct Limits { pub age: i64 = -1, pub downloads: bool = true, pub libraries: Vec<Library> = [] }
 
 @derive(std.Json)
-priv struct NewLimits { age: i64, all: bool, sees: Vec<str> }
+priv struct NewLimits { age: i64, all: bool, downloads: bool, sees: Vec<str> }
 
 @derive(std.Json, Copy)
 priv struct NewAge { age: i64 }
@@ -118,7 +119,7 @@ priv struct NewName { name: str }
 priv struct NewInvite { role: str, person: i64 }
 
 @derive(std.Json)
-pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false, pub mark: str = "", pub away: WayHere = WayHere {}, pub stats: bool = false }
+pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false, pub mark: str = "", pub away: WayHere = WayHere {}, pub stats: bool = false, pub downloads: bool = true }
 
 @derive(std.Json)
 priv struct Knock { token: str, name: str, password: str, device: str }
@@ -437,7 +438,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Remove { id } => http.ClientRequest.delete("$at/api/people/$id"),
         .Invite { guest, id } => http.ClientRequest.post("$at/api/invites").with_json_body(std.json.encode(NewInvite { role: if guest { "guest" } else { "home" }, person: id })),
         // A person who sees all libraries also sees the new ones.
-        .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
+        .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, downloads: limits.downloads, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
         .Later { id, yes } => if yes { http.ClientRequest.put("$at/api/items/$id/later") } else { http.ClientRequest.delete("$at/api/items/$id/later") },
         .Stars { song, id, stars } => http.ClientRequest.put(if song { "$at/api/music/$id/stars" } else { "$at/api/items/$id/stars" }).with_json_body(std.json.encode(NewStars { stars })),
         .StopPlaying { device, person } => http.ClientRequest.post("$at/api/now/stop").with_json_body(std.json.encode(WantedStop { device, person })),

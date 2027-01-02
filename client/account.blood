@@ -87,6 +87,8 @@ pub struct Account {
     pub removed: Vec<Removed> = [],
     /// The owner keeps what people play.
     pub stats: bool = false,
+    /// The owner lets this person keep videos on a device.
+    pub downloads: bool = true,
     /// The limits that the owner changes now.
     pub limits: Limits = Limits {},
     pub keys: Keys = Keys {},
@@ -199,7 +201,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Pin { .. } => Asks { title: "PIN for $name", lead: "It has 4 to 8 digits.", button: "Save PIN", labels: ["New PIN"], hidden: true },
         .Add => Asks { title: "Add a person", lead: "They get their own watch positions. They need no password on the devices of your home.", button: "Add", labels: ["Name"], hidden: false },
         .Remove { .. } => Asks { title: "Remove $name?", lead: "This also removes their watch history.", button: "Remove", labels: [], hidden: false },
-        .Limits { .. } => Asks { title: "What $name can see", lead: "With an age, they do not see a title whose age nobody knows. You can add the age on the page of the title.", button: "Save", labels: [], hidden: false },
+        .Limits { .. } => Asks { title: "Limits for $name", lead: "With an age, they do not see a title whose age nobody knows. You can add the age on the page of the title.", button: "Save", labels: [], hidden: false },
         .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
         .Discard { id } if film_version(s.home, id).len() > 0 => Asks { title: "Remove $name, ${film_version(s.home, id)}?", lead: "The other versions stay. You can put this one back for 30 days: open You, then “Removed”. After that, the server deletes the file.", button: "Remove", labels: [], hidden: false },
         .Discard { .. } => Asks { title: "Remove $name?", lead: "It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.", button: "Remove", labels: [], hidden: false },
@@ -404,6 +406,14 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                 draw_ages(mut v, "No limit", [6, 9, 12, 14, 16], s.account.limits.age, wide - inside * 2.0)
                 label(mut v, "libraries-label", "Libraries")
                 draw_libraries(mut v, s.account.limits.libraries)
+                label(mut v, "downloads-label", "Downloads")
+                let may = s.account.limits.downloads
+                v.row("may", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: R_SMALL }) }) { mut v =>
+                    v.on_click(.MayDownload)
+                    v.describe_label("Videos on their devices, ${if may { "allowed" } else { "not allowed" }}")
+                    icon(mut v, if may { "checkmark.circle.fill" } else { "circle" }, 18.0, if may { PINK } else { QUIET })
+                    write(mut v, "name", "Keep videos on their devices", face(MEDIUM, T_BODY), INK)
+                }
             }
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Fetch { id, show } { draw_wish(mut v, s, id, show, wide - inside * 2.0) }
@@ -573,6 +583,7 @@ priv fn facts_of_person(p: Person) -> str {
     if p.has_pin { out.push("has a PIN") }
     if p.age >= 0 { out.push("up to age ${p.age}") }
     if p.some { out.push("some libraries") }
+    if !p.downloads { out.push("no downloads") }
     std.text.join(out, ", ")
 }
 

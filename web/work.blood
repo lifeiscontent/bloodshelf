@@ -113,7 +113,7 @@ priv struct Change { id: i64, secret: str }
 priv struct NewInvite { role: str, person: i64 }
 
 @derive(std.Json)
-priv struct NewLimits { age: i64, all: bool, sees: Vec<str> }
+priv struct NewLimits { age: i64, all: bool, downloads: bool, sees: Vec<str> }
 
 @derive(std.Json, Copy)
 priv struct NewAge { age: i64 }
@@ -647,7 +647,7 @@ priv fn reply(mut s: State, mut c: web.Cmds<Msg>, f: web.Form) {
         .Limits { person, limits, .. } => {
             let sees = f.all("see")
             // A person who sees all libraries also sees the new ones.
-            send(mut s, mut c, .Change, web.Request.put_json("/api/people/$person/limits", NewLimits { age: number(field(f, "age")), all: sees.len() == limits.libraries.len(), sees }))
+            send(mut s, mut c, .Change, web.Request.put_json("/api/people/$person/limits", NewLimits { age: number(field(f, "age")), all: sees.len() == limits.libraries.len(), downloads: field(f, "downloads") == "yes", sees }))
         },
         .Age { item, .. } => send(mut s, mut c, .Change, web.Request.put_json("/api/items/$item/age", NewAge { age: number(field(f, "age")) })),
         .Discard { parts, .. } => send(mut s, mut c, .Discarded, web.Request.delete("/api/items/${if parts.len() == 1 { parts[0].value.clone() } else { field(f, "part") }}")),

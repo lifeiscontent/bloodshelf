@@ -183,7 +183,7 @@ priv fn draw_people(s: State, mut v: web.View<Msg>) {
                 }
                 if p.role == "owner" { return }
                 if s.props.state == "in" {
-                    let can = "What ${p.name} can see"; v.button("limits", "Limits", .Limits(p.id), class: "small", label: can, disabled: s.is_busy())
+                    let can = "Limits for ${p.name}"; v.button("limits", "Limits", .Limits(p.id), class: "small", label: can, disabled: s.is_busy())
                     if !p.has_password { v.button("pin", if p.has_pin { "Change PIN" } else { "Add a PIN" }, .Open(.PinOf { person: p.id, name: p.name.clone() }), class: "small") }
                     v.button("link", if p.has_password { "New password" } else { "Invite" }, .Invite { role: p.role.clone(), person: p.id }, class: "small", disabled: s.is_busy())
                 }
@@ -296,6 +296,7 @@ priv fn facts_of_person(p: Person) -> Vec<str> {
     if !p.has_password { out.push("without a password") }
     if p.age >= 0 { out.push("up to age ${p.age}") }
     if p.some { out.push("some libraries") }
+    if !p.downloads { out.push("no downloads") }
     out
 }
 
@@ -414,7 +415,7 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     "Done"
                 },
                 .Limits { name, limits, .. } => {
-                    v.h2 { v => v.text("What $name can see") }
+                    v.h2 { v => v.text("Limits for $name") }
                     draw_ages(mut v, "Highest age", "No limit", [6, 9, 12, 14, 16], limits.age)
                     v.p(class: "hint") { v => v.text("With a limit, $name does not see a title whose age nobody knows. You can add the age on the page of the title.") }
                     v.el("fieldset") { v =>
@@ -425,6 +426,13 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                                 v.span(class: "name") { v => v.text(if l.name == "/" { "Everything else" } else { l.name.clone() }) }
                                 v.span(class: "facts") { v => v.text("${l.titles}") }
                             }
+                        }
+                    }
+                    v.el("fieldset") { v =>
+                        v.el("legend") { v => v.text("Downloads") }
+                        v.label { v =>
+                            v.el("input") { v => v.attr("type", "checkbox"); v.attr("name", "downloads"); v.attr("value", "yes"); if limits.downloads { v.attr("checked", "") } }
+                            v.span(class: "name") { v => v.text("Keep videos on their devices, in the apps") }
                         }
                     }
                     "Save"

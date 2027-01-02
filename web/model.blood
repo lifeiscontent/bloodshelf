@@ -61,14 +61,14 @@ pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false, pub has_second: bool = false, pub stats: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool, pub age: i64 = -1, pub some: bool = false }
+pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool, pub age: i64 = -1, pub some: bool = false, pub downloads: bool = true }
 
 /// See `limits.blood`.
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Library { pub name: str, pub titles: i64, pub seen: bool }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Limits { pub age: i64, pub all: bool, pub libraries: Vec<Library> }
+pub struct Limits { pub age: i64, pub all: bool, pub downloads: bool = true, pub libraries: Vec<Library> }
 
 /// An invitation that nobody used yet. `name` is the person who gets a new password.
 @derive(std.Json, Eq, Show, web.Wire)

@@ -311,8 +311,8 @@ pub fn file_address(directory: str, name: str) -> str {
     out
 }
 
-/// The server in the app uses files of this computer, thus a second file has no use.
-priv fn can_download(s: State) -> bool { !s.away && s.own.folder.is_empty() }
+/// The server in the app uses files of this computer, thus a second file has no use. The owner can refuse downloads.
+priv fn can_download(s: State) -> bool { !s.away && s.own.folder.is_empty() && s.account.downloads }
 
 /// Shows the downloads in place of the library.
 pub fn go_away(mut s: State, mut l: Line) -> bool {

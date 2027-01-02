@@ -32,7 +32,7 @@ test "a person with limits cannot see or play the other films, and cannot go aro
 
         // A directory with one film is not a library.
         let first = std.json.decode_bytes<Limits>(s.call(ask(.Get, at, ada, "")).body)?
-        assert first == (Limits { age: -1, all: true, libraries: [Library { name: "Kids", titles: 2, seen: true }, Library { name: "Late", titles: 2, seen: true }, Library { name: "/", titles: 2, seen: true }] })
+        assert first == (Limits { age: -1, all: true, downloads: true, libraries: [Library { name: "Kids", titles: 2, seen: true }, Library { name: "Late", titles: 2, seen: true }, Library { name: "/", titles: 2, seen: true }] })
         assert titles_for(kid.id)? == "Ant Bee Cat Dog Eel Fox"
 
         // Nobody knows the age of Bee and Fox.
@@ -44,9 +44,17 @@ test "a person with limits cannot see or play the other films, and cannot go aro
         assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":6}")).status == 204
         assert titles_for(kid.id)? == "Ant Cat"
 
+        // The kid cannot download, but can still watch.
+        assert s.call(ask(.Put, at, ada, "{\"age\":12,\"all\":false,\"downloads\":false,\"sees\":[\"Kids\",\"/\"]}")).status == 204
+        assert std.json.decode_bytes<Limits>(s.call(ask(.Get, at, ada, "")).body)?.downloads == false
+        assert can_download(1)? && !can_download(kid.id)?
+        let ant = list_items(1)?[0].id
+
         // The kid watches on the device of Ada.
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
         for path in ["/media/$fox", "/media/$fox/film.m3u8", "/media/$fox/picture/0", "/media/$fox/poster", "/api/items/$fox/details", "/api/items/$fox/stream", "/media/$fox/copy/0/-1.mp4"] { assert s.call(ask(.Get, path, ada, "")).status == 404 }
+        assert s.call(ask(.Put, "/api/items/$ant/copy/0/-1", ada, "")).status == 403
+        assert s.call(ask(.Get, "/media/$ant/copy/0/-1.mp4", ada, "")).status == 403
         // Ada watches Fox with other people. The kid does not see that, and cannot join.
         let .Some(viewing) = Together.join(0, fox, 0, 1, "Ada") else { fail std.NotFound {} }
         assert std.text.from_utf8_lossy(s.call(ask(.Get, "/api/together", ada, "")).body) == "[]"

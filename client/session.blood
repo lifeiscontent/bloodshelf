@@ -91,6 +91,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.has_pin = me.has_pin
             s.account.has_second = me.has_second
             s.account.stats = me.stats
+            s.account.downloads = me.downloads
             if other { l.ask(.Downloads) }
             let new_way = learn_way(mut l, me.away, me.state)
             return other || new_way
