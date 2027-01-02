@@ -29,7 +29,7 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         note_over(mut v, together_note(s), calm)
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm); cut_over(mut v, s, f, size, calm) }
-        if f.choices { choices(mut v, f, lines) } else { skips_over(mut v, s, f, calm) }
+        if f.choices { choices(mut v, f, lines, can_find(s, f)) } else { skips_over(mut v, s, f, calm) }
     }
     if f.channel != 0 {
         v.key(.Up, ui.Mods {}, .Zap { by: -1 })
@@ -82,7 +82,7 @@ priv fn cut_over(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size, calm:
 }
 
 /// The panel with the sounds, the subtitles and the quality.
-priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64) {
+priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64, finds: bool) {
     v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: PLAYER_SIDE, top: 0.0, right: PLAYER_SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(LIFT2), radius: 14.0, blocks_input: true, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true, fade_exit: true })
         v.row("choices", ui.Box { w: .Hug, gap: 26.0, pad: ui.Insets.all(20.0), align: .Start, style: st }) { mut v =>
@@ -96,6 +96,7 @@ priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64) {
                 panel_title(mut v, "Subtitles")
                 choice(mut v, 0, "Off", f.words < 0, 34.0, .Subtitles { n: -1 })
                 for n in 0..f.subtitles.len() { choice(mut v, n + 1, f.subtitles[n].name, n.to_i64() == f.words, 34.0, .Subtitles { n: n.to_i64() }) }
+                if finds { choice(mut v, f.subtitles.len() + 1, "Find more...", false, 34.0, .FindHere) }
             }
             if f.qualities.len() > 0 {
                 let limit = limit_of(f.qualities, lines)
@@ -195,7 +196,7 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), INK)
                 if chapter_at(f.marks.chapters, f.position) is .Some(n) { write(mut v, "chapter", f.marks.chapters[n].title, face(MEDIUM, 14.0), TEXT) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 || can_find(s, f) { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
                 v.spacer("air", .Fixed { pt: KEY }, .Fixed { pt: KEY })
                 if can_cast(s) { key_button(mut v, "cast", "Play on a TV", "tv", .Ask { ask: .Cast { id: f.item.id } }) }
                 key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)

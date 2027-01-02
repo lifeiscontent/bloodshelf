@@ -123,7 +123,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Lost => { let _ = look_again(mut s, mut l) },
         .Afar { now } => { s.account.afar = move now },
         .FoundWords { id, language, found, note } => take_found(mut s, id, language, move found, note),
-        .GotWords { id, file, note } => take_got(mut s, id, file, note),
+        .GotWords { id, file, note } => take_got(mut s, mut l, id, file, note),
         .Limits { id, limits } => {
             // The person can leave the page while the server answers.
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account {

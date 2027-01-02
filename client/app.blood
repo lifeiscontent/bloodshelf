@@ -103,6 +103,8 @@ pub enum Msg {
     FixName { text: str }
     FindMatches
     /// Shows the languages of the subtitles, and then looks in one of them.
+    /// Finds subtitles for the film that plays.
+    FindHere
     WordsLanguages
     WordsIn { language: str }
     WordsFor { id: i64 }
@@ -718,6 +720,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.menu = .None
             end_edit(mut s)
             let last: Option<Page> = try s.pages.pop()
+            if last is .Some(.Form { ask: .Words { .. } }) { leave_finds(mut s) }
             if last is .Some(.Player) { s.orders.push(.Close) }
             if last is .Some(.Photo) { s.viewer.clear() }
             if last is .Some(.Program { id }) { s.tv.opened.retain({ p => p.id != id }) }
@@ -759,13 +762,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             renew_wall(mut s)
         },
         .Toggle => {
-            if s.film.len() > 0 {
-                s.film[0].playing = !s.film[0].playing
-                // Together, all people start at the same moment. The server tells when.
-                if s.together.id == 0 || !s.film[0].playing { s.orders.push(if s.film[0].playing { .Play } else { .Pause }) }
-                let at = s.film[0].position
-                tell(mut s, if s.film[0].playing { "play" } else { "pause" }, at, 0)
-            }
+            toggle(mut s)
             wake(mut s)
         },
         .Jump { by } if s.film.len() > 0 && s.film[0].channel != 0 => {
@@ -1077,6 +1074,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .FixName { text } => { s.fixing.text = text.clone() },
         .FindMatches => find_matches(mut s),
+        .FindHere => find_here(mut s),
         .WordsLanguages => { s.finds.choose = true; s.finds.note = "" },
         .WordsIn { language } => { s.finds.language = language.clone(); look_for_words(mut s) },
         .WordsFor { id } => { turn_form(mut s, .Words { id }); open_finds(mut s, id) },
@@ -1172,6 +1170,18 @@ priv fn limit_quality(mut s: State) {
 pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>, move qualities: Vec<Quality>) {
     if s.film.is_empty() { return }
     s.film[0].tracked = true
+    // The person just got these, and they can have the same language as those in the file.
+    let new: Option<str> = .None
+    if s.finds.fresh && s.finds.id == s.film[0].item.id {
+        // The ids are the places in the list, thus they are different now. The names stay.
+        let old: Vec<str> = [t.name.clone() for t in s.film[0].subtitles]
+        for n in 0..subtitles.len() {
+            let at: Option<u64> = old.find_index({ name => name == subtitles[n].name })
+            if at is .Some(x) { old[x] = "" } else if new.is_none() { new = .Some(subtitles[n].name.clone()) }
+        }
+    }
+    s.finds.fresh = false
+    defer choose_new(mut s, new)
     let here = download_of(s, s.film[0].item.id)
     if here is .Some(d) && d.done && !is_casting(s) {
         // The file has one sound, and its pictures stay as they are.
@@ -1194,6 +1204,16 @@ pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Tr
     if s.words_language.len() > 0 {
         for n in 0..s.film[0].subtitles.len() { if s.film[0].subtitles[n].language == s.words_language { choose_words(mut s, n.to_i64()); break } }
     }
+}
+
+/// Stops the film for some time, or goes on.
+priv fn toggle(mut s: State) {
+    if s.film.is_empty() { return }
+    s.film[0].playing = !s.film[0].playing
+    // Together, all people start at the same moment. The server tells when.
+    if s.together.id == 0 || !s.film[0].playing { s.orders.push(if s.film[0].playing { .Play } else { .Pause }) }
+    let at = s.film[0].position
+    tell(mut s, if s.film[0].playing { "play" } else { "pause" }, at, 0)
 }
 
 /// Opens the player with the item `id`.
