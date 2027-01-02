@@ -243,6 +243,9 @@ test "a browser without lists of parts gets a song as a WAV file, in any pieces"
         assert scan("/v")?.songs == 1
         let s = http.TestServer.new()?
         let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        // The system of a phone refuses a part that it did not ask for.
+        let res = s.call(ask(.Get, "/music/1?wave", ada, ""))
+        assert res.status == 200 && res.body.len() == 80_044
         // A player of Apple refuses an answer that is shorter than its question.
         let res = s.call(ask(.Get, "/music/1?wave", ada, "").header("Range", "bytes=0-"))
         assert res.status == 206 && res.header("content-range") == .Some("bytes 0-80043/80044") && res.body[0..4] == b"RIFF"

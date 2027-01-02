@@ -386,11 +386,13 @@ priv fn wave_bytes(path: str, from: u64, end: u64) -> Vec<u8> needs { Reels, std
 priv fn song_wave(path: str, req: http.Request) -> http.Response needs { Reels, Files, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
     let size = provide { Film(path) } { try { whole_song(remux.open()?)?.size } catch { BadMedia { reason } => fail BadMedia { reason: reason.clone() }, e => fail bad(e) } }
     if req.head.method is .Head { return http.Response { status: 200, content_type: "audio/wav", headers: "", body: .SizedEmpty(size) }.with_header("Accept-Ranges", "bytes") }
-    let (from, end) = match http.parse_byte_range(req.header("range") ?? "bytes=0-", size) {
-        .Satisfied(r) => (r.start, r.end),
-        _ => return http.Response.error_json(416, "bad_range", "The range is after the end of the file.").with_header("Content-Range", "bytes */$size"),
+    let (status, from, end) = match http.parse_byte_range(req.header("range") ?? "", size) {
+        .Satisfied(r) => (206u16, r.start, r.end),
+        .None | .Ignore => (200u16, 0u64, size),
+        .Unsatisfiable => return http.Response.error_json(416, "bad_range", "The range is after the end of the file.").with_header("Content-Range", "bytes */$size"),
     }
     let small = end - from <= PIECE * 2
-    let res = http.Response.bytes(206, if small { wave_bytes(path, from, end)? } else { [] }).with_header("Content-Type", "audio/wav").with_header("Accept-Ranges", "bytes").with_header("Content-Range", "bytes $from-${end - 1}/$size")
+    let res = http.Response.bytes(status, if small { wave_bytes(path, from, end)? } else { [] }).with_header("Content-Type", "audio/wav").with_header("Accept-Ranges", "bytes")
+    if status == 206 { res = res.with_header("Content-Range", "bytes $from-${end - 1}/$size") }
     if small { res } else { res.with_header(PART_HEADER, "${Files.start(path, true, from, end)}") }
 }
