@@ -19,6 +19,17 @@ priv const NINTH: [str; 3] = [
     "JUABa2oh6nSLpD7aK8CRo+5/xNON9syRNxH9/lEVbQtAAtDyzzywGCyplq5j4McNUFahlAQqgypQskGej/Aq23wzJU8CrbfDMlTwlNY2iBlv82gb+CZXeOlZCeaagXNqFzaTa80P3SDpAsbt5bitoa8b6V+ZABeZABeZABeDv4eYFBQ5gyFnMmgYEg==",
 ]
 
+priv const SEVENTH: [str; 3] = [
+    "DXyMOuwFV6LTCi0HmlCD8HViW2r2l3wNKkRZ4sY/tgEf3+fK9DjKoySQrt+ZMiUIA/TM61GG1eI1DbDW7m4gRdUaHPqiJcmvzuNFcYUWmFFoPNJotQotMctNPP+J36NCOKLTCi1Ci1Ci0ziM0EAA1keqUyUrZ9lb2MyZin3JvNyck3LFrk5uFV5vRaDAUA6Vpt+lZlaU+rG41s58bX12wRIi5Kvq6KYFoK9FphRaC5Ci0BRaYUWoUWhaaef8Tv0aEhRahRahRahRaAA=",
+    "TXq4WAKB3eOtUEIAkggBACDZRLLlN8tLv/XFh1ZrOa1tPRcLBkfAKB3BBIEoIAlBAlglKh4pTt21H+2r8a6+",
+    "TVi4WBU0cWmFRBTCv9BUYKroP+uYVyg8Bfl22ikAAAMKQHExikILQkpUhA2EEaNCLWC3uF5JMMqeagFtpdQI4lBBhEUkco2HCmWGFXkUc5H73/BcBacEaNCA",
+]
+priv const EIGHTH: [str; 3] = [
+    "ADBYCq76cwfTg80oSfSwDAkId9pjrKz8/DC4E8CQP60BT9/z5TocY4sSSKW/wpkmpbk+hCDtigWmOXxWwLN3Nw5cOLQ587g3Ftc7jRXGD6cwfTg80l9Og+nMcBsxQbDDGwVpHD6cwfToPp0H05nEZpaEC0xgnhjCE1KYPsduqClmR+EtFuISW40Q8QtwoYtH04MLSs6UYhDfzWCnZH5wNyzUL84/PWuErhJk6Tcs6IK76cwfTguQfTgH05g+nQfTgDZig2GGNgrSQfToPp0H06D6cA==",
+    "mCN+FqrAFlCcqDVUF/Dt1VSqrMS+V/N80PIm9NE2eNqYu1tcJeVEWFqhdVgCzgX58lVR8lVSJh8hcYjeGhZma+mZl6cEP5A=",
+    "mCNYWh8QCwuXFQA7CuqDGGTGEvtTVAsyS86G6C+shAPm8RERRN4kLRQdax9rnPjDbDK2CtCmirAubwgy5RQ+IBZZtHyNuQp0AiZm5mdQEeNT4CVNVgCyq1UN9U1laDGeCtCA",
+]
+
 priv fn bytes(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? }
 
 /// The light of the picture `t` before FFmpeg made it smaller.
@@ -28,8 +39,8 @@ priv fn light(t: i64, x: i64, y: i64) -> i64 {
 }
 
 test "a disc moves, and the pictures are near the original" {
-    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD)] {
-        let d = Decoder.new(version, 48, 32)?
+    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD), (Old.V7, SEVENTH), (Old.V8, EIGHTH)] {
+        let d = Decoder.new(version, 48, 32, bytes("yMO0gA==")?)?
         for t in 0..3u64 {
             let p = d.decode(bytes(all[t])?)?
             assert d.trouble == "" && p.len() == 48 * 32 * 3 / 2
@@ -84,15 +95,15 @@ test "the oldest version counts the light from the middle" {
 }
 
 test "damage does not stop the pictures after it" {
-    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD)] {
-        let first = Decoder.new(version, 48, 32)?
+    for (version, all) in [(Old.V2, SECOND), (Old.V3, THIRD), (Old.V7, SEVENTH), (Old.V8, EIGHTH)] {
+        let first = Decoder.new(version, 48, 32, bytes("yMO0gA==")?)?
         let good = first.decode(bytes(all[0])?)?
         for t in 0..2u64 {
             let d = bytes(all[t])?
             for n in 0..d.len() {
                 let bad = d.clone()
                 bad[n] = bad[n] ^ 0x5A
-                let x = Decoder.new(version, 48, 32)?
+                let x = Decoder.new(version, 48, 32, bytes("yMO0gA==")?)?
                 if t > 0 { let _ = x.decode(bytes(all[0])?)? }
                 let _: Option<Vec<u8>> = try x.decode(bad)
                 let _: Option<Vec<u8>> = try x.decode(bytes(all[1])?)
@@ -122,4 +133,19 @@ test "interlaced pictures of VC-1 with damage do not stop the decoder" {
         }
     }
     assert shown > 1000
+}
+
+test "a block of WMV 8 can change in one of its halves only" {
+    for (data, is_across) in [("oGHQNIGAFAAA", true), ("oHHQNIGAFAAA", false)] {
+        let d = Decoder.new(.V8, 16, 16, bytes("yGQggA==")?)?
+        let _ = d.decode(bytes("AEC8AAAAAAAA")?)?
+        let p = d.decode(bytes(data)?)?
+        assert d.trouble == ""
+        for y in 0..16u64 {
+            for x in 0..16u64 {
+                let is_there = x < 8 && y < 8 && (if is_across { y } else { x }) >= 4
+                assert p[y * 16 + x] == (if is_there { 186 } else { 128 })
+            }
+        }
+    }
 }

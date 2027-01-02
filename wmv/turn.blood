@@ -36,3 +36,45 @@ fn points_of(block: [i64; 64]) -> [i64; 64] {
     }
     out
 }
+
+/// A step for a side of 4 points. The result is 22.6 times larger than the points, as after a row of `turned`.
+@inline
+priv fn short_turned(c: [i64; 4]) -> [i64; 4] {
+    let (even, odd) = ((c[0] + c[2]) * 23170, (c[0] - c[2]) * 23170)
+    let (a, b) = (c[1] * 30274 + c[3] * 12540, c[1] * 12540 - c[3] * 30274)
+    [even + a, odd + b, odd - b, even - a]
+}
+
+/// The points of a block that is split into two halves. `is_across` is true for halves of 8 x 4 points, which are one below the
+/// other. Each half has 32 numbers in `block`.
+fn split_points(block: [i64; 64], is_across: bool) -> [i64; 64] {
+    let (half, out): ([i64; 64], [i64; 64]) = ([0; 64], [0; 64])
+    for part in 0..2u64 {
+        let first = part * 32
+        if is_across {
+            for y in 0..4u64 {
+                let c: [i64; 8] = [0; 8]
+                for n in 0..8u64 { c[n] = block[first + y * 8 + n] }
+                let r = turned(c, true)
+                for n in 0..8u64 { half[first + y * 8 + n] = r[n] }
+            }
+            for n in 0..8u64 {
+                let r = short_turned([half[first + n], half[first + 8 + n], half[first + 16 + n], half[first + 24 + n]])
+                for y in 0..4u64 { out[first + y * 8 + n] = (r[y] + (1 << 19)) >> 20 }
+            }
+        } else {
+            for y in 0..8u64 {
+                let at = first + y * 4
+                let r = short_turned([block[at], block[at + 1], block[at + 2], block[at + 3]])
+                for n in 0..4u64 { half[at + n] = (r[n] + 1024) >> 11 }
+            }
+            for n in 0..4u64 {
+                let c: [i64; 8] = [0; 8]
+                for y in 0..8u64 { c[y] = half[first + y * 4 + n] }
+                let r = turned(c, false)
+                for y in 0..8u64 { out[y * 8 + part * 4 + n] = r[y] }
+            }
+        }
+    }
+    out
+}

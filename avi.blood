@@ -156,7 +156,7 @@ priv fn avi_picture_codec(name: str) -> str {
     match name {
         "XVID" | "DIVX" | "DX50" | "FMP4" | "MP4V" | "MP4S" | "M4S2" | "XVIX" | "3IV2" | "RMP4" | "ZMP4" | "SIPP" | "BLZ0" | "DXGM" | "H263" | "U263" | "X263" => "mpeg4",
         "MPG2" | "MPEG" | "MPG1" | "MMES" | "DVR." | "M2V1" | "M1V1" => "mpeg2",
-        "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" => "msmpeg4",
+        "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" | "WMV1" | "WMV2" => "msmpeg4",
         "WMV3" => "wmv3",
         "WVC1" | "WMVA" => "vc1",
         "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",

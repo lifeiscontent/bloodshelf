@@ -71,7 +71,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 
 ## What it does
 
-- It plays MP4, MOV, MKV, WebM, AVI, WMV, ASF, MPEG-TS, M2TS, MPEG and VOB files. The pictures can be H.264, HEVC, AV1, VP9, VP8, MPEG-4 (DivX and Xvid), the three first versions of the MPEG-4 of Microsoft (DivX 3), Windows Media 9 and VC-1, MPEG-2, MPEG-1 or Motion JPEG. WMV 7 and WMV 8 pictures do not play yet. It changes the pictures or the sound when a device cannot play them, and it repairs the lines of old interlaced recordings.
+- It plays MP4, MOV, MKV, WebM, AVI, WMV, ASF, MPEG-TS, M2TS, MPEG and VOB files. The pictures can be H.264, HEVC, AV1, VP9, VP8, MPEG-4 (DivX and Xvid), the three first versions of the MPEG-4 of Microsoft (DivX 3), Windows Media 7, 8 and 9, VC-1, MPEG-2, MPEG-1 or Motion JPEG. It changes the pictures or the sound when a device cannot play them, and it repairs the lines of old interlaced recordings.
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
