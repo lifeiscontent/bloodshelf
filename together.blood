@@ -164,6 +164,10 @@ pub shareable service Together {
     fn place(device: i64, person: i64, what: Played, position_ms: i64)
     /// What plays now.
     fn uses() -> Vec<Use>
+    /// Stops what the person plays on the device. The result is false when nothing plays there.
+    fn stop(device: i64, person: i64) -> bool
+    /// With `take`, the app learns it one time and closes its player. Soon after that, the person can start something again.
+    fn is_stopped(device: i64, person: i64, take: bool) -> bool
 }
 
 /// All viewings. `last` is the last number of a viewing or a member.
@@ -181,6 +185,7 @@ priv fn Viewings.clean(mut t: Viewings, now: u64) {
 pub layer TogetherLive: Together needs { std.sys.Clock } {
     let all: std.sync.Shared<std.sync.Mutex<Viewings>> = std.sync.Shared.new_mutex<Viewings>(Viewings {})
     let used: std.sync.Shared<std.sync.Mutex<Vec<Use>>> = std.sync.Shared.new_mutex<Vec<Use>>([])
+    let stops: std.sync.Shared<std.sync.Mutex<Vec<Stop>>> = std.sync.Shared.new_mutex<Vec<Stop>>([])
 
     fn list() -> Vec<OpenViewing> {
         let now = std.sys.Clock.now()
@@ -236,6 +241,29 @@ pub layer TogetherLive: Together needs { std.sys.Clock } {
     fn uses() -> Vec<Use> {
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(used, { mut u => [x for x in u if x.is_on(now)] })
+    }
+
+    fn stop(device: i64, person: i64) -> bool {
+        let now = std.sys.Clock.now()
+        let found = std.sync.Shared.with_mutex(used, { mut u =>
+            let there = u.any({ x => x.device == device && x.person == person && x.is_on(now) })
+            u.retain({ x => x.device != device || x.person != person })
+            there
+        })
+        if found { std.sync.Shared.with_mutex(stops, { mut all => all.retain({ x => now < x.until && (x.device != device || x.person != person) }); all.push(Stop { device, person, until: now + STOPPED_FOR }) }) }
+        found
+    }
+
+    fn is_stopped(device: i64, person: i64, take: bool) -> bool {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(stops, { mut all =>
+            let .Some(n) = all.find_index({ x => x.device == device && x.person == person && now < x.until }) else { return false }
+            if !take { return true }
+            if all[n].known { return false }
+            all[n].known = true
+            all[n].until = now + CLOSES_FOR
+            true
+        })
     }
 }
 

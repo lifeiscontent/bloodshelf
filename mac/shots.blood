@@ -30,6 +30,7 @@
 /// With `SHOTS_STARS`, which is a song, it gives stars to a film, a show and that song, and looks at the library and the music after that.
 /// With `SHOTS_SLEEP`, the sleep timer pauses a film of more than a minute.
 /// With `SHOTS_PARTS`, a film goes from its first file to its second.
+/// With `SHOTS_STOPPED`, a film plays until the owner stops it on a different device.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
@@ -483,6 +484,11 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/parts-after.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/parts-home.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_STOPPED") is .Some(_) {
+            script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.Open { id: film ?? 0 }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) })
+            script.push(bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/stop-plays.png" })
+            script.push(bloodshelf_mac.Step { seconds: 14.0, shot: "$dir/stop-after.png" })
         } else if std.sys.Env.var("SHOTS_NOW") is .Some(_) {
             script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
             script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/now.png" })

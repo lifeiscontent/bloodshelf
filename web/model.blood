@@ -79,7 +79,7 @@ pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 
 /// One device that plays something. See `watching.blood`.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct NowPlaying { pub person: str, pub device: str, pub medium: str, pub id: i64, pub title: str, pub artist: str, pub season: i64, pub episode: i64, pub position_ms: i64, pub duration_ms: i64, pub lines: i64 }
+pub struct NowPlaying { pub at: i64, pub who: i64, pub person: str, pub device: str, pub medium: str, pub id: i64, pub title: str, pub artist: str, pub season: i64, pub episode: i64, pub position_ms: i64, pub duration_ms: i64, pub lines: i64 }
 
 /// What the owner can put back. See `removed.blood` for the meaning of 0.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -281,6 +281,8 @@ pub enum Job {
     Devices
     Invites
     NowPlaying
+    Stopped
+    StopSent
     Removed
     Keys
     /// The film or the episodes went away.

@@ -122,6 +122,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Looked { cross, found } => take_look(mut s, mut l, cross, found),
         .Lost => { let _ = look_again(mut s, mut l) },
         .NowPlaying { list } => { s.watching.list = move list },
+        .Stopped { yes } => if yes { stop_players(mut s) },
         .Afar { now } => { s.account.afar = move now },
         .FoundWords { id, language, found, note } => take_found(mut s, id, language, move found, note),
         .GotWords { id, file, note } => take_got(mut s, mut l, id, file, note),
@@ -141,6 +142,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 return false
             }
             if deed is .SetList { .. } { l.ask(.Playlists); return false }
+            if deed is .StopPlaying { .. } { tell_person(mut s, "Stopped."); l.ask(.NowPlaying); return false }
             // The stars are on the page already. The other lists of the server must have them too.
             if deed is .Stars { song, .. } { if !song { l.ask(.Home) }; return false }
             if deed is .Later { .. } { tell_person(mut s, note_of(deed)); l.ask(.Home); return false }

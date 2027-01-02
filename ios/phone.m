@@ -29,6 +29,7 @@ static const double kHeardAfter = 15;
 @property(nonatomic) UIStackView *skips;
 @property(nonatomic) Cuts *cuts;
 - (void)closed;
+- (void)putAway;
 - (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text;
 - (void)tell:(uint32_t)kind at:(int32_t)a and:(int32_t)b text:(NSData *)text;
 @end
@@ -697,6 +698,11 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     });
 }
 
+// The film can also be a small picture above the pages.
+- (void)putAway {
+    if (_player.presentingViewController) [self dismissViewControllerAnimated:YES completion:nil]; else [self closed];
+}
+
 - (void)closed {
     Player *p = _player;
     if (!p) return;
@@ -738,6 +744,8 @@ void media_phone_play(const uint8_t *address, size_t address_length, const uint8
     NSString *proof = text(cookie, cookie_length), *name = text(title, title_length);
     dispatch_async(dispatch_get_main_queue(), ^{ if (url) [shown play:url cookie:proof title:name from:from_ms go:go]; });
 }
+
+void media_phone_close(void) { dispatch_async(dispatch_get_main_queue(), ^{ [shown putAway]; }); }
 
 void media_phone_steer(float rate, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown steer:rate to:to_ms]; }); }
 
@@ -804,10 +812,7 @@ void media_phone_listen(const uint8_t *lines, size_t lines_length, uint64_t at, 
     NSArray *songs = songs_in(text(lines, lines_length));
     shown.music.waits = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        // The film can be a small picture above the pages.
-        if (shown.player) {
-            if (shown.player.presentingViewController) [shown dismissViewControllerAnimated:YES completion:nil]; else [shown closed];
-        }
+        [shown putAway];
         [shown.music play:songs at:(NSInteger)at server:address cookie:proof];
     });
 }

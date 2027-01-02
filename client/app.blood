@@ -94,6 +94,7 @@ pub enum Msg {
     Stars { id: i64, stars: i64 }
     SongStars { id: i64, stars: i64 }
     Favourites
+    StopPlaying { device: i64, person: i64 }
     See { n: u64 }
     /// The part of a show on the page `Form`.
     Part { n: u64 }
@@ -1003,6 +1004,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Stars { id, stars } => give_stars(mut s, id, stars),
         .SongStars { id, stars } => give_song_stars(mut s, id, stars),
         .Favourites => play_favourites(mut s),
+        .StopPlaying { device, person } => {
+            s.deeds.push(.StopPlaying { device, person })
+            s.orders.push(.Deeds)
+        },
         .HomeVideo { id, yes } => {
             s.deeds.push(.HomeVideo { id, yes })
             s.orders.push(.Deeds)

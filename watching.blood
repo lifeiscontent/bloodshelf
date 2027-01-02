@@ -5,6 +5,12 @@
 namespace bloodshelf
 
 priv const NOW_ROUTE: u32 = 131
+priv const STOP_ROUTE: u32 = 134
+priv const STOPPED_ROUTE: u32 = 135
+/// A player that the owner stopped gets nothing for this time. It is shorter when its app closes the player itself.
+priv const STOPPED_FOR: u64 = 60_000_000_000
+/// A player can ask for some parts while its app closes it.
+priv const CLOSES_FOR: u64 = 2_000_000_000
 /// A device that asks for nothing for this time does not play any more. An app tells its position more often.
 priv const QUIET_AFTER: u64 = 45_000_000_000
 /// A player gets a complete song at once, and then it asks for nothing. Thus a song is on for its own length.
@@ -32,9 +38,22 @@ pub struct Use {
     next: Option<Played> = .None,
 }
 
+/// The owner stopped what this person plays on this device.
+@derive(Copy, Eq, Show)
+pub struct Stop { pub device: i64, pub person: i64, pub until: u64, pub known: bool = false }
+
+@derive(std.Json, Copy)
+priv struct WantedStop { device: i64, person: i64 }
+
+@derive(std.Json, Copy)
+priv struct Stopped { stopped: bool }
+
 /// One line of the list.
 @derive(std.Json, Eq, Show)
 pub struct NowPlaying {
+    /// The numbers of the device and the person, for the button that stops it.
+    pub at: i64,
+    pub who: i64,
     pub person: str,
     /// It is empty on a server without an owner.
     pub device: str,
@@ -104,8 +123,14 @@ priv fn noted(req: http.Request, v: Visitor, move res: http.Response) -> http.Re
     }
     // A list of parts is not a part: a player reads the lists of all qualities.
     if req.param(1) == .Some("list.m3u8") || req.param(2) == .Some("list.m3u8") { return res }
+    if part_asked(req) is .Some((medium, lines)) { Together.part(v.device, v.person, Played { medium, id }, lines) }
+    res
+}
+
+/// What the player plays when it asks for this, and the height of the smaller picture.
+priv fn part_asked(req: http.Request) -> Option<(Medium, i64)> {
     let track: Option<i64> = try std.num.parse_i64(req.param(1) ?? "")
-    let found: Option<(Medium, i64)> = match route {
+    match req.route_id() {
         2 | 6 | 14 => .Some((.Video, 0)),
         25 => .Some((.Video, track ?? 0)),
         // The sound says nothing about the picture.
@@ -116,8 +141,22 @@ priv fn noted(req: http.Request, v: Visitor, move res: http.Response) -> http.Re
         LIVE_SOUND_ROUTE | LIVE_AAC_ROUTE => .Some((.Channel, -1)),
         _ => .None,
     }
-    if found is .Some((medium, lines)) { Together.part(v.device, v.person, Played { medium, id }, lines) }
-    res
+}
+
+/// The owner stopped this player, and it asks for more.
+priv fn is_refused(req: http.Request, v: Visitor) -> bool needs { Together } { part_asked(req).is_some() && Together.is_stopped(v.device, v.person, false) }
+
+priv fn answer_stop(req: http.Request, v: Visitor) -> http.Response needs { Together } {
+    if req.route_id() == STOPPED_ROUTE { return http.Response.json(200, Stopped { stopped: Together.is_stopped(v.device, v.person, true) }) }
+    if v.role != "owner" { return only_owner() }
+    let want = std.json.decode_bytes<WantedStop>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+    if Together.stop(want.device, want.person) { http.Response.no_content() } else { not_found() }
+}
+
+priv fn add_now_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/now", NOW_ROUTE)?
+    b.add(.Post, "/api/now/stop", STOP_ROUTE)?
+    b.add(.Get, "/api/now/stopped", STOPPED_ROUTE)?
 }
 
 priv fn now_playing(now: u64) -> Vec<NowPlaying> needs { sql.Db, Together } fails { sql.Error } {
@@ -130,13 +169,13 @@ priv fn now_playing(now: u64) -> Vec<NowPlaying> needs { sql.Db, Together } fail
         if person.is_empty() || device.is_empty() && u.device != 0 { continue }
         match u.what.medium {
             .Video => if sql"SELECT title, season, episode, duration_ms FROM items WHERE id = $id".query_opt<UsedVideo>()? is .Some(i) {
-                out.push(NowPlaying { person, device, medium: "video", id, title: i.title.clone(), season: i.season ?? 0, episode: i.episode ?? 0, position_ms: std.num.max(u.position_ms, 0), duration_ms: if u.position_ms >= 0 { i.duration_ms } else { 0 }, lines: std.num.max(u.lines, 0) })
+                out.push(NowPlaying { at: u.device, who: u.person, person, device, medium: "video", id, title: i.title.clone(), season: i.season ?? 0, episode: i.episode ?? 0, position_ms: std.num.max(u.position_ms, 0), duration_ms: if u.position_ms >= 0 { i.duration_ms } else { 0 }, lines: std.num.max(u.lines, 0) })
             },
             .Song => if sql"SELECT title, artist, duration_ms FROM songs WHERE id = $id".query_opt<UsedSong>()? is .Some(s) {
-                if now < u.since + std.num.max(s.duration_ms, 0).to_u64() * MILLISECOND + QUIET_AFTER { out.push(NowPlaying { person, device, medium: "song", id, title: s.title.clone(), artist: s.artist.clone() }) }
+                if now < u.since + std.num.max(s.duration_ms, 0).to_u64() * MILLISECOND + QUIET_AFTER { out.push(NowPlaying { at: u.device, who: u.person, person, device, medium: "song", id, title: s.title.clone(), artist: s.artist.clone() }) }
             },
             .Channel => if sql"SELECT name FROM channels WHERE id = $id".scalar_opt<str>()? is .Some(name) {
-                out.push(NowPlaying { person, device, medium: "channel", id, title: name.clone(), lines: std.num.max(u.lines, 0) })
+                out.push(NowPlaying { at: u.device, who: u.person, person, device, medium: "channel", id, title: name.clone(), lines: std.num.max(u.lines, 0) })
             },
         }
     }

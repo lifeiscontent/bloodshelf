@@ -97,6 +97,8 @@ pub struct Account {
 pub enum Deed {
     /// Saves a title for later, or takes it off that list.
     Later { id: i64, yes: bool }
+    /// Stops what a person plays on a device.
+    StopPlaying { device: i64, person: i64 }
     Stars { song: bool, id: i64, stars: i64 }
     Password { old: str, new: str }
     /// An empty PIN removes it.
@@ -305,7 +307,7 @@ pub fn note_of(d: Deed) -> str {
         .NoFollow { title, .. } => "$title is not recorded any more.",
         .Afar { on } => if on { "Your devices can find this server from a different home now." } else { "Only devices in your home can use this server now." },
         .Keys { new } => if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
-        .Stars { .. } | .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .StopPlaying { .. } | .Stars { .. } | .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 

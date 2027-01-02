@@ -6,6 +6,8 @@ extern service Phone {
     /// Calls `media_work` with `ticket` in a different thread, then sends the event `ANSWER`.
     fn work(ticket: u64) = "media_phone_work"
     fn play(address: [u8], cookie: [u8], title: [u8], from_ms: i64, go: bool) = "media_phone_play"
+    /// Closes the player, also as a small picture. The event `CLOSED` comes after it.
+    fn close() = "media_phone_close"
     /// Changes the speed of the player. 0 is a pause. A negative `to_ms` is no new place.
     fn steer(rate: f32, to_ms: i64) = "media_phone_steer"
     /// Shows a short message over the film. An empty text removes it.
@@ -221,6 +223,8 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
                     .Fetch { id } => fetch(a, id),
                     .Unfetch { id } => Phone.unfetch(std.bytes.of_str(bloodshelf_client.download_file(a.line.to, id))),
                     .Copy => Phone.copy(std.bytes.of_str(bloodshelf_client.invitation_link(a.s.account.afar, a.s.account.code))),
+                    // A new channel replaces what the open player has.
+                    .Close => { if a.s.pages.is_empty() || a.s.pages[a.s.pages.len() - 1] != .Player { Phone.close() } },
                     .OpenAir { id } => play(mut a, "live/$id", 0, true),
                     _ => {},
                 }

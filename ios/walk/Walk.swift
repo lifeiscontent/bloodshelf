@@ -996,6 +996,32 @@ final class Walk: XCTestCase {
         picture("now quiet")
     }
 
+    /// The owner stops the film on a different device while it plays. The person "Ada" has the password in `PASSWORD`.
+    func testStopped() throws {
+        let password = try XCTUnwrap(ProcessInfo.processInfo.environment["PASSWORD"])
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        XCTAssertTrue(part("Sign in").waitForExistence(timeout: 20))
+        sleep(2)
+        app.typeText("Ada\n")
+        sleep(1)
+        app.typeText(password + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        touch("Play", whole: true)
+        sleep(5)
+        picture("stop plays")
+        XCTAssertTrue(part("The owner of the server stopped it.").waitForExistence(timeout: 60))
+        sleep(2)
+        picture("stop after")
+        XCTAssertFalse(app.buttons["Close Button"].exists)
+        XCTAssertTrue(part("Give 4 stars").isHittable)
+    }
+
     func testParts() {
         app.launch()
         touch("For example")

@@ -47,8 +47,17 @@ test "the owner sees what plays on each device, and nobody else sees it" {
         assert now.len() == 1 && now[0].person == "Ada" && now[0].device.len() > 0
         assert now[0].title == "Cove" && now[0].season == 1 && now[0].episode == 2 && now[0].position_ms == 15_000 && now[0].duration_ms == 60_000
 
+        let here = "{\"device\":${now[0].at},\"person\":${now[0].who}}"
+        assert s.call(ask(.Get, "/api/now/stopped", ada, "")).body == b"{\"stopped\":false}"
+        assert s.call(ask(.Post, "/api/now/stop", ada, here)).status == 204
+        assert s.call(ask(.Post, "/api/now/stop", ada, here)).status == 404
+        assert s.call(ask(.Get, "/media/$id", ada, "")).status == 403 && s.call(ask(.Get, "/api/home", ada, "")).status == 200
+        // The app learns it one time.
+        assert s.call(ask(.Get, "/api/now/stopped", ada, "")).body == b"{\"stopped\":true}"
+        assert s.call(ask(.Get, "/api/now/stopped", ada, "")).body == b"{\"stopped\":false}"
+
         let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
-        assert s.call(ask(.Get, "/api/now", ada, "")).status == 403
+        assert s.call(ask(.Get, "/api/now", ada, "")).status == 403 && s.call(ask(.Post, "/api/now/stop", ada, here)).status == 403
     }
 }

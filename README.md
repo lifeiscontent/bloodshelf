@@ -143,6 +143,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - The owner sees what plays now: who plays it, on which device, and if the server converts it. The server does not keep a list of this. For a browser, it does not know the place in the film.
+- The owner can stop what plays on a device. The player closes and tells the person why. Music on an iPhone that is locked stops when the phone asks for the next song.
 - The owner chooses the libraries and the highest age for each person. A directory with two or more titles, directly in the media directory, is a library. With a highest age, a person does not see a film whose age nobody knows. The owner can add that age.
 - A sign-in can need a second step: a code from an authenticator app on your phone. Recovery codes help you when you do not have the phone.
 - In a browser, a passkey signs you in with your fingerprint, your face or the lock of your device. The browser also offers it in the field for your name. Passkeys need HTTPS and a name for the server. To use them with an app, sign in to the app with a short code.

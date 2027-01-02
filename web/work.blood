@@ -62,6 +62,10 @@ pub enum Msg {
     Minute
     /// The owner looks at the page with what plays now.
     AskNow
+    /// The owner stops what a person plays on a device.
+    StopPlaying { device: i64, person: i64 }
+    /// Did the owner stop what this page plays?
+    AskStopped
     TvGroup(str)
     /// Shows the guide from this time. The time 0 is now.
     Guide(i64)
@@ -136,6 +140,12 @@ priv struct Chosen { id: i64 }
 @derive(std.Json, Copy)
 priv struct NewStars { stars: i64 }
 
+@derive(std.Json, Copy)
+priv struct WantedStop { device: i64, person: i64 }
+
+@derive(std.Json, Copy)
+priv struct Stopped { stopped: bool }
+
 @derive(std.Json)
 priv struct Problem { message: str, code: str = "" }
 
@@ -163,6 +173,7 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.clock("now") { e => .Clock { now: e.epoch_ms / 1000, zone: 0 - e.tz_offset_min.to_i64() * 60 } }
     if is_in(s) && s.tv.allowed { sub.every("minute", std.time.seconds(if is_tv(s.route) || s.route is .Account { 30 } else { 300 }), .Minute) }
     if is_in(s) && s.route is .Account && s.me.role == "owner" { sub.every("playing", std.time.seconds(5), .AskNow) }
+    if s.props.state == "in" && (s.route is .Watch(_) || s.route is .Channel(_) || s.tune.is_some()) { sub.every("stopped", std.time.seconds(5), .AskStopped) }
     if s.route is .Channel(id) {
         // The server closes a channel that nobody wants, and a paused player does not ask for it.
         let opens = if s.air is .Some(t) { t.busy.len() + t.trouble.len() == 0 } else { true }
@@ -507,6 +518,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if first && s.route is .Guide { read_guide(mut s, mut c) }
         },
         .AskNow => if !s.is_loading(.NowPlaying) { send(mut s, mut c, .NowPlaying, web.Request.get("/api/now")) },
+        .StopPlaying { device, person } => send(mut s, mut c, .StopSent, web.Request.post_json("/api/now/stop", WantedStop { device, person })),
+        .AskStopped => if !s.is_loading(.Stopped) { send(mut s, mut c, .Stopped, web.Request.get("/api/now/stopped")) },
         .Minute => {
             c.clock("now")
             if is_tv(s.route) || s.route is .Account { read_tv(mut s, mut c) }
@@ -696,6 +709,12 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
                 send(mut s, mut c, .Removed, web.Request.get("/api/removed"))
                 send(mut s, mut c, .Keys, web.Request.get("/api/keys"))
             }
+        },
+        .StopSent => { s.told = "Stopped."; on(mut s, .AskNow, mut c) },
+        .Stopped => if r.json<Stopped>() is .Ok(x) && x.stopped {
+            s.tune = .None
+            s.told = "The owner of the server stopped it."
+            if s.route is .Watch(_) { c.navigate("/", replace: true) } else if s.route is .Channel(_) { c.navigate(address_of(.Tv), replace: true) }
         },
         .People => if r.json<Vec<Person>>() is .Ok(p) { s.people = p.clone() },
         .Devices => if r.json<Vec<Device>>() is .Ok(d) { s.devices = d.clone() },

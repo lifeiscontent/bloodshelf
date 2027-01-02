@@ -162,6 +162,8 @@ priv fn draw_now(s: State, mut v: web.View<Msg>) {
                     v.span(class: "facts") { v => v.text(what) }
                     if way.len() > 0 { v.span(class: "facts") { v => v.text(way) } }
                 }
+                // Without accounts, the server does not know one device from the other.
+                if p.at != 0 { v.button("stop", "Stop", .StopPlaying { device: p.at, person: p.who }, class: "small") }
             }
         }
     }

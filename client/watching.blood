@@ -5,6 +5,9 @@ namespace bloodshelf_client
 /// picture that the server makes, or 0 for the original.
 @derive(std.Json, Eq, Show)
 pub struct NowPlaying {
+    /// The numbers of the device and the person.
+    pub at: i64 = 0,
+    pub who: i64 = 0,
     pub person: str = "",
     pub device: str = "",
     pub medium: str = "video",
@@ -18,8 +21,15 @@ pub struct NowPlaying {
     pub lines: i64 = 0,
 }
 
-/// `next_at` is the time of the next question, while the page is open.
-pub struct Watching { pub list: Vec<NowPlaying> = [], pub next_at: f64 = 0.0 }
+/// `next_at` is the time of the next question, while the page is open. `stop_at` is the same for a player: the owner can
+/// stop it.
+pub struct Watching { pub list: Vec<NowPlaying> = [], pub next_at: f64 = 0.0, pub stop_at: f64 = 0.0 }
+
+@derive(std.Json, Copy)
+pub struct Stopped { pub stopped: bool }
+
+@derive(std.Json, Copy)
+priv struct WantedStop { device: i64, person: i64 }
 
 priv const NOW_EVERY: f64 = 5.0
 
@@ -36,7 +46,32 @@ priv fn facts_of_now(n: NowPlaying) -> str {
 
 priv fn now_rows(list: [NowPlaying]) -> Vec<Row> {
     if list.is_empty() { return [Row { name: "Nothing plays now", facts: "Here you see what people play from this server, and on which device." }] }
-    [Row { name: n.person.clone(), facts: facts_of_now(n), face: true, part: if n.medium == "video" && n.duration_ms > 0 { std.num.clamp(n.position_ms, 0, n.duration_ms).to_f32() / n.duration_ms.to_f32() } else { -1.0 } } for n in list]
+    [Row { name: n.person.clone(), facts: facts_of_now(n), face: true, part: if n.medium == "video" && n.duration_ms > 0 { std.num.clamp(n.position_ms, 0, n.duration_ms).to_f32() / n.duration_ms.to_f32() } else { -1.0 }, all: if n.at == 0 { [] } else { [Button { text: "Stop", msg: .StopPlaying { device: n.at, person: n.who } }] } } for n in list]
+}
+
+/// Asks if the owner stopped what this app plays. Call it often.
+priv fn watch_stop(mut s: State, mut l: Line) {
+    let plays = s.film.len() > 0 || s.ear.len() > 0 && s.ear[0].playing
+    if !plays || s.away || s.account.state != "in" { s.watching.stop_at = s.now + NOW_EVERY; return }
+    if s.now < s.watching.stop_at { return }
+    s.watching.stop_at = s.now + NOW_EVERY
+    l.ask(.Stopped)
+}
+
+/// Closes the players, because the owner stopped them.
+priv fn stop_players(mut s: State) {
+    let tv = is_casting(s)
+    s.queue = []
+    if s.pages.find_index({ p => p == .Player }) is .Some(n) {
+        // A form can be open above the film.
+        leave_finds(mut s)
+        s.pages.truncate(n)
+    }
+    if s.film.len() > 0 { s.orders.push(.Close) }
+    if tv { s.orders.push(.CastOff) }
+    silence(mut s)
+    tell_person(mut s, "The owner of the server stopped it.")
+    wake(mut s)
 }
 
 /// Asks again while the owner looks at the page. Call it often.
@@ -53,4 +88,11 @@ test "a line says what plays, where, and if the server converts it" {
     assert facts_of_now(show) == "Harbour, season 1, episode 2\niPad, converted to 720p"
     assert facts_of_now(NowPlaying { medium: "song", title: "Salt", artist: "Meridian" }) == "Salt by Meridian"
     assert now_rows([NowPlaying { position_ms: 15_000, duration_ms: 60_000 }])[0].part == 0.25
+}
+
+test "the player closes when the owner stops it, also below a form" {
+    let s = State { film: [Playing { item: film_for_test(1, "Harbour", "", 2020) }], ear: [Listening { tunes: [], playing: true }], pages: [.Details { id: 1 }, .Player, .Form { ask: .Sleep }] }
+    stop_players(mut s)
+    assert s.pages == [Page.Details { id: 1 }] && s.ear.is_empty() && s.told.len() > 0
+    assert s.orders.any({ o => o is .Close }) && s.orders.any({ o => o is .Silence })
 }
