@@ -24,11 +24,16 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         note_over(mut v, together_note(s), calm)
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm); cut_over(mut v, s, f, size, calm) }
-        if f.choices { choices(mut v, f, lines) }
+        if f.choices { choices(mut v, f, lines) } else { skips_over(mut v, s, f, calm) }
     }
     if f.channel != 0 {
         v.key(.Up, ui.Mods {}, .Zap { by: -1 })
         v.key(.Down, ui.Mods {}, .Zap { by: 1 })
+    } else {
+        v.key(.Up, ui.Mods {}, .Chapter { by: 1 })
+        v.key(.Down, ui.Mods {}, .Chapter { by: -1 })
+        let all = skips_at(s, f.position)
+        if all.len() > 0 { v.key(.Char { ch: 's' }, ui.Mods {}, .LeaveOut { to: all[0].to }) }
     }
     v.key(.Space, ui.Mods {}, .Toggle)
     v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
@@ -157,6 +162,11 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                 v.canvas("line", ui.Size { w: long, h: 22.0 }, { mut c, _t =>
                     c.line(.{ x: 3.0, y: 11.0 }, .{ x: long - 3.0, y: 11.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.35), width: 5.0 })
                     if part > 0.0 { c.line(.{ x: 3.0, y: 11.0 }, .{ x: 3.0 + (long - 6.0) * part, y: 11.0 }, ui.canvas.StrokeStyle { ink: PINK, width: 5.0 }) }
+                    // A chapter starts at each gap.
+                    for m in f.marks.chapters {
+                        let x = 3.0 + (long - 6.0) * (m.from_ms.to_f64() / 1000.0 / f.length.max(1.0)).to_f32()
+                        if m.from_ms > 0 { c.line(.{ x, y: 8.0 }, .{ x, y: 14.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(0, 0, 0, 0.9), width: 2.5 }) }
+                    }
                     c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 11.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 7.0 })
                 })
                 v.on_input({ move e => match e.kind {
@@ -171,6 +181,7 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                 key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
                 key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, 14.0), INK)
+                if chapter_at(f.marks.chapters, f.position) is .Some(n) { write(mut v, "chapter", f.marks.chapters[n].title, face(MEDIUM, 14.0), TEXT) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
                 key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)

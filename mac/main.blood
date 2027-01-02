@@ -12,6 +12,8 @@ pub struct Step {
     pub text: str = "",
     /// Pushes the Return key.
     pub enter: bool = false,
+    /// Pushes the key with this letter.
+    pub letter: Option<u32> = .None,
     /// Turns the wheel, in points.
     pub wheel: f32 = 0.0,
 }
@@ -194,6 +196,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     saved = s.now
                     sound = -1
                     l.ask(.Tracks { id })
+                    l.ask(.Marks { id })
                 },
                 .OpenAir { id } => {
                     close_all(mut film)
@@ -338,6 +341,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             if script[step].shot.len() > 0 { let _ = sh.screenshot(script[step].shot) }
             if script[step].text.len() > 0 { w.input_with(mut s, .Commit { text: script[step].text.clone() }, bloodshelf_client.draw, bloodshelf_client.on) }
             if script[step].enter { w.input_with(mut s, .Key { key: .Enter }, bloodshelf_client.draw, bloodshelf_client.on) }
+            if script[step].letter is .Some(ch) { w.input_with(mut s, .Key { key: .Char { ch } }, bloodshelf_client.draw, bloodshelf_client.on) }
             if script[step].wheel != 0.0 { w.input_with(mut s, .Wheel { x: s.size.w / 2.0, y: s.size.h - 60.0, dy: script[step].wheel }, bloodshelf_client.draw, bloodshelf_client.on) }
             if script[step].msg is .Some(m) {
                 let _ = bloodshelf_client.on(mut s, m.clone(), ui.Cmds.new<bloodshelf_client.Msg>())

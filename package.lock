@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "aac"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:cef98c99f235d71053ff572122712369c697124cac799dc38f4c80401ebbea94"
+      path: "aac"
+      deps: ["aacfilter", "aacvlc"]
+    }
+    LockedDep {
       name: "aacenc"
       url: "https://github.com/lifeiscontent/bloodmpeg.git"
       version: "0.1.0"
@@ -42,6 +51,14 @@ Lock {
       hash: "blake3:4e604a2b6256f32e50d467120710e2cb66a00faae07db641ffdc1e1f30821513"
       path: "ac3"
       deps: ["aacfilter"]
+    }
+    LockedDep {
+      name: "alac"
+      url: "https://github.com/lifeiscontent/bloodmpeg.git"
+      version: "0.1.0"
+      commit: "8fe668649e35cca619fb3c3cf9eb288c626795b3"
+      hash: "blake3:4599efd8ec20abd1873e27bc39836d96540e1b87123b1b357b71cb93064708b9"
+      path: "alac"
     }
     LockedDep {
       name: "av1dec"

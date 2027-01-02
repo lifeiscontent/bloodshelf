@@ -1,0 +1,333 @@
+/// Finds the opening and the closing credits of the episodes of a show, thus a person can skip them.
+///
+/// Most files do not tell where these parts are. But the episodes of one season have the same music there. The server
+/// makes a short print of the start and the end of each episode, and looks for the sound that two episodes share.
+namespace bloodshelf
+
+priv const INTROS: str = """
+CREATE TABLE intros(
+  item INTEGER PRIMARY KEY,
+  stamp TEXT NOT NULL,
+  head BLOB NOT NULL,
+  tail BLOB NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  intro_from INTEGER NOT NULL DEFAULT 0,
+  intro_to INTEGER NOT NULL DEFAULT 0,
+  credits_from INTEGER NOT NULL DEFAULT 0,
+  credits_to INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct Span { pub from_ms: i64, pub to_ms: i64 }
+
+@derive(std.Json, Eq, Show)
+pub struct ChapterMark { pub from_ms: i64, pub title: str }
+
+/// The parts of a video that the player shows or skips.
+@derive(std.Json, Eq, Show)
+pub struct Marks {
+    pub chapters: Vec<ChapterMark> = [],
+    pub intro: Option<Span> = .None,
+    pub credits: Option<Span> = .None,
+}
+
+/// The samples in one second of the sound that the server compares. Music and speech have most of their strength here.
+priv const LOW_RATE: u64 = 6000
+/// One number of a print tells about this number of samples. The next number starts `PRINT_HOP` samples later.
+priv const PRINT_WINDOW: u64 = 2048
+priv const PRINT_HOP: u64 = 750
+priv const PRINT_HOP_MS: i64 = 125
+/// The bands of a print are between these two pitches, in hertz.
+priv const LOWEST: f64 = 200.0
+priv const HIGHEST: f64 = 2200.0
+/// How much of an episode the server hears: the start, but not more than the half, and the end.
+priv const HEAD_SECONDS: f64 = 720.0
+priv const TAIL_SECONDS: f64 = 360.0
+/// The pause between two episodes, which leaves the computer to the films that play.
+priv const INTRO_REST: std.time.Duration = std.time.Duration { ns: 300_000_000 }
+/// Shorter parts are the sign of a studio, or a melody between two scenes.
+priv const SHORTEST: u64 = 12 * 8
+priv const LONGEST_INTRO: u64 = 150 * 8
+priv const LONGEST_CREDITS: u64 = 300 * 8
+
+/// Changes `re` and `im` to the strength of each pitch. Their length is a power of two.
+priv fn spectrum(mut re: [f64], mut im: [f64], turns: [(f64, f64)]) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 { j = j ^ bit; bit /= 2 }
+        j = j | bit
+        if i < j {
+            let (a, b) = (re[i], re[j])
+            re[i] = b
+            re[j] = a
+        }
+    }
+    let size: u64 = 2
+    while size <= n {
+        let (half, step) = (size / 2, n / size)
+        let from: u64 = 0
+        while from < n {
+            for k in 0..half {
+                let (c, s) = turns[k * step]
+                let (p, q) = (from + k, from + k + half)
+                let (x, y) = (re[q] * c - im[q] * s, re[q] * s + im[q] * c)
+                re[q] = re[p] - x
+                im[q] = im[p] - y
+                re[p] += x
+                im[p] += y
+            }
+            from += size
+        }
+        size *= 2
+    }
+}
+
+/// Makes the print of `sound`, which has `LOW_RATE` samples in one second. Each bit tells if the strength between two
+/// bands grew. The loudness and the codec change few of the bits. A number is 0 where there is no sound.
+priv fn print_of(sound: [f32]) -> Vec<u32> {
+    let circle = 6.283185307179586f64
+    let turns: Vec<(f64, f64)> = [(std.f64.cos(circle * k.to_f64() / PRINT_WINDOW.to_f64()), 0.0 - std.f64.sin(circle * k.to_f64() / PRINT_WINDOW.to_f64())) for k in 0..PRINT_WINDOW / 2]
+    let shape: Vec<f64> = [0.5 - 0.5 * std.f64.cos(circle * n.to_f64() / PRINT_WINDOW.to_f64()) for n in 0..PRINT_WINDOW]
+    let edges: Vec<u64> = [(LOWEST * std.f64.pow(HIGHEST / LOWEST, b.to_f64() / 33.0) * PRINT_WINDOW.to_f64() / LOW_RATE.to_f64()).to_u64() for b in 0..34u64]
+    let out: Vec<u32> = []
+    let before: Vec<f64> = Vec.filled(33, 0.0)
+    let at: u64 = 0
+    while at + PRINT_WINDOW <= sound.len() {
+        let re: Vec<f64> = [sound[at + n].to_f64() * shape[n] for n in 0..PRINT_WINDOW]
+        let im: Vec<f64> = Vec.filled(PRINT_WINDOW, 0.0)
+        spectrum(mut re, mut im, turns)
+        let now: Vec<f64> = Vec.with_capacity(33)
+        let all: f64 = 0.0
+        for b in 0..33u64 {
+            let sum: f64 = 0.0
+            for k in edges[b]..std.num.max(edges[b + 1], edges[b] + 1) { sum += re[k] * re[k] + im[k] * im[k] }
+            all += sum
+            now.push(sum)
+        }
+        let bits: u32 = 0
+        for b in 0..32u64 {
+            bits = bits << 1 | (if now[b] - now[b + 1] > before[b] - before[b + 1] { 1u32 } else { 0u32 })
+        }
+        // Silence is the same in each episode, and tells nothing.
+        out.push(if all < 0.5 { 0 } else { std.num.max(bits, 1) })
+        before = move now
+        at += PRINT_HOP
+    }
+    out
+}
+
+/// A part that two prints share.
+@derive(Copy, Eq, Show)
+priv struct Shared { a: u64, b: u64, len: u64 }
+
+/// Finds the longest part that is in `a` and in `b`. In two different sounds, about 16 of the 32 bits differ.
+@overflow(wrap)
+priv fn shared_part(a: [u32], b: [u32]) -> Option<Shared> {
+    let best = Shared { a: 0, b: 0, len: 0 }
+    let most: i64 = 0
+    // `shift` is the place of the start of `a` against the end of `b`.
+    for shift in 0..a.len() + b.len() {
+        let (i, j) = if shift < b.len() { (0u64, b.len() - 1 - shift) } else { (shift - b.len() + 1, 0u64) }
+        if i >= a.len() { continue }
+        let count = std.num.min(a.len() - i, b.len() - j)
+        if count < SHORTEST { continue }
+        let (score, from): (i64, u64) = (0, 0)
+        for n in 0..count {
+            let (x, y) = (a[i + n], b[j + n])
+            score += if x == 0 || y == 0 { -2 } else if (x ^ y).popcount() <= 11 { 4 } else { -7 }
+            if score <= 0 { score = 0; from = n + 1; continue }
+            if score > most { most = score; best = Shared { a: i + from, b: j + from, len: n + 1 - from } }
+        }
+    }
+    if best.len >= SHORTEST && most >= (best.len * 2).to_i64() { .Some(best) } else { .None }
+}
+
+/// The part of the print `n` that it shares with the prints of other episodes. An episode can have no opening, thus
+/// the server asks more than one neighbour. Two copies of one episode share too much.
+priv fn common_part(prints: [Vec<u32>], n: u64, longest: u64) -> Option<Span> {
+    let best: Option<Shared> = .None
+    let asked: u64 = 0
+    for far in 1..prints.len() {
+        for before in [false, true] {
+            if asked >= 4 || (if before { far > n } else { n + far >= prints.len() }) { continue }
+            let other = if before { n - far } else { n + far }
+            if prints[other].is_empty() { continue }
+            asked += 1
+            let .Some(s) = shared_part(prints[n], prints[other]) else { continue }
+            if s.len <= longest && s.len > (best ?? Shared { a: 0, b: 0, len: 0 }).len { best = .Some(s) }
+        }
+    }
+    // Each number tells about the sound until the middle of its window.
+    best.map({ move s => Span { from_ms: s.a.to_i64() * PRINT_HOP_MS, to_ms: (s.a + s.len).to_i64() * PRINT_HOP_MS + 120 } })
+}
+
+/// The sound of `track` between two times in seconds, in one channel with `LOW_RATE` samples in one second.
+priv fn low_sound(media: remux.Media, track: u64, zero: i64, from: f64, to: f64) -> Vec<f32> needs { remux.Source } fails { BadMedia, remux.Error } {
+    let t = media.tracks[track]
+    let .Some(codec) = sound_codec(t) else { fail bad_sound("the server does not know this codec") }
+    let core = sound_rate(media, track)?
+    let out: Vec<f32> = Vec.filled(((to - from) * LOW_RATE.to_f64()).to_u64(), 0.0)
+    let packets = media.packets_of([track])?
+    if from > 1.0 { let _ = packets.seek(media, track, NANOSECOND.convert(zero + ((from - 0.5) * 1_000_000_000.0).to_i64(), t.time_base))? }
+    let ear = open_ear(t, codec)?
+    while packets.next(media)? is .Some(p) {
+        let at = (t.time_base.convert(p.pts, NANOSECOND) - zero).to_f64() / 1_000_000_000.0 - from
+        if at >= to - from { break }
+        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data)
+        let .Some((next, sound)) = heard else { ear = open_ear(t, codec)?; continue }
+        ear = move next
+        // HE-AAC gives two samples for each sample of its core.
+        let rate = if codec is .Aac && sound.len() == 4096 { core * 2 } else { core }
+        let (first, step, part) = (at * LOW_RATE.to_f64(), LOW_RATE.to_f64() / rate.to_f64(), (LOW_RATE.to_f64() / rate.to_f64() / 2.0).to_f32())
+        for n in 0..sound.len() / 2 {
+            let place = first + n.to_f64() * step
+            if place >= 0.0 && place < out.len().to_f64() { out[place.to_u64()] += (sound[n * 2] + sound[n * 2 + 1]) * part }
+        }
+    }
+    out
+}
+
+/// Where the print of the end starts, in milliseconds.
+priv fn tail_from(duration_ms: i64) -> i64 { std.num.max(duration_ms - (TAIL_SECONDS * 1000.0).to_i64(), duration_ms / 2) }
+
+/// Makes the prints of the start and the end of an episode.
+priv fn hear_episode(path: str, duration_ms: i64) -> (Vec<u32>, Vec<u32>) needs { Reels, std.sys.Fs } fails { BadMedia, remux.Error, std.sys.IoError } {
+    provide { Film(path) } {
+        let media = remux.open()?
+        let usual = media.tracks.find_index({ t => t.kind is .Audio && t.default && sound_codec(t).is_some() })
+        let .Some(track) = (if usual.is_some() { usual } else { media.tracks.find_index({ t => t.kind is .Audio && sound_codec(t).is_some() }) }) else { return ([], []) }
+        let picture = media.tracks.find_index({ t => t.kind is .Video }) ?? track
+        let zero = time_zero(media, [picture, track])?
+        let end = duration_ms.to_f64() / 1000.0
+        let head = print_of(low_sound(media, track, zero, 0.0, std.f64.min(end / 2.0, HEAD_SECONDS))?)
+        (move head, print_of(low_sound(media, track, zero, tail_from(duration_ms).to_f64() / 1000.0, end)?))
+    }
+}
+
+priv fn pack(print: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(print.len() * 4)
+    for x in print { out.push_bytes([(x & 0xff).to_u8(), (x >> 8 & 0xff).to_u8(), (x >> 16 & 0xff).to_u8(), (x >> 24).to_u8()]) }
+    out
+}
+
+priv fn unpack(d: [u8]) -> Vec<u32> { [le(d, n * 4, 4).to_u32() for n in 0..d.len() / 4] }
+
+@derive(sql.Row)
+priv struct Episode { id: i64, path: str, stamp: str, duration_ms: i64, title: str, year: i64, season: i64, episode: i64, heard: bool }
+
+@derive(sql.Row)
+priv struct Prints { item: i64, head: Vec<u8>, tail: Vec<u8> }
+
+/// The episodes of each season that has a new or different episode. A season with one episode has nothing to compare.
+priv fn seasons_to_hear() -> Vec<Vec<Episode>> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT i.id, i.path, i.stamp, i.duration_ms, lower(i.title) AS title, COALESCE(i.year, 0) AS year, i.season, COALESCE(i.episode, 0) AS episode, COALESCE(n.done, 0) AS heard
+        FROM items i LEFT JOIN intros n ON n.item = i.id AND n.stamp = i.stamp WHERE i.missing = 0 AND i.home = 0 AND i.season IS NOT NULL
+        """.query_as<Episode>()?
+    rows.sort_by({ a, b => match a.title.cmp(b.title) { .Equal => match a.year.cmp(b.year) { .Equal => match a.season.cmp(b.season) { .Equal => a.episode.cmp(b.episode), x => x }, x => x }, x => x } })
+    let seasons: Vec<Vec<Episode>> = []
+    for e in move rows {
+        let same = if seasons.is_empty() { false } else { let f = seasons[seasons.len() - 1][0]; f.title == e.title && f.year == e.year && f.season == e.season }
+        if same { let last = seasons.len() - 1; seasons[last].push(move e) } else { seasons.push([move e]) }
+    }
+    [s.clone() for s in seasons if s[0].episode != s[s.len() - 1].episode && s.any({ e => !e.heard })]
+}
+
+/// Makes the prints that are absent, and compares the episodes of each season. It stops when the server stops.
+pub fn hear_seasons() needs { Reels, std.sys.Fs, std.tasks.Tasks, sql.Db } fails { sql.Error, std.tasks.Cancelled } {
+    for season in seasons_to_hear()? {
+        for e in season {
+            if sql"SELECT COUNT(*) FROM intros WHERE item = ${e.id} AND stamp = ${e.stamp}".scalar<i64>()? > 0 { continue }
+            // A damaged episode gets empty prints, thus the server does not read it again.
+            let heard: Option<(Vec<u32>, Vec<u32>)> = try hear_episode(e.path, e.duration_ms)
+            let (head, tail) = heard ?? ([], [])
+            let _ = sql"INSERT OR REPLACE INTO intros(item, stamp, head, tail) VALUES(${e.id}, ${e.stamp}, ${pack(head)}, ${pack(tail)})".exec()?
+            std.tasks.sleep(INTRO_REST)?
+        }
+        compare_season(season)?
+    }
+}
+
+priv fn compare_season(season: [Episode]) needs { sql.Db } fails { sql.Error } {
+    let heads: Vec<Vec<u32>> = []
+    let tails: Vec<Vec<u32>> = []
+    for e in season {
+        let rows = sql"SELECT item, head, tail FROM intros WHERE item = ${e.id}".query_as<Prints>()?
+        heads.push(if rows.is_empty() { [] } else { unpack(rows[0].head) })
+        tails.push(if rows.is_empty() { [] } else { unpack(rows[0].tail) })
+    }
+    for n in 0..season.len() {
+        let none = Span { from_ms: 0, to_ms: 0 }
+        let intro = common_part(heads, n, LONGEST_INTRO) ?? none
+        let credits = common_part(tails, n, LONGEST_CREDITS) ?? none
+        if credits.to_ms > 0 {
+            let start = tail_from(season[n].duration_ms)
+            credits = Span { from_ms: credits.from_ms + start, to_ms: std.num.min(credits.to_ms + start, season[n].duration_ms) }
+        }
+        let _ = sql"UPDATE intros SET done = 1, intro_from = ${intro.from_ms}, intro_to = ${intro.to_ms}, credits_from = ${credits.from_ms}, credits_to = ${credits.to_ms} WHERE item = ${season[n].id}".exec()?
+    }
+}
+
+/// The names that people and programs give to these chapters, in small letters.
+priv const INTRO_NAMES: [str; 12] = ["intro", "introduction", "opening", "op", "opening credits", "opening titles", "opening theme", "opening sequence", "title sequence", "main title", "main titles", "titles"]
+priv const CREDITS_NAMES: [str; 11] = ["credits", "end credits", "closing credits", "ending credits", "ending", "ed", "ending theme", "outro", "closing", "closing theme", "end titles"]
+
+/// Reads the chapters and finds the opening and the credits in their names. `starts` is in the order of time.
+priv fn marks_from(move chapters: Vec<ChapterMark>, duration_ms: i64) -> Marks {
+    let m = Marks {}
+    for n in 0..chapters.len() {
+        let name = std.text.ascii_lower_str(chapters[n].title.trim())
+        let span = Span { from_ms: chapters[n].from_ms, to_ms: if n + 1 < chapters.len() { chapters[n + 1].from_ms } else { duration_ms } }
+        let long = span.to_ms - span.from_ms
+        // In some films, "Opening" is the first scene.
+        if m.intro.is_none() && INTRO_NAMES.any({ x => x == name }) && long >= 5000 && long <= 180_000 { m.intro = .Some(span) }
+        if CREDITS_NAMES.any({ x => x == name }) && long >= 5000 && span.from_ms > duration_ms / 2 { m.credits = .Some(span) }
+    }
+    m.chapters = move chapters
+    m
+}
+
+/// A chapter in an MP4 file is a packet of a track with text. ISO files call the track `text`, and subtitles `tx3g`.
+priv fn text_chapters(media: remux.Media, zero: i64) -> Vec<ChapterMark> needs { remux.Source } fails { remux.Error } {
+    let .Some(track) = media.tracks.find_index({ t => t.codec_id == "text" }) else { return [] }
+    let packets = media.packets_of([track])?
+    let out: Vec<ChapterMark> = []
+    while packets.next(media)? is .Some(p) {
+        if p.data.len() < 2 || out.len() >= 1000 { continue }
+        let end = std.num.min(2 + (p.data[0].to_u64() << 8 | p.data[1].to_u64()), p.data.len())
+        let name = p.data[2..end].to_vec()
+        out.push(ChapterMark { from_ms: std.num.max((media.tracks[track].time_base.convert(p.pts, NANOSECOND) - zero) / 1_000_000, 0), title: if name.len() >= 2 && name[0] == 0xfe && name[1] == 0xff { decode_utf16(name, false) } else { std.text.from_utf8_lossy(name) } })
+    }
+    out
+}
+
+priv fn chapters_of(path: str) -> Vec<ChapterMark> needs { Reels, std.sys.Fs } fails { BadMedia, remux.Error, std.sys.IoError } {
+    provide { Film(path) } {
+        let media = remux.open()?
+        let zero = time_zero(media, [t.index for t in media.tracks if t.kind is .Video])?
+        let all: Vec<ChapterMark> = [ChapterMark { from_ms: std.num.max((c.start_ns.to_i64() - zero) / 1_000_000, 0), title: c.title.clone() } for c in media.chapters if c.depth == 0 && !c.hidden]
+        if all.is_empty() { all = text_chapters(media, zero)? }
+        all.sort_by({ a, b => a.from_ms.cmp(b.from_ms) })
+        all
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Found { duration_ms: i64, intro_from: i64, intro_to: i64, credits_from: i64, credits_to: i64 }
+
+/// The chapters, the opening and the credits of an item. The names of the chapters are better than the sound.
+pub fn item_marks(id: i64, path: str) -> Marks needs { Reels, std.sys.Fs, sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT i.duration_ms, COALESCE(n.intro_from, 0) AS intro_from, COALESCE(n.intro_to, 0) AS intro_to, COALESCE(n.credits_from, 0) AS credits_from, COALESCE(n.credits_to, 0) AS credits_to
+        FROM items i LEFT JOIN intros n ON n.item = i.id AND n.stamp = i.stamp WHERE i.id = $id
+        """.query_as<Found>()?
+    if rows.is_empty() { return Marks {} }
+    let chapters: Option<Vec<ChapterMark>> = try chapters_of(path)
+    let m = marks_from(chapters ?? [], rows[0].duration_ms)
+    if m.intro.is_none() && rows[0].intro_to > 0 { m.intro = .Some(Span { from_ms: rows[0].intro_from, to_ms: rows[0].intro_to }) }
+    if m.credits.is_none() && rows[0].credits_to > 0 { m.credits = .Some(Span { from_ms: rows[0].credits_from, to_ms: rows[0].credits_to }) }
+    m
+}

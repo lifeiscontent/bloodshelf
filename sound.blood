@@ -12,7 +12,10 @@ priv const AAC_EARLY: i64 = 2
 priv fn aac_bitrate(rate: u64) -> u64 { std.num.min(192_000, rate * 12) }
 const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
-pub fn can_convert(t: remux.Track) -> bool { sound_codec(t).is_some() && t.sample_rate <= 96_000u32 }
+/// AAC and ALAC go to the player as they are.
+pub fn can_convert(t: remux.Track) -> bool {
+    match sound_codec(t) { .None | .Some(.Aac) | .Some(.Alac) => false, _ => t.sample_rate <= 96_000u32 }
+}
 
 priv fn bad_sound(reason: str) -> BadMedia { BadMedia { reason: "sound: $reason" } }
 

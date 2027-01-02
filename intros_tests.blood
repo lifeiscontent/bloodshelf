@@ -1,0 +1,64 @@
+namespace bloodshelf
+
+/// Tones that change at random moments, as speech and music do. Each seed gives a different sound.
+priv fn sound_of(seed: u64, seconds: u64, loud: f64) -> Vec<f32> {
+    let dice = std.rand.seeded(seed)
+    let out: Vec<f32> = Vec.with_capacity(seconds * LOW_RATE)
+    while out.len() < seconds * LOW_RATE {
+        let pitches: Vec<f64> = [200.0 + dice.below(1900).to_f64() for _ in 0..4u64]
+        for n in 0..600 + dice.below(1200) {
+            let sum: f64 = 0.0
+            for p in pitches { sum += std.f64.sin(6.283185307179586 * p * n.to_f64() / LOW_RATE.to_f64()) }
+            out.push((sum * loud / 4.0).to_f32())
+        }
+    }
+    out.truncate(seconds * LOW_RATE)
+    out
+}
+
+/// An episode with a scene, the opening, and more of the story.
+priv fn episode_sound(seed: u64, scene: u64, loud: f64) -> Vec<f32> {
+    let out = sound_of(seed, scene, 0.5)
+    if loud > 0.0 { out.append_move(sound_of(7, 30, loud)) }
+    out.append_move(sound_of(seed + 1, 60, 0.5))
+    out
+}
+
+test "the opening of a season is found in each episode that has it" {
+    let prints = [print_of(episode_sound(10, 20, 0.5)), print_of(episode_sound(20, 43, 0.2)), print_of(episode_sound(30, 15, 0.0)), print_of(episode_sound(40, 5, 0.8))]
+    for (n, start) in [(0u64, 20_000i64), (1, 43_000), (3, 5_000)] {
+        assert common_part(prints, n, LONGEST_INTRO) is .Some(s) && (s.from_ms - start).abs() < 600 && (s.to_ms - start - 30_000).abs() < 600
+    }
+    assert common_part(prints, 2, LONGEST_INTRO).is_none()
+}
+
+test "two copies of an episode and silence do not make an opening" {
+    let same = print_of(sound_of(3, 200, 0.5))
+    assert common_part([same.clone(), same], 0, LONGEST_INTRO).is_none()
+    let quiet = print_of(Vec.filled(60 * LOW_RATE, 0.0f32))
+    assert common_part([quiet.clone(), quiet], 0, LONGEST_INTRO).is_none()
+}
+
+test "the names of the chapters tell where the opening and the credits are" {
+    let chapters: Vec<ChapterMark> = [ChapterMark { from_ms: 0, title: "Opening" }, ChapterMark { from_ms: 600_000, title: " OP " }, ChapterMark { from_ms: 690_000, title: "Part A" }, ChapterMark { from_ms: 1_300_000, title: "Ending" }]
+    let m = marks_from(move chapters, 1_400_000)
+    // The first chapter is too long for an opening: it is the first scene.
+    assert m.intro == .Some(Span { from_ms: 600_000, to_ms: 690_000 }) && m.credits == .Some(Span { from_ms: 1_300_000, to_ms: 1_400_000 })
+    assert m.chapters.len() == 4
+}
+
+test "the server hears each season once, also when it cannot read the files" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive, std.tasks.PoolTasks } {
+        open_library()?
+        for (id, season, episode) in [(1i64, 1i64, 1i64), (2, 1, 2), (3, 2, 1)] {
+            let _ = sql"INSERT INTO items(id, path, title, season, episode, duration_ms, width, height, video_codec, audio_codec, stamp) VALUES($id, ${"/v/$id.mkv"}, 'Low Tide', $season, $episode, 60000, 320, 180, 'h264', 'aac', 'a')".exec()?
+        }
+        // The second season has only one episode.
+        assert seasons_to_hear()?.len() == 1 && seasons_to_hear()?[0].len() == 2
+        hear_seasons()?
+        assert seasons_to_hear()?.is_empty()
+        assert item_marks(1, "/v/1.mkv")? == Marks {}
+        let _ = sql"UPDATE items SET stamp = 'b' WHERE id = 2".exec()?
+        assert seasons_to_hear()?.len() == 1
+    }
+}

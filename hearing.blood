@@ -1,9 +1,10 @@
 /// Opens the sounds that the server can change to AAC: AC-3, E-AC-3, DTS, TrueHD, WMA, MP3, MP2, Opus, Vorbis and
-/// sound without compression. Each packet becomes stereo sound.
+/// sound without compression. It also opens AAC and ALAC, which the players get as they are. Each packet becomes
+/// stereo sound.
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm }
+priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm, Aac, Alac }
 
 /// The `WAVEFORMATEX` of a track. MKV calls such a track `A_MS/ACM`. The index of an old file has it in the box `wfex`.
 priv fn wave_format(t: remux.Track) -> Vec<u8> {
@@ -23,8 +24,20 @@ priv fn sound_codec(t: remux.Track) -> Option<SoundCodec> {
         .Opus => .Some(.Opus),
         .Vorbis => if vorbis_heads(t.codec_private).is_some() { .Some(.Vorbis) } else { .None },
         .Pcm => if pcm_kind(t).is_some() { .Some(.Pcm) } else { .None },
+        .Aac => if aac_core(t.codec_private).is_some() { .Some(.Aac) } else { .None },
+        .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); if f.is_some() { .Some(.Alac) } else { .None } },
         _ => match t.codec_id { "mp2 " => .Some(.Mp2), "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else { .None }, _ => .None },
     }
+}
+
+/// The samples in one second and the channels of the AAC sound, from its `AudioSpecificConfig`. ISO 14496-3, 1.6.2.1.
+/// HE-AAC adds the high sounds to a core with half of the samples. This is the core.
+priv fn aac_core(d: [u8]) -> Option<(u64, u64)> {
+    if d.len() < 2 { return .None }
+    let speed = ((d[0] & 7) << 1 | d[1] >> 7).to_u64()
+    let channels = (d[1] >> 3 & 15).to_u64()
+    if speed >= ADTS_RATES.len() || channels == 0 || channels > 7 { return .None }
+    .Some((ADTS_RATES[speed], if channels == 7 { 8 } else { channels }))
 }
 
 /// The name of the codec for the catalogue and for the player.
@@ -46,7 +59,8 @@ priv fn early_samples(c: SoundCodec, rate: u64) -> i64 {
         .Vorbis => 2 * 8192,
         // A frame can start in the packet before. A packet has up to 15 frames.
         .Wma => 16 * 2048,
-        .Pcm => 0,
+        .Pcm | .Alac => 0,
+        .Aac => 2048,
     }
 }
 
@@ -103,6 +117,8 @@ priv fn rate_of(t: remux.Track, d: [u8]) -> Option<u64> {
         .Vorbis => { let i: Option<vorbis.Info> = try vorbis.read_info(vorbis_heads(t.codec_private)?.0); .Some(i?.rate) },
         .Wma => .Some(wma.read_head(wave_format(t))?.rate),
         .Pcm => .Some(t.sample_rate.to_u64()),
+        .Aac => .Some(aac_core(t.codec_private)?.0),
+        .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); .Some(f?.rate) },
     }
 }
 
@@ -126,12 +142,13 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8]) -> Option<i64> {
             let head = wma.read_head(wave_format(t))?
             .Some((head.frames(d) * head.frame).to_i64())
         },
+        .Aac => .Some(1024),
         // The decoder tells how long these are.
-        .Opus | .Vorbis => if d.is_empty() { .None } else { .Some(1) },
+        .Opus | .Vorbis | .Alac => if d.is_empty() { .None } else { .Some(1) },
     }
 }
 
-priv enum Ear { Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 } }
+priv enum Ear { Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 }, Aac { core: (u64, u64), config: Vec<u8>, decoder: Option<aac.Decoder> }, Alac(alac.Decoder) }
 
 priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
     match c {
@@ -158,6 +175,12 @@ priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
             let .Some(kind) = pcm_kind(t) else { fail bad_sound("the server does not know this sound") }
             .Pcm { kind, channels: std.num.max(t.channels.to_u64(), 1) }
         },
+        .Aac => {
+            let .Some(core) = aac_core(t.codec_private) else { fail bad_sound("the header is damaged") }
+            // The decoder needs the first packet, which tells if the sound is HE-AAC.
+            .Aac { core, config: t.codec_private.clone(), decoder: .None }
+        },
+        .Alac => .Alac(alac.Decoder { format: alac.read_format(t.codec_private) catch { alac.Error { reason } => fail bad_sound(reason) } }),
     }
 }
 
@@ -298,5 +321,17 @@ fn Ear.hear(move e: Ear, d: [u8]) -> (Ear, Vec<f32>) fails { BadMedia } {
             (.Wma { decoder: move x, channels }, to_pair(sound, 4, channels))
         },
         .Pcm { kind, channels } => (.Pcm { kind, channels }, to_pair(if kind.pairs { dvd_samples(d, kind, channels) } else { pcm_samples(d, kind) }, if channels <= 8 { vorbis.channel_mask(channels) } else { 0 }, channels)),
+        .Aac { core, config, decoder } => {
+            let x = (move decoder) ?? (aac.Decoder.open(core.0, core.1, config, d) catch { aac.Error { reason } => fail bad_sound(reason) })
+            let sound = x.decode(d) catch { aac.Error { reason } => fail bad_sound(reason) }
+            let channels = x.channels()
+            (.Aac { core, config, decoder: .Some(move x) }, to_pair([(v.to_f64() / 32768.0).to_f32() for v in sound], aac.channel_mask(channels), channels))
+        },
+        .Alac(mine) => {
+            let x = move mine
+            let sound = x.decode(d) catch { alac.Error { reason } => fail bad_sound(reason) }
+            let (channels, whole) = (x.format.channels, (1i64 << (x.format.bits - 1).to_i64()).to_f64())
+            (.Alac(move x), to_pair([(v.to_f64() / whole).to_f32() for v in sound], alac.channel_mask(channels), channels))
+        },
     }
 }

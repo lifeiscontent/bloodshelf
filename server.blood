@@ -76,6 +76,11 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, htt
                 },
             }
         },
+        MARKS_ROUTE => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
+            http.Response.json(200, item_marks(id, path)?)
+        },
         7 | 8 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
@@ -184,6 +189,8 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, htt
     }
 }
 
+priv const MARKS_ROUTE: u32 = 116
+
 /// A GIF file with one clear point. A browser shows a broken picture when there is no file.
 priv const CLEAR_PICTURE: [u8; 43] = [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59]
 
@@ -231,6 +238,7 @@ pub layer MediaServer: http.App needs { Live, http.Client, Reels, Files, Togethe
         b.add(.Get, "/api/items/{id}/captions/{track}", 114)?
         b.add(.Get, "/media/{id}/captions/{track}/{name}", 115)?
         b.add(.Get, "/api/items/{id}/details", 9)?
+        b.add(.Get, "/api/items/{id}/marks", MARKS_ROUTE)?
         b.add(.Get, "/media/{id}/poster", 10)?
         b.add(.Get, "/api/home", 12)?
         b.add(.Get, "/api/items/{id}/matches/{name}", 27)?

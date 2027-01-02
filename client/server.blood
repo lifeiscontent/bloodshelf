@@ -240,6 +240,7 @@ pub enum Ask {
     Cast { name: str }
     /// The sounds and the subtitles of a film.
     Tracks { id: i64 }
+    Marks { id: i64 }
     /// `pictures` tells that these subtitles are pictures.
     Cues { id: i64, track: str, pictures: bool }
     /// Finds the works that the item `id` can be.
@@ -303,6 +304,7 @@ pub enum Answer {
     Cast { name: str, ids: Vec<i64> }
     Tracks { id: i64, sounds: Vec<Track>, subtitles: Vec<Track>, qualities: Vec<Quality> }
     Cues { id: i64, track: str, cues: Vec<Cue> }
+    Marks { id: i64, marks: Marks }
     /// `note` tells why there is no list.
     Matches { id: i64, name: str, found: Vec<Match>, note: str }
     /// `note` is empty when the item has its new details.
@@ -624,6 +626,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             let qualities: Vec<Quality> = [q for q in stream.qualities if q.height < stream.height]
             .Some(.Tracks { id, sounds, subtitles, qualities })
         },
+        .Marks { id } => .Some(.Marks { id, marks: get(to, "/api/items/$id/marks")?.json<Marks>()? }),
         .Cues { id, track, pictures } => {
             if pictures {
                 let all = get(to, "/api/items/$id/captions/$track")?.json<Vec<Caption>>()?
@@ -758,7 +761,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }

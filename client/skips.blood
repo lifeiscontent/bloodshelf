@@ -1,0 +1,95 @@
+/// The buttons that skip the opening and the credits, and the chapters of a video.
+namespace bloodshelf_client
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct Span { pub from_ms: i64, pub to_ms: i64 }
+
+@derive(std.Json, Eq, Show)
+pub struct ChapterMark { pub from_ms: i64, pub title: str }
+
+/// The parts of a video that the player shows or skips. The server finds them.
+@derive(std.Json, Eq, Show)
+pub struct Marks { pub chapters: Vec<ChapterMark> = [], pub intro: Option<Span> = .None, pub credits: Option<Span> = .None }
+
+priv fn Span.has(x: Span, position: f64) -> bool { position * 1000.0 >= x.from_ms.to_f64() && position < x.to_ms.to_f64() / 1000.0 - LEAST_SKIP }
+
+/// Where a skip goes.
+@derive(Copy, Eq, Show)
+pub enum Target { Place { seconds: f64 }, NextPart }
+
+/// One button over the film.
+@derive(Eq, Show)
+pub struct Skip { pub name: str, pub to: Target }
+
+/// A button that has less than this time to skip has no use.
+priv const LEAST_SKIP: f64 = 2.0
+/// The film after the credits must be this long, in seconds, or there is no button to see it.
+priv const LEAST_REST: f64 = 12.0
+/// Without the controls, the button for the opening goes away after this time. The credits keep their buttons.
+priv const SKIP_SHOWS: f64 = 10.0
+
+/// A video comes after this one: the next episode, or the next part of the playlist.
+priv fn has_next(s: State) -> bool {
+    if s.film.is_empty() { return false }
+    let id = s.film[0].item.id
+    if s.together.id == 0 && s.queue_at < s.queue.len() && s.queue[s.queue_at] == id { return s.queue_at + 1 < s.queue.len() }
+    s.home.shows.any({ show => show.episodes.find_index({ e => e.id == id }) is .Some(n) && n + 1 < show.episodes.len() })
+}
+
+/// The buttons at this position. The first is the most useful one.
+pub fn skips_at(s: State, position: f64) -> Vec<Skip> {
+    if s.film.is_empty() || s.film[0].channel != 0 { return [] }
+    let marks = s.film[0].marks
+    if marks.intro is .Some(x) && x.has(position) { return [Skip { name: "Skip intro", to: .Place { seconds: x.to_ms.to_f64() / 1000.0 } }] }
+    let .Some(x) = marks.credits else { return [] }
+    let out: Vec<Skip> = []
+    // After the credits, a short scene or a look at the next episode can come.
+    if position * 1000.0 >= x.from_ms.to_f64() && has_next(s) { out.push(Skip { name: "Next episode", to: .NextPart }) }
+    if x.has(position) && s.film[0].length - x.to_ms.to_f64() / 1000.0 >= LEAST_REST { out.push(Skip { name: "Skip credits", to: .Place { seconds: x.to_ms.to_f64() / 1000.0 } }) }
+    out
+}
+
+/// The buttons for the player of the phone: a line for each one, with its name, a tab and its place in milliseconds. The
+/// next episode has the place -1.
+pub fn skip_lines(s: State, position: f64) -> str {
+    let out = ""
+    for x in skips_at(s, position) { out.push("${x.name}\t${match x.to { .Place { seconds } => (seconds * 1000.0).to_i64(), .NextPart => -1i64 }}\n") }
+    out
+}
+
+/// The number of the chapter at this position.
+pub fn chapter_at(chapters: [ChapterMark], position: f64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for n in 0..chapters.len() { if chapters[n].from_ms.to_f64() <= position * 1000.0 + 1.0 { found = .Some(n) } }
+    found
+}
+
+/// The start of a chapter near this position, in seconds. The way back goes to the start of this chapter first.
+priv fn chapter_by(chapters: [ChapterMark], position: f64, by: i64) -> Option<f64> {
+    let here = chapter_at(chapters, position)?.to_i64()
+    let back = by < 0 && position - chapters[here.to_u64()].from_ms.to_f64() / 1000.0 > 3.0
+    let to = if back { here } else { here + by }
+    if to < 0 { return .Some(0.0) }
+    if to >= chapters.len().to_i64() { return .None }
+    .Some(chapters[to.to_u64()].from_ms.to_f64() / 1000.0)
+}
+
+priv fn skips_over(mut v: ui.View<Msg>, s: State, f: Playing, calm: bool) {
+    let all = skips_at(s, f.position)
+    if all.is_empty() { return }
+    if calm && f.marks.intro is .Some(x) && f.position < x.to_ms.to_f64() / 1000.0 && f.position > x.from_ms.to_f64() / 1000.0 + SKIP_SHOWS { return }
+    v.row("skips", ui.Box { justify: .End, align: .End, gap: 10.0, pad: insets(0.0, 0.0, PLAYER_SIDE, if calm { 44.0 } else { 112.0 }), ..ui.Box.fill() }) { mut v =>
+        // The most useful button is at the edge.
+        for n in 0..all.len() {
+            let x = all[all.len() - 1 - n]
+            let main = n + 1 == all.len()
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(if main { INK } else { ui.Color.from_rgb(0x111012, 0.86) }), hover_bg: .Some(if main { ui.Color.from_rgb(0xffffff, 1.0) } else { LIFT2 }), radius: 12.0, fade_enter: true, fade_exit: true })
+            let ink = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, 15.0), color: .Some(if main { GROUND } else { INK }) })
+            v.row_at("skip", n, ui.Box { w: .Hug, h: .Fixed { pt: 44.0 }, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: st }) { mut v =>
+                v.on_click(.LeaveOut { to: x.to })
+                v.describe_label(x.name)
+                v.text("name", x.name, ink)
+            }
+        }
+    }
+}

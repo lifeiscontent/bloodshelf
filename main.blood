@@ -4,6 +4,7 @@ namespace bloodshelf
 priv const SCAN_PAUSE: u64 = 30
 /// The time between two looks at the app that has this server inside it, or at the shelf.
 priv const APP_PAUSE: std.time.Duration = std.time.Duration { ns: 1_000_000_000 }
+priv const INTRO_PAUSE: std.time.Duration = std.time.Duration { ns: 20_000_000_000 }
 /// The signal that asks a program to stop.
 priv const TERMINATE: i32 = 15
 priv const SCANS_IN_AN_HOUR: u64 = 120
@@ -121,6 +122,17 @@ priv fn keep_library(directory: str, token: str) needs { Reels, std.sys.Fs, std.
     }
 }
 
+/// Looks for the openings and the credits of the episodes. One film at a time is enough, because nobody waits for it.
+priv fn keep_intros() needs { Reels, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sql.Db } {
+    loop {
+        hear_seasons() catch {
+            std.tasks.Cancelled { .. } => return,
+            e => say("error: cannot keep the openings of the episodes: ${std.text.show(e)}"),
+        }
+        std.tasks.sleep(INTRO_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
 /// Stops this program when the program `pid` is gone, also when that one crashed. An app that has the
 /// server inside it uses this. The process id 0 is no program.
 priv fn stop_with(pid: u64) needs { std.sys.Process, std.tasks.Tasks } {
@@ -165,6 +177,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, std.tasks.Tas
         scope {
             let keeper = fork { keep_library(args.directory, token) }
             defer std.tasks.Task.cancel(move keeper)
+            let listener = fork { keep_intros() }
+            defer std.tasks.Task.cancel(move listener)
             let guides = fork { keep_guides() }
             defer std.tasks.Task.cancel(move guides)
             let recorder = fork { record_tv() }

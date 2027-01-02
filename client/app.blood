@@ -157,12 +157,15 @@ pub enum Msg {
     /// Goes to the newest picture of the channel, or to a different channel.
     GoLive
     Zap { by: i64 }
+    /// Leaves out the opening or the credits.
+    LeaveOut { to: Target }
+    Chapter { by: i64 }
     Change1 { deed: Deed }
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over }
 
 @derive(Copy)
 pub struct Loaded {
@@ -195,6 +198,7 @@ pub struct Playing {
     pub cues: Vec<Cue> = [],
     pub choices: bool = false,
     pub qualities: Vec<Quality> = [],
+    pub marks: Marks = Marks {},
     /// The channel that plays, or 0 for a video of the library.
     pub channel: i64 = 0,
     /// The time of the day of the picture on the screen, and the ends of what the player can play. See `air_place`.
@@ -768,21 +772,28 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Change1 { deed } => send_deed(mut s, deed.clone()),
         .Jump { by } => {
             if s.film.len() > 0 {
-                s.film[0].position = std.f64.clamp(s.film[0].position + by.to_f64(), 0.0, std.f64.max(s.film[0].length - 0.5, 0.0))
-                s.orders.push(.Seek { seconds: s.film[0].position })
-                let at = s.film[0].position
-                tell(mut s, "seek", at, 0)
+                let to = std.f64.clamp(s.film[0].position + by.to_f64(), 0.0, std.f64.max(s.film[0].length - 0.5, 0.0))
+                go_to(mut s, to)
             }
             wake(mut s)
         },
         .Seek { part } => {
             if s.film.len() > 0 {
-                s.film[0].position = part.to_f64() * s.film[0].length
-                s.orders.push(.Seek { seconds: s.film[0].position })
-                let at = s.film[0].position
-                tell(mut s, "seek", at, 0)
+                let to = part.to_f64() * s.film[0].length
+                go_to(mut s, to)
             }
             wake(mut s)
+        },
+        .Chapter { by } => {
+            if s.film.len() > 0 && chapter_by(s.film[0].marks.chapters, s.film[0].position, by) is .Some(seconds) { go_to(mut s, seconds) }
+            wake(mut s)
+        },
+        .LeaveOut { to } => {
+            match to {
+                .Place { seconds } => go_to(mut s, seconds),
+                // The person saw all of it, thus it is at its end.
+                .NextPart => { if s.film.len() > 0 { s.film[0].position = s.film[0].length; s.orders.push(.Over) } },
+            }
         },
         .Mute => {
             if s.film.len() > 0 {
@@ -1080,6 +1091,14 @@ pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Tr
 pub fn start(mut s: State, id: i64, fresh: bool) {
     let .Some(item) = find_item(s.home, id) else { return }
     start_at(mut s, id, if fresh { 0i64 } else { item.resume_ms })
+}
+
+/// Moves the film to this place, and the films of the other people too.
+priv fn go_to(mut s: State, seconds: f64) {
+    if s.film.is_empty() { return }
+    s.film[0].position = seconds
+    s.orders.push(.Seek { seconds })
+    tell(mut s, "seek", seconds, 0)
 }
 
 /// Opens the player with the item `id` at this place.

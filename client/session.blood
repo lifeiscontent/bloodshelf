@@ -209,6 +209,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             fill_wall(mut s)
         },
         .Tracks { id, sounds, subtitles, qualities } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
+        .Marks { id, marks } => { if s.film.len() > 0 && s.film[0].item.id == id { s.film[0].marks = move marks } },
         .Cues { id, track, cues } => {
             if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
         },
@@ -476,6 +477,11 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             let here = s.film.len() > 0 && s.film[0].item.id == id
             let at = if here { (s.film[0].position * 1000.0).to_i64() } else if find_item(s.home, id) is .Some(i) { i.resume_ms } else { 0i64 }
             l.ask(.JoinViewing { id: viewing, item_id: id, position_ms: at })
+            .Nothing
+        },
+        .Over => {
+            save(s, mut l)
+            film_over(mut s, mut l)
             .Nothing
         },
         .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,

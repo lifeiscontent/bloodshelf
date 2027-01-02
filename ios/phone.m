@@ -9,7 +9,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords, PhoneNext };
 // The times between two reports of the position, in seconds.
 static const double kReportEvery = 5, kTickEvery = 0.25;
 // The time after which the person heard a song. A short song needs only its half.
@@ -26,6 +26,7 @@ static const double kHeardAfter = 15;
 @property(nonatomic) Jukebox *music;
 @property(nonatomic) BOOL small;
 @property(nonatomic) UILabel *note;
+@property(nonatomic) UIStackView *skips;
 @property(nonatomic) Cuts *cuts;
 - (void)closed;
 - (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text;
@@ -538,6 +539,45 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     if (words.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, words);
 }
 
+// The buttons are above the controls of Apple, which take all touches on the film.
+- (void)offer:(NSString *)lines {
+    UIView *all = _player.view;
+    [_skips removeFromSuperview];
+    _skips = nil;
+    if (!all || !lines.length) return;
+    _skips = [UIStackView new];
+    _skips.spacing = 10;
+    _skips.translatesAutoresizingMaskIntoConstraints = NO;
+    for (NSString *line in [lines componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
+        if (p.count != 2) continue;
+        // The first button is the most useful one, and it is at the edge.
+        BOOL first = _skips.arrangedSubviews.count == 0;
+        UIButtonConfiguration *c = UIButtonConfiguration.filledButtonConfiguration;
+        c.attributedTitle = [[NSAttributedString alloc] initWithString:p[0] attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] }];
+        c.baseBackgroundColor = first ? UIColor.whiteColor : [UIColor colorWithRed:0x11 / 255.0 green:0x10 / 255.0 blue:0x12 / 255.0 alpha:0.86];
+        c.baseForegroundColor = first ? UIColor.blackColor : UIColor.whiteColor;
+        c.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+        c.contentInsets = NSDirectionalEdgeInsetsMake(12, 20, 12, 20);
+        int64_t to = p[1].longLongValue;
+        __weak typeof(self) me = self;
+        UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [me skip:to]; }]];
+        [_skips insertArrangedSubview:b atIndex:0];
+    }
+    [all addSubview:_skips];
+    // The line of Apple's player with the time is below.
+    [NSLayoutConstraint activateConstraints:@[
+        [_skips.trailingAnchor constraintEqualToAnchor:all.safeAreaLayoutGuide.trailingAnchor constant:-20],
+        [_skips.bottomAnchor constraintEqualToAnchor:all.safeAreaLayoutGuide.bottomAnchor constant:-124]
+    ]];
+}
+
+// When people watch together, the app sees the new place and tells the others.
+- (void)skip:(int64_t)ms {
+    if (ms < 0) { [self tell:PhoneNext at:0 text:nil]; return; }
+    [_player.player seekToTime:CMTimeMake(ms, 1000) toleranceBefore:kCMTimeZero toleranceAfter:CMTimeMake(1, 2)];
+}
+
 - (void)woke {
     [self flush];
     [_music tell];
@@ -698,6 +738,11 @@ bool media_phone_is_tablet(void) { return UIDevice.currentDevice.userInterfaceId
 void media_phone_note(const uint8_t *words, size_t length) {
     NSString *note = text(words, length);
     dispatch_async(dispatch_get_main_queue(), ^{ [shown show:note]; });
+}
+
+void media_phone_skips(const uint8_t *lines, size_t length) {
+    NSString *all = text(lines, length);
+    dispatch_async(dispatch_get_main_queue(), ^{ [shown offer:all]; });
 }
 
 void media_phone_cuts(const uint8_t *lines, size_t lines_length, const uint8_t *server, size_t server_length, const uint8_t *cookie, size_t cookie_length) {

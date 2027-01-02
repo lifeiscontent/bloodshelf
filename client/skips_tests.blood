@@ -1,0 +1,32 @@
+namespace bloodshelf_client
+
+priv fn tide(id: i64, n: i64) -> Item {
+    Item { id, title: "Low Tide", year: .None, season: .Some(1), episode: .Some(n), duration_ms: 400_000, height: 0, position_ms: 0, resume_ms: 0, finished: false, episode_name: "", episode_plot: "", genres: "", collection: "", rating: 0.0 }
+}
+
+priv fn watching(id: i64, marks: Marks) -> State {
+    let s = State { home: Home { shows: [Series { title: "Low Tide", episodes: [tide(1, 1), tide(2, 2)] }] } }
+    s.film = [Playing { item: tide(id, id), length: 400.0, marks: marks.clone() }]
+    s
+}
+
+priv fn names(s: State, position: f64) -> Vec<str> { [x.name.clone() for x in skips_at(s, position)] }
+
+test "the opening and the credits have buttons, and the last episode has no next one" {
+    let marks = Marks { intro: .Some(Span { from_ms: 20_000, to_ms: 50_000 }), credits: .Some(Span { from_ms: 300_000, to_ms: 350_000 }) }
+    let first = watching(1, marks)
+    assert names(first, 19.0).is_empty() && names(first, 49.0).is_empty()
+    assert skips_at(first, 20.0) == [Skip { name: "Skip intro", to: .Place { seconds: 50.0 } }]
+    assert names(first, 300.0) == ["Next episode", "Skip credits"]
+    // The scene after the credits.
+    assert names(first, 360.0) == ["Next episode"]
+    assert names(watching(2, marks), 300.0) == ["Skip credits"]
+    // Nothing comes after these credits.
+    assert names(watching(2, Marks { credits: .Some(Span { from_ms: 300_000, to_ms: 395_000 }) }), 300.0).is_empty()
+}
+
+test "the way back goes to the start of the chapter first" {
+    let all = [ChapterMark { from_ms: 0, title: "One" }, ChapterMark { from_ms: 60_000, title: "Two" }]
+    assert chapter_by(all, 70.0, -1) == .Some(60.0) && chapter_by(all, 61.0, -1) == .Some(0.0)
+    assert chapter_by(all, 10.0, 1) == .Some(60.0) && chapter_by(all, 70.0, 1) == .None
+}

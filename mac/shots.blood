@@ -137,6 +137,16 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Seek { part: at ?? 0.5 }) },
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/words.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_SKIPS") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Seek { part: 0.13 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/skip-intro.png" },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/skip-calm.png", letter: .Some('s') },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/skip-after.png", msg: .Some(.Seek { part: 0.88 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/skip-credits.png", letter: .Some('s') },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/skip-next.png", msg: .Some(.Back) },
+            ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
             for step in [
                 bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },

@@ -78,6 +78,8 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - A device gets Dolby Digital sound as the file has it, when it can play that. Other devices get stereo sound.
 - It makes stereo sound from WMA (versions 1 and 2), DTS and Dolby TrueHD, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
 - It continues where you stopped, and plays the next episode.
+- In the apps, one button skips the intro or the credits, and one starts the next episode. The server uses the chapters of the file. Without chapters, it finds the music that the episodes of a season share. A season needs two episodes for this. An episode with only FLAC sound needs chapters.
+- The Mac app shows the chapters on the line of the time. The keys up and down go to the next and the previous chapter, and `S` skips.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus or Vorbis and WMA files (versions 1 and 2) as AAC. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
 - Each person makes their own playlists, with songs or with films and episodes. Songs can repeat, mix, and play next or last. The music page shows one genre when you choose it.

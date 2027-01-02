@@ -308,6 +308,33 @@ final class Walk: XCTestCase {
         }
     }
 
+    /// The server must have the show "Low Tide" with two episodes. Each has a chapter "Opening" from 12 to 50 seconds, and
+    /// then a long chapter before the credits.
+    func testSkips() throws {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Play", whole: true)
+        let skip = app.buttons["Skip intro"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 25))
+        picture("intro")
+        skip.tap()
+        sleep(2)
+        XCTAssertFalse(skip.exists)
+        picture("after the intro")
+        // The credits are in the last part of the line.
+        for _ in 0..<3 where !app.sliders.firstMatch.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap(); sleep(1) }
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.87)
+        let next = app.buttons["Next episode"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        picture("credits")
+        next.tap()
+        sleep(3)
+        XCTAssertFalse(next.exists)
+        picture("next episode")
+    }
+
     /// The server must have an album "Long beach" that starts with a home video.
     func testClips() {
         app.launch()

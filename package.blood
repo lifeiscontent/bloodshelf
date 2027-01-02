@@ -33,6 +33,8 @@ Package {
         // and https://github.com/HarjjotSinghh/bloodmpeg/pull/5.
         // The sound codecs of bmpeg.
         Dep { name: "ac3", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "ac3" }, caps: [] }
+        Dep { name: "aac", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "aac" }, caps: [] }
+        Dep { name: "alac", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "alac" }, caps: [] }
         // The picture codecs of bmpeg.
         Dep { name: "avc", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avc" }, caps: [.Scheduler] }
         Dep { name: "avchead", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avchead" }, caps: [] }

@@ -9,5 +9,5 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
-    ffi: Ffi { symbols: ["media_phone_work", "media_phone_play", "media_phone_steer", "media_phone_note", "media_phone_cuts", "media_phone_listen", "media_phone_hush", "media_phone_silence", "media_phone_queue", "media_phone_again", "media_phone_is_tablet", "media_phone_ask", "media_phone_status", "media_phone_cookies", "media_phone_read", "media_phone_drop", "media_work", "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"] }
+    ffi: Ffi { symbols: ["media_phone_work", "media_phone_play", "media_phone_steer", "media_phone_note", "media_phone_cuts", "media_phone_skips", "media_phone_listen", "media_phone_hush", "media_phone_silence", "media_phone_queue", "media_phone_again", "media_phone_is_tablet", "media_phone_ask", "media_phone_status", "media_phone_cookies", "media_phone_read", "media_phone_drop", "media_work", "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"] }
 }
