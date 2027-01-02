@@ -146,7 +146,7 @@ sh scripts/bundle-ios.sh DIRECTORY      makes Bloodshelf.app for the simulators 
 
 `scripts/release-mac.sh` makes a disk image for other Macs. It needs a Developer ID certificate and a login for Apple's notary service.
 
-The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone or iPad needs your own signing identity. [docs/DESIGN.md](docs/DESIGN.md) tells how the pages look and why.
+The two apps share their pages, which are in `client/`. The web app is in `web/`. It is made with [blood-web](https://github.com/anomalyco/blood-web), and the server sends it. The app for a real iPhone or iPad needs your own signing identity. [docs/DESIGN.md](docs/DESIGN.md) tells how the pages look and why, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) tells where each part of the code is.
 
 ## What it cannot do yet
 
