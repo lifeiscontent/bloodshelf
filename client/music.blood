@@ -10,6 +10,8 @@ pub struct Song {
     pub disc: i64,
     pub track: i64,
     pub duration_ms: i64,
+    /// The type of the sound that a TV gets from the server.
+    pub tv: str = "audio/mpeg",
 }
 
 /// One album. `id` is its first song, which also has the cover.
@@ -44,6 +46,8 @@ pub struct Listening {
     /// The server knows that the person heard this song.
     pub heard: bool = false,
     pub trouble: str = "",
+    /// The player of this device does not have the song, because a TV played it.
+    pub cold: bool = false,
 }
 
 /// What comes after the last song, or after each song.
@@ -194,6 +198,7 @@ priv fn tune(mut s: State, n: u64) {
     s.ear[0].over = false
     s.ear[0].heard = false
     s.ear[0].trouble = ""
+    s.ear[0].cold = false
     s.orders.push(.Hear)
 }
 
@@ -208,7 +213,7 @@ priv fn turn(mut s: State, part: f32) {
     if s.ear.is_empty() { return }
     if s.ear[0].over { let at = s.ear[0].at; tune(mut s, at); return }
     s.ear[0].position = tune_length(s.ear[0].tunes[s.ear[0].at]) * part.to_f64()
-    s.orders.push(.HearAt { seconds: s.ear[0].position })
+    if !s.ear[0].cold { s.orders.push(.HearAt { seconds: s.ear[0].position }) }
 }
 
 /// Stops the music for some time, or goes on. After the last song, it starts again with the first one.
@@ -216,6 +221,12 @@ priv fn hush(mut s: State) {
     if s.ear.is_empty() { return }
     if s.ear[0].over || s.ear[0].trouble.len() > 0 { let at = if s.ear[0].over { 0u64 } else { s.ear[0].at }; tune(mut s, at); return }
     s.ear[0].playing = !s.ear[0].playing
+    if s.ear[0].cold {
+        s.ear[0].cold = false
+        s.orders.push(.Hear)
+        s.orders.push(.HearAt { seconds: s.ear[0].position })
+        return
+    }
     s.orders.push(if s.ear[0].playing { .HearOn } else { .HearOff })
 }
 
@@ -534,7 +545,7 @@ priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 cover(mut v, s, "cover", t.record, t.album, false, small)
                 v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
                     line_of(mut v, "name", t.song.title, words, face(BOLD, 14.5), INK)
-                    line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else { t.artist }, words, face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if casts_music(s) { cast_word(s) } else { t.artist }, words, face(REGULAR, 13.0), QUIET)
                 }
             }
             if phone {
@@ -546,8 +557,9 @@ priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             icon_button(mut v, "hush", if goes { "Pause" } else { "Play" }, if goes { "pause.fill" } else { "play.fill" }, 42.0, VEIL2, .Hush)
             icon_button(mut v, "next", "Next song", "forward.fill", 38.0, CLEAR, .Skip { by: 1 })
             clock(mut v, "from", s.ear[0].position, .End)
-            song_line(mut v, s, wide - small - words - 356.0, 30.0)
+            song_line(mut v, s, wide - small - words - 356.0 - (if can_cast(s) { 44.0 } else { 0.0 }), 30.0)
             clock(mut v, "to", tune_length(t), .Start)
+            if can_cast(s) { icon_button(mut v, "cast", "Play on a TV", "tv", 34.0, if casts_music(s) { VEIL2 } else { CLEAR }, .Ask { ask: .Cast { id: 0 } }) }
             icon_button(mut v, "silence", "Stop the music", "xmark", 34.0, CLEAR, .Silence)
         }
     }
@@ -570,7 +582,7 @@ priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         }
     } else {
         let high = size.h - s.over - BAR - s.under
-        let big = std.f32.clamp(std.f32.min(high - 260.0, size.w * 0.38), 160.0, 480.0)
+        let big = std.f32.clamp(std.f32.min(high - (if can_cast(s) { 340.0 } else { 260.0 }), size.w * 0.38), 160.0, 480.0)
         let list = std.f32.min(size.w - side * 2.0 - big - 56.0, 460.0)
         v.row("listening", ui.Box { align: .Center, justify: .Center, gap: 56.0, pad: insets(side, s.over + BAR, side, s.under), ..ui.Box.fill() }) { mut v =>
             v.col("now", ui.Box { w: .Fixed { pt: big } }) { mut v => now_playing(mut v, s, t, big, big, false) }
@@ -608,6 +620,26 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32,
         icon_button(mut v, "hush", if goes { "Pause" } else { "Play" }, if goes { "pause.fill" } else { "play.fill" }, main, VEIL2, .Hush)
         icon_button(mut v, "next", "Next song", "forward.fill", small, CLEAR, .Skip { by: 1 })
         mode_button(mut v, "again", match s.again { .No => "Repeat is off", .All => "All songs repeat", .One => "This song repeats" }, if s.again == .One { "repeat.1" } else { "repeat" }, s.again != .No, .Again)
+    }
+    if can_cast(s) || casts_music(s) { music_on_tv(mut v, s, wide, phone) }
+}
+
+/// The button that sends the music to a TV, or the volume of that TV.
+priv fn music_on_tv(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
+    let high = if phone { 48.0f32 } else { 40.0f32 }
+    if !casts_music(s) {
+        v.row("tv", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 12.0, 0.0, 0.0) }) { mut v => button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, .Ask { ask: .Cast { id: 0 } }) }
+        return
+    }
+    v.row("tv-name", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, justify: .Center, pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v =>
+        icon(mut v, "tv", 16.0, PINK)
+        write(mut v, "text", cast_word(s), face(MEDIUM, 15.0), QUIET)
+    }
+    v.row("tv", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, gap: 12.0, align: .Center }) { mut v =>
+        icon(mut v, "speaker.fill", 15.0, QUIET)
+        cast_line(mut v, "level", "Volume of the TV", s.cast.level.to_f32(), wide - 72.0 - high, true)
+        icon(mut v, "speaker.wave.2.fill", 17.0, QUIET)
+        icon_button(mut v, "off", "Stop the TV", "xmark", high, CLEAR, .Do { order: .CastOff })
     }
 }
 

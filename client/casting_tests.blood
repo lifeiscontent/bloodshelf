@@ -76,3 +76,39 @@ test "a TV plays an episode, follows the remote control, and goes on with the ne
         assert watch_cast(mut s, mut l) && !is_casting(s) && s.film.is_empty() && s.pages.is_empty()
     }
 }
+
+priv fn playing_song(id: i64, answers: str) -> str { "{\"type\":\"MEDIA_STATUS\",\"requestId\":$answers,\"status\":[{\"mediaSessionId\":7,\"currentItemId\":$id,\"playerState\":\"PLAYING\",\"currentTime\":1,\"media\":{\"contentId\":\"http://h/music/$id\"}}]}" }
+
+test "a TV plays the music and the songs after it, and the person can go on with the song here" {
+    provide { std.sys.MemFs, Parrot } {
+        let (s, l) = (show_for_cast(), line_for_test())
+        l.to = Server { address: "http://localhost:8666", person: 1, cookie: "bloodshelf=abc" }
+        let names = ["S$n" for n in 0..40u64]
+        take_music(mut s, [record_for_test(1, "Glass", names)])
+        s.music[0].songs[3].tv = "application/vnd.apple.mpegurl"
+        listen(mut s, 1, 2, false)
+        s.ear[0].position = 6.0
+        s.orders = []
+        assert cast_order(mut s, mut l, .Cast { n: 0, id: 0, from_ms: 6000 })
+        let _ = watch_cast(mut s, mut l)
+        tell_app(RECEIVER, "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"applications\":[{\"appId\":\"CC1AD845\",\"sessionId\":\"s\",\"transportId\":\"t\"}]}}")?
+        let _ = watch_cast(mut s, mut l)
+        let load = last_word()?
+        assert load.contains("\"QUEUE_LOAD\"") && load.contains("\"startTime\":6") && load.contains("/music/3\"") && load.contains("/music/4?screen=tv\"") && load.contains("/music/27\"") && !load.contains("/music/28\"")
+        // The app slept for some songs. The TV played them, and it needs more.
+        tell_app(MEDIA, playing_song(3, "${s.cast.load}"))?
+        let _ = watch_cast(mut s, mut l)
+        assert name_now(s) == "S2" && s.ear[0].playing && s.ear[0].position == 1.0
+        s.cast.asked_at = s.now
+        tell_app(MEDIA, playing_song(20, "0"))?
+        let _ = watch_cast(mut s, mut l)
+        assert name_now(s) == "S19" && l.waiting.any({ a => a.ask is .Heard { id: 19 } }) && last_word()?.contains("QUEUE_GET_ITEM_IDS")
+        tell_app(MEDIA, "{\"type\":\"QUEUE_ITEM_IDS\",\"requestId\":${s.cast.asked_tail},\"itemIds\":[19,20,21]}")?
+        let _ = watch_cast(mut s, mut l)
+        assert last_word()?.contains("\"QUEUE_INSERT\"") && last_word()?.contains("/music/21\"") && s.cast.ahead == 20
+        // The TV goes away, and the same song starts here at its place.
+        assert cast_order(mut s, mut l, .CastOff) && !is_casting(s) && !s.ear[0].playing
+        hush(mut s)
+        assert s.orders == [.Hear, .HearAt { seconds: 1.0 }]
+    }
+}

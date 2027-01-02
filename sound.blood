@@ -16,7 +16,7 @@ const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
 /// AAC and ALAC go to the player as they are.
 pub fn can_convert(t: remux.Track) -> bool {
-    match sound_codec(t) { .None | .Some(.Aac) | .Some(.Alac) => false, _ => t.sample_rate <= 96_000u32 }
+    match sound_codec(t) { .None | .Some(.Aac) | .Some(.Alac) => false, _ => true }
 }
 
 priv fn bad_sound(reason: str) -> BadMedia { BadMedia { reason: "sound: $reason" } }
@@ -52,8 +52,53 @@ priv fn sound_rate(media: remux.Media, track: u64) -> u64 needs { remux.Source }
     rate
 }
 
+/// AAC has at most 96000 samples in one second. From a sound with more, the result has one of each `thinner` samples.
+priv fn thinner(rate: u64) -> u64 {
+    if rate <= 96_000 { return 1 }
+    let out: u64 = 2
+    while rate / out > 48_000 { out *= 2 }
+    out
+}
+
+/// The samples on each side that one sample of a thinner sound needs, for each step.
+priv const THIN_WIDTH: u64 = 24
+
+/// Keeps one of each `step` samples of 16 bits. It first removes the high tones that the result cannot hold, because
+/// they would come back as wrong tones. `pcm` has `THIN_WIDTH * step` more samples at each end than the result.
+priv fn thin_sound(pcm: [u8], step: u64, sides: u64) -> Vec<u8> {
+    let half = THIN_WIDTH * step
+    // A sinc with the window of Blackman.
+    let taps: Vec<f64> = []
+    let sum: f64 = 0.0
+    for n in 0..half * 2 + 1 {
+        let x = n.to_f64() - half.to_f64()
+        let turn = std.f64.PI * x * 0.92 / step.to_f64()
+        let part = std.f64.PI * n.to_f64() / half.to_f64()
+        let tap = (if x == 0.0 { 1.0 } else { turn.sin() / turn }) * (0.42 - 0.5 * part.cos() + 0.08 * (part * 2.0).cos())
+        taps.push(tap)
+        sum += tap
+    }
+    let count = (pcm.len() / (sides * 2)).saturating_sub(half * 2) / step
+    let out: Vec<u8> = Vec.with_capacity(count * sides * 2)
+    for n in 0..count {
+        for side in 0..sides {
+            let level: f64 = 0.0
+            for k in 0..taps.len() {
+                let at = ((n * step + k) * sides + side) * 2
+                let bits = pcm[at].to_i64() | pcm[at + 1].to_i64() << 8
+                level += taps[k] * (if bits > 32767 { bits - 65536 } else { bits }).to_f64()
+            }
+            let bits = (std.f64.clamp(level / sum, -32768.0, 32767.0).round().to_i64() & 0xFFFF).to_u64()
+            out.push((bits & 0xFF).to_u8())
+            out.push((bits >> 8).to_u8())
+        }
+    }
+    out
+}
+
 pub fn aac_init(media: remux.Media, track: u64, wide: bool = false) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
-    aac_muxer(sound_rate(media, track)?, wide)?.init()
+    let rate = sound_rate(media, track)?
+    aac_muxer(rate / thinner(rate), wide)?.init()
 }
 
 /// Finds the places of packets that are shorter than the error of their times. The middle of many errors is near zero.
@@ -124,11 +169,16 @@ priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from:
 
 /// Makes the AAC sound of the segment `index`, which is at `part`.
 pub fn aac_segment(media: remux.Media, track: u64, zero: i64, part: remux.Segment, index: u64, wide: bool = false) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
-    let rate = sound_rate(media, track)?
+    let full = sound_rate(media, track)?
+    let step = thinner(full)
+    let rate = full / step
     let first = first_aac_frame(part.start, rate)
     let end = std.num.max(first_aac_frame(part.start + part.duration, rate), first + 1)
     let from = (first - AAC_EARLY) * AAC_FRAME
-    let pcm = decode_sound(media, track, zero, rate, from, (end + 2) * AAC_FRAME, wide)?
+    let to = (end + 2) * AAC_FRAME
+    let (fold, more) = (step.to_i64(), if step > 1 { (THIN_WIDTH * step).to_i64() } else { 0 })
+    let pcm = decode_sound(media, track, zero, full, from * fold - more, to * fold + more, wide)?
+    if step > 1 { pcm = thin_sound(pcm, step, speakers(wide)) }
     let made = aacenc.encode(pcm, rate, speakers(wide), aac_bitrate(rate, wide)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
     // The packet n gives the 1024 samples before the sample n * 1024.
     let packets: Vec<remux.Packet> = []

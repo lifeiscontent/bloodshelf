@@ -206,7 +206,7 @@ priv fn song_part(path: str, part: StreamPart) -> Option<Vec<u8>> needs { Reels,
     provide { Film(path) } {
         try {
             let media = remux.open()?
-            let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && can_convert(t) }) else { return .None }
+            let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && (can_convert(t) || sound_codec(t) is .Some(.Alac)) }) else { return .None }
             match part {
                 .Header => .Some(aac_init(media, track)?),
                 .Segment { index } => {

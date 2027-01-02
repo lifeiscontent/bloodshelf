@@ -191,6 +191,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             if bloodshelf_client.cast_order(mut s, mut l, o) {
                 // The TV plays now, and not this window.
                 if bloodshelf_client.is_casting(s) && film.len() > 0 { close_all(mut film); sh.clear_external(bloodshelf_client.FILM) }
+                if o is .Cast { .. } && bloodshelf_client.is_casting(s) { close_all(mut songs) }
                 w.invalidate()
                 continue
             }

@@ -135,6 +135,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
     let name = match q {
         .Unlock { id } | .Pin { id } | .Remove { id } | .Limits { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
         .Drop { n } => if n < s.account.removed.len() { name_of_removed(s.account.removed[n]) } else { "" },
+        .Cast { id: 0 } => if tune_now(s) is .Some(t) { t.song.title.clone() } else { "" },
         .Cast { id } => if find_item(s.home, id) is .Some(i) { name_of(i) } else { "" },
         .Age { id } | .Discard { id } | .Fetch { id, .. } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
@@ -152,6 +153,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .WordsUser => Asks { title: "Your OpenSubtitles account", lead: "With your account, the server can get more subtitles in a day.", button: "Save", labels: ["Name", "Password"], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
+        .Cast { id: 0 } => Asks { title: "Play on a TV", lead: "$name and the songs after it play on the TV, also when this device sleeps.", button: "", labels: [], hidden: false },
         .Cast { .. } => Asks { title: "Play on a TV", lead: "$name plays on the TV, and this device is the remote control.", button: "", labels: [], hidden: false },
         .Fetch { id, show } => Asks { title: "Download ${if show { name } else if find_item(s.home, id) is .Some(i) { download_name(i) } else { name }}", lead: "You can then watch it without the server and without a network.", button: "Download", labels: [], hidden: false },
         .Unfetch { id, show } => Asks { title: "Remove the download?", lead: if show { "The episodes of $name go away from this device. They stay in the library." } else { "$name goes away from this device. It stays in the library.${if download_of(s, id) is .Some(d) { " Now: ${download_facts(d)}." } else { "" }}" }, button: "Remove", labels: [], hidden: false },

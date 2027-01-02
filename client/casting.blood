@@ -1,4 +1,4 @@
-/// Plays a video on a TV with a Chromecast. The TV gets the video from the server itself, thus the app is only the remote
+/// Plays videos and music on a TV with a Chromecast. The TV gets the media from the server itself, thus the app is only the remote
 /// control, and it can close. The messages are those of the CASTV2 protocol: a length of four bytes, and then a small
 /// protobuf with JSON inside.
 namespace bloodshelf_client
@@ -59,7 +59,7 @@ pub struct Cast {
     pub number: i64 = 0,
     pub load: i64 = 0,
     pub jump: i64 = 0,
-    /// The video that must go to the TV: `media/3` or `live/3`, and its place.
+    /// What must go to the TV: `media/3`, `live/3` or `music`, and its place.
     pub next: str = "",
     pub from: f64 = 0.0,
     pub next_at: f64 = 0.0,
@@ -75,6 +75,12 @@ pub struct Cast {
     pub saved_at: f64 = 0.0,
     pub over_at: f64 = 0.0,
     pub shown: i64 = -1,
+    /// The TV has the next songs too, thus the music goes on while this device sleeps. `ahead` is their count, and `item`
+    /// is the number that the TV gave to the song that plays. The songs are `stale` when the person changed their order.
+    pub ahead: u64 = 0,
+    pub item: i64 = 0,
+    pub stale: bool = false,
+    pub asked_tail: i64 = 0,
     pub rest: Vec<u8> = [],
 }
 
@@ -92,6 +98,9 @@ priv const QUIET_TIME: f64 = 16.0
 priv const PASS_TIME: i64 = 43_200
 /// The largest message of the protocol.
 priv const MOST_MESSAGE: u64 = 65_536
+/// The songs that the TV gets before it needs them, and the count when it gets more.
+priv const SONGS_AHEAD: u64 = 24
+priv const FEW_SONGS: u64 = 8
 
 @derive(Eq, Show)
 priv struct Spoken { from: str, about: str, text: str }
@@ -185,7 +194,7 @@ priv struct TvReply { status: TvStatus }
 pub struct CastTrack { @std.Json(rename: "trackId") pub id: i64, @std.Json(rename: "type") pub kind: str = "", pub name: Option<str> = .None }
 
 @derive(std.Json)
-priv struct CastMedia { duration: Option<f64> = .None, tracks: Option<Vec<CastTrack>> = .None }
+priv struct CastMedia { @std.Json(rename: "contentId") address: str = "", duration: Option<f64> = .None, tracks: Option<Vec<CastTrack>> = .None }
 
 @derive(std.Json)
 priv struct MediaStatus {
@@ -193,13 +202,21 @@ priv struct MediaStatus {
     @std.Json(rename: "playerState") state: str,
     @std.Json(rename: "idleReason") reason: Option<str> = .None,
     @std.Json(rename: "currentTime") at: f64 = 0.0,
+    @std.Json(rename: "currentItemId") item: Option<i64> = .None,
+    @std.Json(rename: "loadingItemId") loading: Option<i64> = .None,
     media: Option<CastMedia> = .None,
 }
 
 @derive(std.Json)
 priv struct MediaReply { status: Vec<MediaStatus> = [] }
 
+@derive(std.Json)
+priv struct ItemIds { @std.Json(rename: "itemIds") ids: Vec<i64> = [] }
+
 pub fn is_casting(s: State) -> bool { s.cast.stage != .Off }
+
+/// The TV plays the music of this app.
+priv fn casts_music(s: State) -> bool { is_casting(s) && s.film.is_empty() && s.ear.len() > 0 }
 
 /// The video can go to a TV.
 priv fn can_cast(s: State) -> bool { !s.away && s.together.id == 0 }
@@ -275,6 +292,170 @@ priv fn load_video(mut s: State, to: Server) needs { Caster } {
     s.cast.sounds = []
 }
 
+/// The numbers of the songs that come after this one, not more than `SONGS_AHEAD`.
+priv fn songs_ahead(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.ear.is_empty() || s.again == .One { return out }
+    let (at, all) = (s.ear[0].at, s.ear[0].tunes.len())
+    for k in 1..SONGS_AHEAD + 1 { if at + k < all || s.again == .All { out.push((at + k) % all) } }
+    out
+}
+
+/// The songs as the TV reads them. The first one starts at `from`.
+priv fn song_items(s: State, to: Server, songs: [u64], from: f64) -> str needs { Caster } {
+    let (home, now) = (Caster.home(), Caster.clock())
+    let out: Vec<str> = []
+    for n in songs {
+        let t = s.ear[0].tunes[n]
+        // The server makes a list of parts with AAC for a song that a TV cannot play.
+        let parts = t.song.tv.contains("mpegurl")
+        let address = "${pass_address(to, home, "music/${t.song.id}", now)}${if parts { "?screen=tv" } else { "" }}"
+        let form = if parts { ",\"hlsSegmentFormat\":\"fmp4\"" } else { "" }
+        let facts = "\"metadataType\":3,\"title\":${std.json.encode(t.song.title)},\"artist\":${std.json.encode(t.artist)},\"albumName\":${std.json.encode(t.album)},\"images\":[{\"url\":${std.json.encode("${pass_address(to, home, "music/${t.record}", now)}/cover")}}]"
+        let start = if out.is_empty() { from } else { 0.0 }
+        out.push("{\"media\":{\"contentId\":${std.json.encode(address)},\"contentType\":${std.json.encode(t.song.tv)},\"streamType\":\"BUFFERED\"$form,\"metadata\":{$facts}},\"autoplay\":true,\"preloadTime\":15,\"startTime\":$start}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn repeat_mode(s: State) -> str { if s.again == .One { "REPEAT_SINGLE" } else { "REPEAT_OFF" } }
+
+/// Starts the song of the queue on the TV, and gives the TV the songs after it.
+priv fn load_music(mut s: State, to: Server) needs { Caster } {
+    let songs: Vec<u64> = [s.ear[0].at]
+    songs.append_move(songs_ahead(s))
+    let items = song_items(s, to, songs, s.cast.from)
+    let (transport, mode) = (s.cast.transport.clone(), repeat_mode(s))
+    s.cast.load = command(mut s, transport, MEDIA, "QUEUE_LOAD", ",\"items\":$items,\"startIndex\":0,\"repeatMode\":\"$mode\"")
+    s.cast.media = 0
+    s.cast.next = ""
+    s.cast.over_at = 0.0
+    s.cast.moves = false
+    s.cast.ahead = songs.len() - 1
+    s.cast.item = 0
+    s.cast.stale = false
+    s.cast.asked_tail = 0
+}
+
+/// The TV told its list of songs. The songs after the one that plays go away, and the correct ones come.
+priv fn change_tail(mut s: State, to: Server, ids: [i64]) needs { Caster } {
+    s.cast.asked_tail = 0
+    let .Some(n) = ids.find_index({ id => id == s.cast.item }) else { return }
+    let old = ["$id" for id in ids[n + 1..]]
+    if old.len() > 0 { let _ = media_command(mut s, "QUEUE_REMOVE", ",\"itemIds\":[${std.text.join(old, ",")}]") }
+    let songs = songs_ahead(s)
+    let items = song_items(s, to, songs, 0.0)
+    if songs.len() > 0 { let _ = media_command(mut s, "QUEUE_INSERT", ",\"items\":$items") }
+    s.cast.ahead = songs.len()
+    s.cast.stale = false
+}
+
+/// Follows the music on the TV.
+priv fn watch_music(mut s: State, mut l: Line) -> bool needs { Caster } {
+    if s.cast.next.len() > 0 { load_music(mut s, l.to); return true }
+    if s.cast.over_at > 0.0 {
+        // The TV can need a moment for its next song.
+        if following(s).is_some() && s.now - s.cast.over_at < 4.0 { return false }
+        s.cast.over_at = 0.0
+        if hear_next(mut s) { s.cast.from = 0.0; load_music(mut s, l.to) }
+        return true
+    }
+    if s.cast.media == 0 { return false }
+    if s.now - s.cast.asked_at > 2.0 {
+        s.cast.asked_at = s.now
+        let _ = media_command(mut s, "GET_STATUS")
+    }
+    if s.cast.asked_tail == 0 && s.cast.item != 0 && (s.cast.stale || s.cast.ahead < FEW_SONGS && songs_ahead(s).len() > s.cast.ahead) { s.cast.asked_tail = media_command(mut s, "QUEUE_GET_ITEM_IDS") }
+    if !s.cast.moves { return false }
+    let (at, length) = (s.cast.at + s.now - s.cast.at_time, tune_length(s.ear[0].tunes[s.ear[0].at]))
+    hear_at(mut s, mut l, if length > 0.0 { at.min(length) } else { at })
+}
+
+/// Finds the song of this address in the queue. The same song can be there more than one time, thus the next one counts.
+priv fn song_of_address(s: State, address: str) -> Option<u64> {
+    let all = s.ear[0].tunes.len()
+    for k in 0..all {
+        let n = (s.ear[0].at + k) % all
+        let id = s.ear[0].tunes[n].song.id
+        if address.ends_with("/music/$id") || address.ends_with("/music/$id?screen=tv") { return .Some(n) }
+    }
+    .None
+}
+
+priv fn take_song_status(mut s: State, mut l: Line, number: i64, x: MediaStatus) -> bool needs { Caster } {
+    if s.cast.next.len() > 0 { return false }
+    if s.cast.media == 0 && s.cast.load != 0 && number != s.cast.load { return false }
+    // Each song of the list can have its own number.
+    if x.id < s.cast.media { return false }
+    s.cast.media = x.id
+    if x.item is .Some(item) { s.cast.item = item }
+    if x.media is .Some(m) && song_of_address(s, m.address) is .Some(n) && n != s.ear[0].at {
+        // The TV can be some songs further, because this device slept.
+        let steps = (n + s.ear[0].tunes.len() - s.ear[0].at) % s.ear[0].tunes.len()
+        for k in 1..steps { heard(mut s, mut l, (s.ear[0].at + k) % s.ear[0].tunes.len()) }
+        s.ear[0].at = n
+        s.ear[0].heard = false
+        s.cast.ahead = s.cast.ahead.saturating_sub(steps)
+    } else if s.again == .One && x.at + 5.0 < s.ear[0].position && number == 0 { s.ear[0].heard = false }
+    if x.state == "IDLE" {
+        s.cast.moves = false
+        if x.loading.is_some() { return false }
+        match x.reason ?? "" {
+            "FINISHED" if s.cast.over_at == 0.0 => { s.cast.over_at = s.now },
+            "ERROR" => { s.ear[0].trouble = "The TV cannot play this song"; s.ear[0].playing = false },
+            "CANCELLED" | "INTERRUPTED" => lose_tv(mut s, mut l, "The TV stopped"),
+            _ => {},
+        }
+        return true
+    }
+    s.cast.over_at = 0.0
+    s.ear[0].trouble = ""
+    s.ear[0].over = false
+    s.ear[0].playing = x.state != "PAUSED"
+    s.cast.moves = x.state == "PLAYING"
+    if number == 0 || number >= s.cast.jump {
+        s.cast.at = x.at
+        s.cast.at_time = s.now
+        let _ = hear_at(mut s, mut l, x.at)
+    }
+    true
+}
+
+/// Carries out an order for the music while there is a TV.
+priv fn music_order(mut s: State, mut l: Line, o: Order) -> bool needs { Caster } {
+    match o {
+        .Hear => {
+            if s.film.len() > 0 {
+                save(mut s, mut l)
+                s.film.clear()
+                s.pages.retain({ p => p != .Remote })
+            }
+            s.cast.next = "music"
+            s.cast.from = 0.0
+        },
+        .HearOn => { let _ = media_command(mut s, "PLAY") },
+        .HearOff => { let _ = media_command(mut s, "PAUSE") },
+        .HearAt { seconds } => {
+            s.cast.at = seconds
+            s.cast.at_time = s.now
+            s.cast.jump = media_command(mut s, "SEEK", ",\"currentTime\":$seconds")
+        },
+        .Queue => s.cast.stale = true,
+        .Again => {
+            s.cast.stale = true
+            let mode = repeat_mode(s)
+            let _ = media_command(mut s, "QUEUE_UPDATE", ",\"repeatMode\":\"$mode\"")
+        },
+        .Silence => {
+            let _ = media_command(mut s, "STOP")
+            s.cast.media = 0
+            s.cast.next = ""
+        },
+        _ => return false,
+    }
+    true
+}
+
 /// Tells the TV which sound and which subtitles play.
 priv fn send_tracks(mut s: State) needs { Caster } {
     if s.film.is_empty() || s.cast.media == 0 { return }
@@ -292,6 +473,11 @@ priv fn lose_tv(mut s: State, mut l: Line, why: str) needs { Caster } {
     save(mut s, mut l)
     let found = std.mem.replace(mut s.cast.found, [])
     s.cast = Cast { found, looking: s.cast.looking }
+    if s.film.is_empty() && s.ear.len() > 0 {
+        // The person can go on with the song on this device.
+        s.ear[0].playing = false
+        s.ear[0].cold = true
+    }
     s.film.clear()
     s.pages.retain({ p => p != .Remote })
     if why.len() > 0 { s.told = why.clone(); s.told_at = s.now }
@@ -305,7 +491,7 @@ priv fn call_tv(mut s: State) needs { Caster } {
     s.cast.rest = []
 }
 
-/// Carries out an order with the TV. The result is false for an order that is not for the TV.
+/// Carries out an order with the TV. The id 0 is the music that plays. The result is false for an order that is not for the TV.
 pub fn cast_order(mut s: State, mut l: Line, o: Order) -> bool needs { Caster } {
     if o is .Cast { n, id, from_ms } {
         if n >= s.cast.found.len() { return true }
@@ -320,10 +506,14 @@ pub fn cast_order(mut s: State, mut l: Line, o: Order) -> bool needs { Caster } 
         s.cast.tv = move tv
         s.cast.since = s.now
         call_tv(mut s)
-        start_at(mut s, id, from_ms)
+        if id != 0 { start_at(mut s, id, from_ms); return true }
+        s.cast.next = "music"
+        s.cast.from = from_ms.to_f64() / 1000.0
+        if s.ear.len() > 0 { s.ear[0].playing = true; s.ear[0].over = false; s.ear[0].cold = false; s.ear[0].trouble = "" }
         return true
     }
     if !is_casting(s) { return false }
+    if music_order(mut s, mut l, o) { return true }
     match o {
         .Open { id, from_ms } => {
             s.cast.next = "media/$id"
@@ -434,6 +624,7 @@ pub fn watch_cast(mut s: State, mut l: Line) -> bool needs { Caster } {
         return true
     }
     if s.cast.stage != .On { return changed }
+    if casts_music(s) { return watch_music(mut s, mut l) || changed }
     if s.cast.next.len() > 0 && s.film.len() > 0 && (s.film[0].tracked || s.now - s.cast.next_at > 6.0) { load_video(mut s, l.to); return true }
     if s.film.is_empty() { return changed }
     if s.cast.over_at > 0.0 && s.now - s.cast.over_at > 6.0 {
@@ -486,6 +677,16 @@ priv fn take_word(mut s: State, mut l: Line, m: Spoken) -> bool needs { Caster }
             s.film[0].trouble = "The TV cannot play this video"
             true
         },
+        "LOAD_FAILED" if k.number == s.cast.load && casts_music(s) => {
+            s.ear[0].trouble = "The TV cannot play this song"
+            s.ear[0].playing = false
+            true
+        },
+        "QUEUE_ITEM_IDS" if k.number == s.cast.asked_tail && casts_music(s) => {
+            let read: Option<ItemIds> = try std.json.decode<ItemIds>(m.text)
+            if read is .Some(r) { change_tail(mut s, l.to, r.ids) }
+            false
+        },
         "RECEIVER_STATUS" => {
             let read: Option<TvReply> = try std.json.decode<TvReply>(m.text)
             if read is .Some(r) { take_tv_status(mut s, mut l, r.status) } else { false }
@@ -521,6 +722,7 @@ priv fn take_tv_status(mut s: State, mut l: Line, status: TvStatus) -> bool need
 }
 
 priv fn take_media_status(mut s: State, mut l: Line, number: i64, x: MediaStatus) -> bool needs { Caster } {
+    if casts_music(s) { return take_song_status(mut s, mut l, number, x) }
     if s.film.is_empty() || s.cast.next.len() > 0 { return false }
     // The TV can still speak of the video before this one.
     if s.cast.media == 0 && s.cast.load != 0 && number != s.cast.load { return false }
@@ -586,7 +788,8 @@ priv fn draw_receivers(mut v: ui.View<Msg>, s: State, id: i64) {
 priv fn cast_word(s: State) -> str {
     if s.film.len() > 0 && s.film[0].trouble.len() > 0 { return s.film[0].trouble.clone() }
     let name = s.cast.tv.name
-    if s.cast.stage != .On || s.film.len() > 0 && !s.film[0].ready { return "Starting on $name" }
+    if s.cast.stage != .On || s.film.len() > 0 && !s.film[0].ready || s.film.is_empty() && s.cast.media == 0 { return "Starting on $name" }
+    if casts_music(s) && !s.ear[0].playing { return "Paused on $name" }
     if s.film.len() > 0 && !s.film[0].playing { "Paused on $name" } else { "Playing on $name" }
 }
 

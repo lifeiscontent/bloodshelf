@@ -23,6 +23,7 @@
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
 /// With `SHOTS_CAST`, it plays on the first TV of the list. Use this only with a stand-in for a TV.
+/// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
 /// only with a stand-in for OpenSubtitles.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
@@ -179,6 +180,26 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/down-home.png" },
             ][0..].to_vec() }
             script.append_move(move steps)
+        } else if std.sys.Env.var("SHOTS_CAST") == .Some("music") {
+            script.append_move([
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Listen { id: show ?? 0, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/song-strip.png", msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/song-here.png", msg: .Some(.Ask { ask: .Cast { id: 0 } }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/song-ask.png", msg: .Some(.CastTo { n: 0, id: 0 }) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/song-tv.png", msg: .Some(.Turn { part: 0.9 }) },
+                bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/song-next.png", msg: .Some(.Mix) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/song-mix.png", msg: .Some(.Hush) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/song-pause.png", msg: .Some(.Hush) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .Level { to: 0.3 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Again) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Skip { by: 1 }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/song-tv-strip.png", msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .CastOff }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/song-off.png", msg: .Some(.Hush) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/song-back.png", msg: .Some(.Silence) },
+                bloodshelf_mac.Step { seconds: 1.0 },
+            ])
         } else if std.sys.Env.var("SHOTS_CAST") is .Some(kind) {
             script.append_move([
                 bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },

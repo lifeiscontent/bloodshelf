@@ -171,6 +171,44 @@ test "WAV and AIFF files tell their length and their names" {
     }
 }
 
+test "a TV gets an AIFF song as a list of parts with AAC, and an MP3 song as it is" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // 16000 samples of silence, with 96000 samples in a second. The size of the sound has 8 more bytes.
+        let aiff = piece("FORM", [0, 0, 0, 0], std.bytes.of_str("AIFF"))
+        aiff.push_bytes(piece("COMM", [0, 0, 0, 18], [0, 1, 0, 0, 0x3E, 0x80, 0, 16, 0x40, 0x0F, 0xBB, 0x80, 0, 0, 0, 0, 0, 0]))
+        aiff.push_bytes(piece("SSND", [0, 0, 0x7D, 0x08], Vec<u8>.filled(32_008, 0)))
+        std.sys.Fs.write("/v/a.aiff", aiff)?
+        assert scan("/v")?.songs == 1 && list_music(1)?[0].songs[0].tv == PLAYLIST_TYPE
+        assert tv_type("/v/b.mp3", "mp3") == "audio/mpeg" && tv_type("/v/c.m4a", "alac") == PLAYLIST_TYPE
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        assert s.call(ask(.Get, "/music/1", ada, "")).header("content-type") == .Some("audio/aiff")
+        assert std.text.from_utf8_lossy(s.call(ask(.Get, "/music/1?screen=tv", ada, "")).body).contains("mp4a.40.2\"\n1?parts\n")
+        assert std.text.from_utf8_lossy(s.call(ask(.Get, "/music/1?parts", ada, "")).body).contains("#EXTINF:0.166667,\n1/aac/0.m4s\n")
+        assert s.call(ask(.Get, "/music/1/aac/0.m4s", ada, "")).status == 200
+    }
+}
+
+test "a sound with fewer samples keeps its tone, and gets no wrong tone" {
+    // A tone of 1000 Hz, and one of 60000 Hz that nobody hears. With each fourth sample alone, it would become 12000 Hz.
+    let pcm: Vec<u8> = []
+    for n in 0u64..4000 {
+        let turn = n.to_f64() * 2.0 * std.f64.PI / 192_000.0
+        pcm.push_u16_le(((std.f64.sin(turn * 1000.0) + std.f64.sin(turn * 60_000.0)) * 10_000.0).round().to_i64().to_i16().to_u16())
+    }
+    let out = thin_sound(pcm, thinner(192_000), 1)
+    assert thinner(96_000) == 1 && thinner(176_400) == 4 && out.len() / 2 == (4000 - 192) / 4
+    for n in 0..out.len() / 2 {
+        let level = le(out, n * 2, 2).to_u16().to_i16().to_f64()
+        assert std.f64.abs(level - std.f64.sin((n * 4 + 96).to_f64() * 2.0 * std.f64.PI / 192.0) * 10_000.0) < 30.0
+    }
+}
+
 test "a file without tags has its number and its name in the file name" {
     assert name_of_song("03 - Army of Me") == (3, "Army of Me")
     assert name_of_song("99 Luftballons") == (99, "Luftballons")

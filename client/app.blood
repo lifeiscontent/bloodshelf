@@ -809,7 +809,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .CastTo { n, id } => {
             let here = s.film.len() > 0 && s.film[0].item.id == id
-            let from_ms = if here { (s.film[0].position * 1000.0).to_i64() } else if find_item(s.home, id) is .Some(i) { i.resume_ms } else { 0i64 }
+            let from_ms = if id == 0 { if s.ear.len() > 0 && !s.ear[0].over { (s.ear[0].position * 1000.0).to_i64() } else { 0i64 } } else if here { (s.film[0].position * 1000.0).to_i64() } else if find_item(s.home, id) is .Some(i) { i.resume_ms } else { 0i64 }
             s.orders.push(.Cast { n, id, from_ms })
         },
         .Remote => { if has_remote(s) { s.pages.push(.Remote) } },
@@ -1025,7 +1025,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Skip { by } => skip(mut s, by),
         .Tune { n } => tune(mut s, n),
         .Turn { part } => turn(mut s, part),
-        .Silence => silence(mut s),
+        .Silence => {
+            // The TV goes back to its own first page.
+            if casts_music(s) { s.orders.push(.CastOff) }
+            silence(mut s)
+        },
         .Again => change_again(mut s),
         .Mix => mix_queue(mut s),
         .Playlist { id } => s.pages.push(.Playlist { id }),

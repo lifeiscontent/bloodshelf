@@ -188,7 +188,12 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
 priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
     let to_field = false
     for o in std.mem.replace(mut a.s.orders, []) {
-        if bloodshelf_client.cast_order(mut a.s, mut a.line, o) { a.surface.window.invalidate(); continue }
+        if bloodshelf_client.cast_order(mut a.s, mut a.line, o) {
+            // The TV has the music now.
+            if o is .Cast { .. } && bloodshelf_client.is_casting(a.s) { Phone.silence() }
+            a.surface.window.invalidate()
+            continue
+        }
         match bloodshelf_client.obey(mut a.s, album, mut a.line, o) {
             .KeepSettings => { a.changed = true },
             .FocusField => { to_field = true },
@@ -265,7 +270,7 @@ priv fn plain(text: str) -> str { text.replace("\t", " ").replace("\n", " ") }
 
 /// The phone goes to the next song itself, because the pages sleep while its screen is off.
 priv fn at_song(mut a: App, n: i32, ms: i32, state: [u8]) {
-    if a.s.ear.is_empty() || state.is_empty() || n < 0 || n.to_u64() >= a.s.ear[0].tunes.len() { return }
+    if a.s.ear.is_empty() || a.s.ear[0].cold || bloodshelf_client.is_casting(a.s) || state.is_empty() || n < 0 || n.to_u64() >= a.s.ear[0].tunes.len() { return }
     let (playing, over) = (state[0] == 'p', state[0] == 'e')
     let trouble = if state[0] == 'x' { "The phone cannot play this song." } else { "" }
     let same = a.s.ear[0].at == n.to_u64() && a.s.ear[0].playing == playing && a.s.ear[0].over == over && a.s.ear[0].trouble == trouble && a.s.ear[0].position.to_i64() == (ms / 1000).to_i64()

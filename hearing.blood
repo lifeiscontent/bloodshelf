@@ -148,7 +148,8 @@ priv fn rate_of(t: remux.Track, d: [u8]) -> Option<u64> {
         .Opus => .Some(48_000),
         .Vorbis => { let i: Option<vorbis.Info> = try vorbis.read_info(vorbis_heads(t.codec_private)?.0); .Some(i?.rate) },
         .Wma => .Some(wma.read_head(wave_format(t))?.rate),
-        .Pcm => .Some(t.sample_rate.to_u64()),
+        // The field for the rate of an MP4 file has no room for more than 65535, thus it is zero then.
+        .Pcm => .Some(if t.sample_rate > 0u32 { t.sample_rate } else { t.time_base.den }.to_u64()),
         .Flac => .Some(flac_format(t)?.sample_rate.to_u64()),
         .Aac => .Some(aac_core(t.codec_private)?.0),
         .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); .Some(f?.rate) },

@@ -371,6 +371,40 @@ priv fn whole_id3(d: [u8]) -> Option<Tags> {
     .Some(read_id3(d[3], d[5], d[10..std.num.min(d.len(), 10 + load_soft_u32(d, 6))]))
 }
 
+/// The samples in one second. The `COMM` piece has them as a number with 80 bits.
+priv fn aiff_rate(comm: [u8]) -> u64 {
+    let power = ((comm[8] & 127).to_u64() << 8 | comm[9].to_u64()).to_i64() - 16383
+    if power >= 0 && power < 32 { std.bytes.load_u32_be(comm, 10).to_u64() >> (31 - power).to_u64() } else { 0 }
+}
+
+/// Makes the track of an AIFF file.
+priv fn index_aiff(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let comm: Vec<u8> = []
+    let at: u64 = 12
+    while at + 8 <= t.size {
+        let b = t.bytes(at, 8)?
+        let size = std.num.min(std.bytes.load_u32_be(b, 4).to_u64(), t.size - at - 8)
+        if four(b, 0) == "COMM" && size >= 18 && size < 1024 { comm = t.bytes(at + 8, size)? }
+        if four(b, 0) == "SSND" && size >= 8 && comm.len() > 0 {
+            let (channels, bits, rate) = (std.bytes.load_u16_be(comm, 0).to_u64(), std.bytes.load_u16_be(comm, 6).to_u64(), aiff_rate(comm))
+            let kind = match if comm.len() >= 22 { four(comm, 18) } else { "NONE" } {
+                "NONE" | "TWOS" | "IN24" | "IN32" => if bits <= 16 { "twos" } else if bits <= 24 { "in24" } else { "in32" },
+                "SOWT" => "sowt",
+                _ => fail bad_reel("the server does not know the sound of this AIFF file"),
+            }
+            if channels == 0 || channels > 8 || bits == 0 || bits > 32 || rate == 0 { fail bad_reel("the header of AIFF is damaged") }
+            let frame = channels * ((bits + 7) / 8)
+            let skip = std.num.min(std.bytes.load_u32_be(t.bytes(at + 8, 4)?, 0).to_u64(), size - 8)
+            let all = (size - 8 - skip) / frame
+            if all == 0 { fail bad_reel("the file has no sound") }
+            let clips: Vec<Clip> = [Clip { from: n * 1024 * frame, size: std.num.min(1024, all - n * 1024) * frame, at: (n * 1024).to_i64(), key: true } for n in 0..(all + 1023) / 1024]
+            return [Strip { is_video: false, entry: sound_entry(kind, channels, (bits + 7) / 8 * 8, rate, []), rate: rate.to_i64(), last: ((all - 1) % 1024 + 1).to_i64(), size: all * frame, runs: [Run { from: 0, at: at + 16 + skip }], clips }]
+        }
+        at += 8 + size + (size & 1)
+    }
+    fail bad_reel("the file has no sound")
+}
+
 /// Reads a WAV or AIFF file. Both are a list of pieces with a name and a size, but their numbers have a different order.
 priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails { BadMedia } {
     if t.size < 12 { fail bad_tag() }
@@ -403,9 +437,7 @@ priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails
             },
             "COMM" => {
                 if size < 18 { fail bad_tag() }
-                // The rate is a number with 80 bits.
-                let power = ((body[8] & 127).to_u64() << 8 | body[9].to_u64()).to_i64() - 16383
-                let rate = if power >= 0 && power < 32 { std.bytes.load_u32_be(body, 10).to_u64() >> (31 - power).to_u64() } else { 0 }
+                let rate = aiff_rate(body)
                 if rate > 0 { length = .Some((std.bytes.load_u32_be(body, 2).to_u64() * 1000 / rate).to_i64()) }
             },
             "LIST" => if size >= 4 && four(body, 0) == "INFO" {
