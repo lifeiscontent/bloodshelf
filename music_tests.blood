@@ -47,6 +47,43 @@ test "the length of an MP3 file comes from its bytes, or from the count of its f
     assert mp3_length(counted, 9)? == 4096 * 1152 * 1000 / 44100
 }
 
+/// An Ogg page with one packet.
+priv fn page_of(number: u8, samples: u64, packet: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str("OggS")
+    out.push_bytes([0, if number == 0 { 2 } else { 0 }])
+    for n in 0..8u64 { out.push((samples >> n * 8 & 255).to_u8()) }
+    out.push_bytes([7, 0, 0, 0, number, 0, 0, 0, 0, 0, 0, 0, (packet.len() / 255 + 1).to_u8()])
+    for _ in 0..packet.len() / 255 { out.push(255) }
+    out.push((packet.len() % 255).to_u8())
+    out.push_bytes(packet)
+    out
+}
+
+test "FLAC in an Ogg file has its full level and its full length, also with samples of 12 bits" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        let encoder = flac.Encoder.new(flac.Format { sample_rate: 48_000, channels: 2, bits_per_sample: 12 })?
+        let head = std.bytes.of_str("\u{7F}FLAC\u{1}")
+        head.push_bytes([0, 0, 1])
+        head.push_bytes(encoder.stream_header())
+        let file = page_of(0, 0, head)
+        file.push_bytes(page_of(1, 0, [0x84, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]))
+        // Each sample is a half of the full level. The last frame is short.
+        for (n, size) in [(1u64, 4096u64), (2u64, 4096u64), (3u64, 1000u64)] {
+            let pcm: Vec<u8> = [if i % 2 == 0 { 0 } else { 4 } for i in 0..size * 4]
+            file.push_bytes(page_of(n.to_u8() + 1, std.num.min(n * 4096, 9192), encoder.encode_frame(pcm)?))
+        }
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.oga", file)?
+        provide { Film("/v/a.oga") } {
+            let media = remux.open()?
+            let sound = decode_stereo(media, 0, 0, 48_000, 0, 9300)?
+            assert le(sound, 0, 2) == 16_383 && le(sound, 9191 * 4 + 2, 2) == 16_383
+            assert le(sound, 9192 * 4, 2) == 0
+        }
+    }
+}
+
 /// One second of Opus in an Ogg file.
 priv const OPUS_FILE: str = "T2dnUwACAAAAAAAAAAAkvYnbAAAAAGGxkKEBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAACS9idsBAAAAaIEopQFfT3B1c1RhZ3MGAAAAZmZtcGVnBAAAABQAAABlbmNvZGVyPUxhdmMgbGlib3B1cw4AAAB0aXRsZT1Mb3cgVGlkZQoAAABhcnRpc3Q9QWRhDQAAAGFsYnVtPUhhcmJvdXJPZ2dTAAS4vAAAAAAAACS9idsCAAAAO69JbxEPDg4ODg4ODg4ODg4ODg4ODhgC+Y7I4c+Uvpce+oJusBgCKyzDjNgL1wW2vRDSGAIrLMOM2AvXBba9ENIYAissw4zYC9cFtr0Q0hgCKyzDjNgL1wW2vRDSGAIrLMOM2AvXBba9ENIYAissw4zYC9cFtr0Q0hgCKyzDjNgL1wW2vRDSGAIrLMOM2AvXBba9ENIYAissw4zYC9cFtr0Q0hgCKyzDjNgL1wW2vRDSGAIrLMOM2AvXBba9ENIYAissw4zYC9cFtr0Q0hgCKyzDjNgL1wW2vRDSGAIrLMOM2AvXBba9ENIYAissw4zYC9cFtr0Q0hgCKyzDjNgL1wW2vRDS"
 

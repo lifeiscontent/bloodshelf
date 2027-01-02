@@ -47,3 +47,12 @@ test "a film that names its colours only in the HEVC header is HDR" {
     // A damaged header names no colours, and does not stop the server.
     for n in 0..header.len() - 16 { assert hevc_colour(record_of(header[0..n])) is .None }
 }
+
+test "a player that cannot play FLAC gets the sound as AAC" {
+    let info = StreamInfo {
+        mime: "video/mp4; codecs=\"avc1.640028\"", bitrate: 9, width: 1920, height: 1080, range: "SDR", duration: 4.0, segments: [], pieces: [], qualities: [],
+        sounds: [SoundTrack { id: 1, language: "", title: "", codec: "flac", channels: 6, mime: "audio/mp4; codecs=\"fLaC\"", converts: true }],
+    }
+    let list = film_list(info, [], false)
+    assert list.contains("CODECS=\"avc1.640028,fLaC\"") && list.contains("CODECS=\"avc1.640028,mp4a.40.2\"")
+}

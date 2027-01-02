@@ -30,8 +30,8 @@ priv fn codecs_of(mime: str) -> str {
 /// A playlist cannot hold quotes or new lines in a name.
 priv fn quoted(name: str) -> str { name.replace("\"", "'").replace("\n", " ").replace("\r", " ") }
 
-/// Sound that only some players can play. It is the best sound, thus those players must get it.
-priv fn is_dolby(s: SoundTrack) -> bool { s.codec == "ac3" || s.codec == "eac3" }
+/// Dolby and FLAC sound, which only some players can play. It is the best sound, thus those players must get it.
+priv fn is_best(s: SoundTrack) -> bool { s.codec == "ac3" || s.codec == "eac3" || s.codec == "flac" }
 
 priv fn sound_line(s: SoundTrack, name: str, group: str, first: bool, as_aac: bool) -> str {
     let tongue = if s.language.len() > 0 { ",LANGUAGE=\"${quoted(s.language)}\"" } else { "" }
@@ -66,7 +66,7 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: boo
 /// The first list that a player reads. It names the pictures, each sound and each subtitle track.
 /// Then it names the smaller qualities, and the player takes one that the network is fast enough for.
 ///
-/// A film with Dolby sound has each sound two times: as the file has it, and as AAC. The player ignores
+/// A film with Dolby or FLAC sound has each sound two times: as the file has it, and as AAC. The player ignores
 /// what it cannot play, thus each one gets the best sound that it can play.
 ///
 /// With `only_usual`, an HDR film has only the pictures for a usual screen. With `all_words`, the list also names the
@@ -76,7 +76,7 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool, all_
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
     let groups: Vec<SoundGroup> = []
     for everywhere in [false, true] {
-        if everywhere && !info.sounds.any({ s => is_dolby(s) && s.mime.len() > 0 && s.converts }) { continue }
+        if everywhere && !info.sounds.any({ s => is_best(s) && s.mime.len() > 0 && s.converts }) { continue }
         let group = SoundGroup { id: if everywhere { "AAC" } else { "AUDIO" }, codecs: [] }
         let count: u64 = 0
         for s in info.sounds {
@@ -84,7 +84,7 @@ pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool, all_
             count += 1
             // Two tracks can have the same language and title, but each name must be different.
             let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
-            let as_aac = s.mime.len() == 0 || s.converts && (everywhere || !is_dolby(s))
+            let as_aac = s.mime.len() == 0 || s.converts && (everywhere || !is_best(s))
             out.push(sound_line(s, "$count. $title", group.id, count == 1, as_aac))
             let codec = if as_aac { "mp4a.40.2" } else { codecs_of(s.mime) }
             if !group.codecs.contains(codec) { group.codecs.push(codec) }

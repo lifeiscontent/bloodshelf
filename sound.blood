@@ -89,10 +89,10 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
         let grid = grid_of(codec, length)
         let since = NANOSECOND.convert(base.convert(p.pts, NANOSECOND) - begin, samples)
         let place_of_packet = (since + grid / 2).div_floor(grid) * grid
-        if codec is .Pcm | .Wma && base.den.to_u64() < rate {
+        if codec is .Pcm | .Flac | .Wma && base.den.to_u64() < rate {
             // Most files have packets of one length. Without this, each packet starts up to half a millisecond wrong.
             let whole = (since + length / 2).div_floor(length) * length
-            if codec is .Pcm && length > rate.to_i64() / 100 && (whole - since).abs() <= rate.to_i64() / 1000 { place_of_packet = whole }
+            if codec is .Pcm | .Flac && length > rate.to_i64() / 100 && (whole - since).abs() <= rate.to_i64() / 1000 { place_of_packet = whole }
             if goes_on is .Some(end) && (end - since).abs() <= rate.to_i64() / 500 { place_of_packet = end }
             goes_on = .Some(place_of_packet + length)
         }
