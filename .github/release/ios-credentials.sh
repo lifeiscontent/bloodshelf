@@ -25,11 +25,8 @@ password=$(uuidgen)
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-openssl rsa -in "$pem" -out "$dir/key.pem" 2> /dev/null || die "APPLE_DISTRIBUTION_CERTIFICATE has no private key."
-openssl x509 -in "$pem" -out "$dir/certificate.pem" || die "APPLE_DISTRIBUTION_CERTIFICATE has no certificate."
-security import "$dir/key.pem" -k "$keychain" -t priv -f openssl -T /usr/bin/codesign > /dev/null
-security import "$dir/certificate.pem" -k "$keychain" -t cert > /dev/null
-rm -f "$pem" "$dir/key.pem" "$dir/certificate.pem"
+import_identity "$pem" "$keychain"
+rm -f "$pem"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
 # codesign finds identities only in the search list.
 # shellcheck disable=SC2046

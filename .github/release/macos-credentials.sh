@@ -23,10 +23,10 @@ password=$(uuidgen)
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-security import "$certificate" -k "$keychain" -f pkcs12 -P "" \
-  -T /usr/bin/codesign -T /usr/bin/security > /dev/null 2>&1 ||
-  die "APPLE_SIGNING_CERTIFICATE did not import; it must be a .p12 with no password."
-rm -f "$certificate"
+(umask 077 && /usr/bin/openssl pkcs12 -in "$certificate" -passin pass: -nodes -out "$dir/identity.pem" 2> /dev/null) ||
+  die "APPLE_SIGNING_CERTIFICATE must be a .p12 with no password."
+import_identity "$dir/identity.pem" "$keychain"
+rm -f "$certificate" "$dir/identity.pem"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
 # codesign finds identities only in the search list.
 # shellcheck disable=SC2046

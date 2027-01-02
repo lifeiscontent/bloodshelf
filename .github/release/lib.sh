@@ -20,3 +20,19 @@ die() {
 sha256() {
   if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
+
+# import_identity <pem> <keychain>: imports the private key and the certificate of a PEM file. Apple's
+# importer refuses a .p12 with no password, and it refuses the key format of OpenSSL 3. Thus this uses
+# the openssl of the system, and not the one of Homebrew.
+import_identity() {
+  local work
+  work=$(mktemp -d)
+  (
+    umask 077
+    /usr/bin/openssl rsa -in "$1" -out "$work/key.pem" 2> /dev/null || die "There is no private key."
+    /usr/bin/openssl x509 -in "$1" -out "$work/certificate.pem" 2> /dev/null || die "There is no certificate."
+    security import "$work/key.pem" -k "$2" -t priv -f openssl -T /usr/bin/codesign -T /usr/bin/security > /dev/null
+    security import "$work/certificate.pem" -k "$2" -t cert > /dev/null
+  ) || { rm -rf "$work"; die "The certificate did not import."; }
+  rm -rf "$work"
+}
