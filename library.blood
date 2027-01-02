@@ -97,7 +97,8 @@ pub struct Item {
     pub finished: bool,
     /// When the position was saved, in Unix seconds. It is 0 when nobody watched the item.
     pub watched_at: i64,
-    /// The name and the description of an episode. They are empty when nobody knows them.
+    /// The name and the description of an episode. They are empty when nobody knows them. An extra has its name here, and
+    /// the title of its film or show.
     pub episode_name: str = "",
     pub episode_plot: str = "",
     /// The names of the genres, with a comma between two names.
@@ -112,6 +113,9 @@ pub struct Item {
     pub home: bool = false,
     /// The quarter turns to the right that make its frames upright. See `turn.blood`.
     pub turn: i64 = 0,
+    /// What kind of extra it is, such as `trailer`, and the film or the episode that it belongs to. See `extras.blood`.
+    pub extra: str = "",
+    pub extra_of: i64 = 0,
 }
 
 @derive(Eq, Show)
@@ -164,6 +168,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         // The names of the episodes in the names of their files. The next scan reads the `.nfo` files again, for the numbers of IMDb.
         sql.Migration { version: 24, name: "named_episodes", up: "CREATE TABLE named_episodes(item INTEGER PRIMARY KEY, name TEXT NOT NULL); DELETE FROM notes" },
         sql.Migration { version: 25, name: "later", up: LATER.clone() },
+        sql.Migration { version: 26, name: "extras", up: EXTRAS.clone() },
     ]
 }
 
@@ -345,18 +350,21 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
 }
 
 /// Lists what `person` can see, with their positions.
-pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } { videos_of(person, false)? }
+
+/// The videos, or the extras. A person can see the extras of each film and show that they can see.
+priv fn videos_of(person: i64, extras: bool) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
     let items = sql"""
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp' OR path LIKE '%.3g2' OR path LIKE '%.f4v') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
-        COALESCE(NULLIF(o.name, ''), NULLIF(e.name, ''), n.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
+        extra, extra_of, COALESCE(NULLIF(extra_name, ''), NULLIF(o.name, ''), NULLIF(e.name, ''), n.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
         COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age, items.home, items.turn
-        FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
+        FROM items JOIN shown s ON s.item = CASE WHEN extra_of > 0 THEN extra_of ELSE items.id END AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
         LEFT JOIN own_episodes o ON o.item = items.id LEFT JOIN named_episodes n ON n.item = items.id
         LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)
-        WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, items.season, items.episode
+        WHERE missing = 0 AND (extra_of > 0) = $extras ORDER BY title COLLATE NOCASE, year, items.season, items.episode, extra_name, items.path
         """.query_as<Item>()?
     for i in 0..items.len() {
         items[i].finished = is_finished(items[i].position_ms, items[i].duration_ms)
@@ -373,7 +381,7 @@ pub fn largest_film(codec: str) -> Option<str> needs { sql.Db } fails { sql.Erro
 /// The result is `None` when `person` cannot see the item.
 pub fn item_path(id: i64, person: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     // The view is slow for one item of a large library, and a page with posters asks for many.
-    if is_limited(person)? && sql"SELECT COUNT(*) FROM shown WHERE item = $id AND person = $person".scalar<i64>()? == 0 { return .None }
+    if is_limited(person)? && sql"SELECT COUNT(*) FROM shown WHERE item = (SELECT CASE WHEN extra_of > 0 THEN extra_of ELSE id END FROM items WHERE id = $id) AND person = $person".scalar<i64>()? == 0 { return .None }
     sql"SELECT path FROM items WHERE id = $id AND missing = 0".scalar_opt<str>()?
 }
 

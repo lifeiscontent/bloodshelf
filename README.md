@@ -109,6 +109,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It makes 5.1 sound from a track with more than two channels, also from one with 7.1. A slow network and a Chromecast get stereo sound.
 - It changes WMA (versions 1 and 2), DTS and Dolby TrueHD to AAC, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
 - It continues where you stopped, and plays the next episode.
+- The page of a film or a show has its trailers, deleted scenes, interviews and other extras. Give them the names that Plex and Jellyfin use: `Film (2020)-trailer.mp4` next to the film, or a directory such as `Trailers` or `Deleted Scenes` with the film.
 - You can save a film or a show for later. It has its own row on the first page, and it goes away when you finished it.
 - The apps can download a film, an episode or a season, and play it without the server. Choose the original or a smaller size, and the language of the sound. The iPhone gets the file while the app sleeps. Your position goes to the server when it answers again. Subtitles that are text come with the file. Subtitles that are pictures need the server.
 - In the apps, one button skips the intro or the credits, and one starts the next episode. The server uses the chapters of the file. Without chapters, it finds the music that the episodes of a season share. A season needs two episodes for this.

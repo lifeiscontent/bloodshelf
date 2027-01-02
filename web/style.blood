@@ -123,6 +123,8 @@ select:hover { background-color: var(--lift2); }
 .beside h2 { padding: 0 var(--side) .75rem; }
 .row { display: flex; gap: 1rem; padding: .25rem var(--side) 1rem; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .row li { flex: 0 0 8.5rem; }
+.row.wide li { flex-basis: 13rem; }
+.row .still { margin-bottom: .5rem; }
 .season { max-width: 62rem; padding: 2.5rem var(--side) 0; }
 .season:last-child { padding-bottom: 4rem; }
 .season ul { margin: .5rem -.75rem 0; }

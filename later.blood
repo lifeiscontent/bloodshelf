@@ -18,6 +18,7 @@ priv fn later_name(i: Item) -> str {
 /// The first page of `person`.
 pub fn home_of(person: i64) -> Home needs { sql.Db } fails { sql.Error } {
     let home = make_home(list_items(person)?)
+    home.extras = list_extras(person)?
     let saved = sql"SELECT work FROM later WHERE person = $person ORDER BY at DESC, work".query_as<LaterRow>()?
     for r in saved {
         if home.films.find_index({ f => later_name(f) == r.work }) is .Some(n) { home.later.push(home.films[n].id) }

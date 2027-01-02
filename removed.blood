@@ -51,11 +51,14 @@ priv fn names_of_video(names: Vec<str>, name: str) -> Vec<str> {
 /// Removes the item `id`. `part` is `one`, or `season` or `show` for all episodes that are with it.
 pub fn remove_items(id: i64, part: str) -> Removal needs { Reels, Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
     let items = match part {
-        "one" => sql"SELECT id, path, title, season, episode FROM items WHERE id = $id AND missing = 0".query_as<Gone>()?,
+        // The extras of a film go with it. Those of a show stay until the show goes.
+        "one" => sql"SELECT id, path, title, season, episode FROM items WHERE missing = 0 AND (id = $id OR extra_of = $id AND (SELECT season FROM items WHERE id = $id) IS NULL) ORDER BY extra_of".query_as<Gone>()?,
         "season" | "show" => sql"""
             SELECT i.id, i.path, i.title, i.season, i.episode FROM items i JOIN items f ON f.id = $id
             WHERE i.missing = 0 AND i.season IS NOT NULL AND f.season IS NOT NULL AND lower(i.title) = lower(f.title) AND COALESCE(i.year, 0) = COALESCE(f.year, 0)
-            AND (i.season = f.season OR ${part == "show"}) ORDER BY i.season, i.episode
+            AND (i.season = f.season OR ${part == "show"})
+            UNION SELECT x.id, x.path, x.title, x.season, x.episode FROM items x JOIN items i ON i.id = x.extra_of JOIN items f ON f.id = $id
+            WHERE ${part == "show"} AND x.missing = 0 AND i.season IS NOT NULL AND lower(i.title) = lower(f.title) AND COALESCE(i.year, 0) = COALESCE(f.year, 0) ORDER BY 4, 5
             """.query_as<Gone>()?,
         _ => [],
     }
@@ -103,15 +106,17 @@ pub fn list_removed() -> Vec<Removed> needs { Shelf, std.sys.Fs, std.sys.Clock, 
         let items = items_of(e.name)?
         if items.is_empty() { continue }
         let bytes: u64 = 0
-        let first = items[0].0.season ?? 0
+        // An extra has no season, and does not count as an episode.
+        let episodes: Vec<Gone> = [i.0.clone() for i in items if i.0.season.is_some()]
+        let first = if episodes.is_empty() { 0i64 } else { episodes[0].season ?? 0 }
         let same = true
         for i in items {
-            if (i.0.season ?? 0) != first { same = false }
+            if i.0.season.is_some() && (i.0.season ?? 0) != first { same = false }
             for f in i.1 { bytes += std.sys.Fs.stat(std.path.join(std.path.join(std.path.join(dir, e.name), "${i.0.id}"), f))?.len }
         }
         out.push(Removed {
             key: e.name.clone(), title: items[0].0.title.clone(), season: if same { first } else { 0 },
-            episodes: if items[0].0.season.is_some() { items.len().to_i64() } else { 0 }, episode: if items.len() == 1 { items[0].0.episode ?? 0 } else { 0 },
+            episodes: episodes.len().to_i64(), episode: if episodes.len() == 1 { episodes[0].episode ?? 0 } else { 0 },
             bytes, left: std.num.max(at + KEEP_SECONDS - now_seconds(), 0),
         })
     }

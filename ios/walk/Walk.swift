@@ -855,4 +855,35 @@ final class Walk: XCTestCase {
         sleep(2)
         picture("later shelf")
     }
+
+    /// The server must have a film "Harbour" with a trailer that takes some seconds, and the show "Lantern" with one.
+    func testExtras() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        drag((0.5, 0.8), (0.5, 0.2))
+        sleep(2)
+        picture("extras film")
+        touch("Play Trailer", whole: true)
+        sleep(5)
+        picture("extras player")
+        // The page comes back when the trailer is over.
+        XCTAssertTrue(part("Play Trailer").waitForExistence(timeout: 15))
+        touch("Play The other boat", whole: true)
+        sleep(4)
+        press("Close Button")
+        sleep(1)
+        picture("extras back")
+        touch("Back", whole: true)
+        touch("Lantern")
+        sleep(1)
+        drag((0.5, 0.8), (0.5, 0.1))
+        sleep(2)
+        picture("extras show")
+    }
 }

@@ -26,13 +26,16 @@ pub struct Item {
     pub home: bool = false,
     /// The quarter turns to the right that make its frames upright.
     pub turn: i64 = 0,
+    /// The kind of an extra, such as `trailer`, and the film or the episode that it belongs to.
+    pub extra: str = "",
+    pub extra_of: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show)
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [], pub extras: Vec<Item> = [] }
 
 @derive(std.Json, Eq, Show)
 priv struct Actor { name: str }

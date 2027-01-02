@@ -187,7 +187,7 @@ priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.E
     let out: Vec<Wanted> = []
     // The place of each work in `out`.
     let places: std.Map<str, u64> = std.Map.new()
-    for w in sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 AND home = 0 ORDER BY title".query_as<Work>()? {
+    for w in sql"SELECT path, title, year, season IS NOT NULL AS is_show FROM items WHERE missing = 0 AND home = 0 AND extra = '' ORDER BY title".query_as<Work>()? {
         let key = work_key(w)
         let details = stored_details(w)?.is_none()
         if details {
@@ -323,7 +323,7 @@ pub fn makers_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
 pub fn items_with(name: str, person: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT i.id FROM actors a JOIN items i ON a.work = CASE WHEN i.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(i.title) || '|' || COALESCE(i.year, 0)
-        JOIN shown s ON s.item = i.id AND s.person = $person WHERE a.name = $name AND i.missing = 0 ORDER BY i.id
+        JOIN shown s ON s.item = i.id AND s.person = $person WHERE a.name = $name AND i.missing = 0 AND i.extra = '' ORDER BY i.id
         """.query_as<ItemId>()?.map({ r => r.id })
 }
 

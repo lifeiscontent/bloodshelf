@@ -66,7 +66,7 @@ priv fn inside_of(root: str, path: str) -> str {
 }
 
 @derive(sql.Row)
-priv struct ClipRow { id: i64, path: str, album: str, title: str, year: Option<i64>, season: Option<i64>, episode: Option<i64>, filmed: bool, home: bool, home_by: Option<i64> }
+priv struct ClipRow { id: i64, path: str, album: str, title: str, year: Option<i64>, season: Option<i64>, episode: Option<i64>, filmed: bool, home: bool, home_by: Option<i64>, extra: bool }
 
 @derive(sql.Row)
 priv struct PathRow { path: str }
@@ -76,15 +76,25 @@ priv fn sort_out_clips() needs { sql.Db } fails { sql.Error } {
     let camera: std.Set<str> = std.Set.new()
     for p in sql"SELECT path FROM photos WHERE missing = 0 AND dated = 1".query_as<PathRow>()? { let _ = camera.insert((std.path.parent(p.path) ?? "").clone()) }
     let notes = read_notes()?
-    for i in sql"SELECT id, path, album, title, year, season, episode, filmed, home, home_by FROM items WHERE missing = 0".query_as<ClipRow>()? {
+    let rows = sql"SELECT id, path, album, title, year, season, episode, filmed, home, home_by, extra != '' AS extra FROM items WHERE missing = 0 ORDER BY path".query_as<ClipRow>()?
+    let usual: Vec<bool> = []
+    let named: Vec<ClipRow> = []
+    for i in rows {
         let plain = stem(std.path.file_name(i.path) ?? "")
         let p = notes.name_of(i.path)
         let found = p.season.is_none() && (i.filmed || in_clip_place(i.album) || is_camera_name(plain) || p.year.is_none() && camera.contains(std.path.parent(i.path) ?? ""))
         let home = match i.home_by { .Some(n) => n == 1, .None => found }
         let episode: Option<i64> = if home { .None } else { p.episode }
         let (title, year, season) = if home { (plain, Option<i64>.None, Option<i64>.None) } else { (p.title, p.year, p.season) }
-        if home == i.home && title == i.title && year == i.year && season == i.season && episode == i.episode { continue }
-        let _ = sql"UPDATE items SET home = $home, title = $title, year = $year, season = $season, episode = $episode WHERE id = ${i.id}".exec()?
+        usual.push(!home)
+        named.push(ClipRow { title, year, season, episode, home, ..i.clone() })
+    }
+    let extras = sort_out_extras(named, usual)?
+    for n in 0..rows.len() {
+        let i = rows[n]
+        let new = named[n]
+        if extras[n] || new.home == i.home && new.title == i.title && new.year == i.year && new.season == i.season && new.episode == i.episode { continue }
+        let _ = sql"UPDATE items SET home = ${new.home}, title = ${new.title}, year = ${new.year}, season = ${new.season}, episode = ${new.episode} WHERE id = ${i.id}".exec()?
     }
     use_notes(notes)?
 }

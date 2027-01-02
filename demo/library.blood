@@ -3,7 +3,7 @@
 namespace demo
 
 /// A different number makes the files again.
-priv const EDITION: str = "1"
+priv const EDITION: str = "2"
 /// Where the subject is in a wide picture. The words of the page are on the left side.
 priv const FOCUS: f64 = 0.68
 
@@ -39,6 +39,13 @@ priv fn reels(dir: str) -> Vec<Reel> {
         for n in 0..w.episodes.len() {
             let (scene, focus) = scene_of_episode(w.scene, n)
             out.push(Reel { path: "$dir/Shows/${w.title}/Season 1/${w.title} S01E0${n + 1}.mp4", scene, focus, seconds: length / 2, tune: w.scene.seed + n.to_i64() })
+        }
+    }
+    for w in works() {
+        let ends: Vec<str> = if w.episodes.len() > 0 { ["/Trailers/Season 1.mp4"] } else if w.scene.seed % 2 == 0 { [" (${w.year})-trailer.mp4", " (${w.year})-behindthescenes.mp4"] } else { [] }
+        for n in 0..ends.len() {
+            let (scene, _) = scene_of_episode(w.scene, n + 2)
+            out.push(Reel { path: "$dir/${if w.episodes.is_empty() { "Films" } else { "Shows" }}/${w.title}${ends[n]}", scene, focus: 0.5, seconds: 94 + 210 * n, tune: w.scene.seed + n.to_i64() })
         }
     }
     out

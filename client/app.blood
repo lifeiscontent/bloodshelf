@@ -453,6 +453,7 @@ pub fn glow_key(id: i64) -> str { "/media/$id/backdrop?glow" }
 pub fn find_item(h: Home, id: i64) -> Option<Item> {
     for i in h.films { if i.id == id { return .Some(i.clone()) } }
     for i in h.clips { if i.id == id { return .Some(i.clone()) } }
+    for i in h.extras { if i.id == id { return .Some(i.clone()) } }
     for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
     .None
 }
@@ -488,6 +489,7 @@ priv fn story_of(s: State, i: Item) -> str { if i.episode_plot.len() > 0 { i.epi
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 pub fn name_of(i: Item) -> str {
+    if i.extra.len() > 0 { return "${i.title}: ${i.episode_name}" }
     let .Some(season) = i.season else { return i.title.clone() }
     "${i.title} S${two(season)}E${two(i.episode ?? 0)}"
 }
@@ -572,6 +574,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
         match p {
             .Details { id } | .Show { id } => {
                 want_scene(mut out, id, phone)
+                for x in extras_of(s.home, id) { out.push((still_key(x.id), .Wide)) }
                 if p is .Details { .. } { want_chapters(mut out, s, id) }
                 if find_item(s.home, id) is .Some(i) {
                     if p is .Show { .. } { if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } } }

@@ -1,0 +1,56 @@
+/// The trailers, the deleted scenes and the other extras on the page of a film or a show.
+namespace bloodshelf_client
+
+/// The extras of the film `id`, or of the show that has the episode `id`.
+pub fn extras_of(h: Home, id: i64) -> Vec<Item> {
+    if h.extras.is_empty() { return [] }
+    let ids: Vec<i64> = if find_show(h, id) is .Some(s) { [e.id for e in s.episodes] } else { [id] }
+    [x.clone() for x in h.extras if ids.contains(x.extra_of)]
+}
+
+priv fn kind_word(kind: str) -> str {
+    match kind {
+        "trailer" => "Trailer",
+        "behind" => "Behind the scenes",
+        "deleted" => "Deleted scene",
+        "featurette" => "Featurette",
+        "interview" => "Interview",
+        "scene" => "Scene",
+        "short" => "Short film",
+        _ => "Extra",
+    }
+}
+
+priv fn draw_extras(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
+    let all = extras_of(s.home, i.id)
+    if s.away || all.is_empty() { return }
+    let side = side_of(size)
+    let gap = gap_of(size.w)
+    let columns = chapter_columns(size)
+    let w = (size.w - side * 2.0 - gap * (columns - 1).to_f32()) / columns.to_f32()
+    v.col("extras", ui.Box { gap: 8.0, pad: insets(side, 34.0, side, 0.0) }) { mut v =>
+        write(mut v, "title", if all.any({ x => x.extra == "trailer" }) { if all.any({ x => x.extra != "trailer" }) { "Trailers and extras" } else { "Trailers" } } else { "Extras" }, face(BOLD, T_GROUP), INK)
+        for y in 0..(all.len() + columns - 1) / columns {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: w * 9.0 / 16.0 + CHAPTER_UNDER }, gap }) { mut v =>
+                for n in y * columns..std.num.min((y + 1) * columns, all.len()) { extra_card(mut v, s, all[n], n, w) }
+            }
+        }
+    }
+}
+
+priv fn extra_card(mut v: ui.View<Msg>, s: State, x: Item, n: u64, w: f32) {
+    let high = w * 9.0 / 16.0
+    let kind = kind_word(x.extra)
+    v.col_at("extra", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0 }) { mut v =>
+        v.on_click(.Play { id: x.id, fresh: true })
+        v.describe_label("Play ${x.episode_name}")
+        v.stack("shot", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_SMALL, clip_children: true }) }) { mut v =>
+            let picture = picture_of(s, still_key(x.id))
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: R_SMALL, fade_enter: true })) }
+        }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+        write(mut v, "name", x.episode_name, face(BOLD, T_LABEL), INK)
+        // The name is often only the kind.
+        write(mut v, "facts", if x.episode_name.starts_with(kind) { clock_text(x.duration_ms.to_f64() / 1000.0) } else { "$kind  ${clock_text(x.duration_ms.to_f64() / 1000.0)}" }, face(MEDIUM, T_NOTE), QUIET)
+    }
+}

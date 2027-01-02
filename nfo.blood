@@ -248,7 +248,7 @@ priv fn use_notes(notes: Notes) needs { sql.Db } fails { sql.Error } {
     let works: std.Map<str, Work> = std.Map.new()
     let _ = sql"DELETE FROM own_episodes".exec()?
     let _ = sql"DELETE FROM named_episodes".exec()?
-    for v in sql"SELECT id, path, title, year, season, episode FROM items WHERE missing = 0 AND home = 0 ORDER BY path".query_as<NamedVideo>()? {
+    for v in sql"SELECT id, path, title, year, season, episode FROM items WHERE missing = 0 AND home = 0 AND extra = '' ORDER BY path".query_as<NamedVideo>()? {
         let p = ParsedName { title: v.title.clone(), year: v.year, season: v.season, episode: v.episode }
         let own = notes.video_at(v.path, p)
         if v.season.is_some() && own is .Some(o) && (o.title.len() > 0 || o.plot.len() > 0) { let _ = sql"INSERT INTO own_episodes(item, name, plot) VALUES(${v.id}, ${o.title}, ${o.plot})".exec()? }

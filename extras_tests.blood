@@ -1,0 +1,40 @@
+namespace bloodshelf
+
+test "the trailers and the extras belong to their film or show, and a film with such a name stays a film" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ShelfAt("/v") } {
+        open_library()?
+        let files = [
+            "Films/Ant (2001).mp4", "Films/Ant (2001)-trailer.mp4", "Films/Crime-Scene.mp4", "Films/Trailers/Dust.mp4",
+            "Films/Bee (2002)/Bee.2002.1080p.mp4", "Films/Bee (2002)/Behind The Scenes/The_hive.mp4", "Films/Bee (2002)/Bee (2002)-deleted2.mp4", "Films/Bee (2002)/trailer.mp4",
+            "Shows/Cove/Season 1/Cove S01E01.mp4", "Shows/Cove/Season 1/Cove S01E02.mp4", "Shows/Cove/Interviews/Ada and Bo.mp4",
+        ]
+        for f in files {
+            std.sys.Fs.make_dir_all(std.path.parent("/v/$f") ?? "")?
+            std.sys.Fs.write("/v/$f", tiny_mp4(10))?
+        }
+        let _ = scan("/v")?
+        let titles: Vec<str> = [i.title.clone() for i in list_items(1)?]
+        assert titles == ["Ant", "Bee", "Cove", "Cove", "Crime-Scene", "Dust"]
+        let ids: Vec<i64> = [i.id for i in list_items(1)?]
+        let found: Vec<(str, str, i64)> = [(i.extra.clone(), i.episode_name.clone(), i.extra_of) for i in list_extras(1)?]
+        assert found == [("trailer", "Trailer", ids[0]), ("trailer", "Trailer", ids[1]), ("behind", "The hive", ids[1]), ("deleted", "Deleted scene 2", ids[1]), ("interview", "Ada and Bo", ids[2])]
+
+        // A person who cannot see the film cannot see its trailer.
+        let extra = list_extras(1)?[0].id
+        let _ = sql"UPDATE people SET age_limit = 12 WHERE id = 1".exec()?
+        assert list_extras(1)?.is_empty() && item_path(extra, 1)? is .None
+        let _ = sql"INSERT INTO ages(work, age) VALUES('movie|ant|2001', 8)".exec()?
+        assert list_extras(1)?.len() == 1 && item_path(extra, 1)?.is_some()
+        let _ = sql"UPDATE people SET age_limit = -1 WHERE id = 1".exec()?
+
+        // The extras go with the film, and come back with it.
+        assert remove_items(ids[1], "one")? == .Done
+        assert list_items(1)?.len() == 5 && list_extras(1)?.len() == 2
+        let gone = list_removed()?
+        assert gone[0].title == "Bee" && gone[0].episodes == 0
+        assert put_back(gone[0].key)? == .Done
+        assert list_extras(1)?.len() == 5
+        assert remove_items(ids[3], "show")? == .Done
+        assert list_extras(1)?.len() == 4 && list_removed()?[0].episodes == 2
+    }
+}

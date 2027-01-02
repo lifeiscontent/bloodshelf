@@ -1,0 +1,121 @@
+/// Trailers, deleted scenes and other short videos that belong to a film or a show.
+///
+/// Their names and directories have the form that Plex, Jellyfin and Kodi use: `Film-trailer.mp4` next to the film, or
+/// `Trailers/Name.mp4` in the directory of the film. A video with such a name that belongs to nothing stays a film.
+namespace bloodshelf
+
+/// `extra` is the kind, or empty for each other video. `extra_of` is the film, or an episode of the show. The title and
+/// the year are those of the owner, thus the video has the same library.
+priv const EXTRAS: str = """
+ALTER TABLE items ADD COLUMN extra TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN extra_of INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN extra_name TEXT NOT NULL DEFAULT '';
+CREATE INDEX items_extra_of ON items(extra_of) WHERE extra_of > 0
+"""
+
+/// The kind, the end of a file name, the name of a directory, and the name of a video that has no other one.
+priv const EXTRA_KINDS: [(str, str, str, str); 8] = [
+    ("trailer", "trailer", "trailers", "Trailer"), ("behind", "behindthescenes", "behindthescenes", "Behind the scenes"), ("deleted", "deleted", "deletedscenes", "Deleted scene"), ("featurette", "featurette", "featurettes", "Featurette"),
+    ("interview", "interview", "interviews", "Interview"), ("scene", "scene", "scenes", "Scene"), ("short", "short", "shorts", "Short film"), ("other", "other", "extras", "Extra"),
+]
+
+/// What a path tells about an extra. `base` is the directory of its film or show. `film` is the start of its name when
+/// that can be the name of the film.
+@derive(Eq, Show)
+priv struct ExtraPath { kind: str, base: str, film: str, name: str, inside: bool }
+
+/// `Behind The Scenes`, `behind-the-scenes` and `behindthescenes` are the same.
+priv fn joined(name: str) -> str { std.text.ascii_lower_str(name).replace(" ", "").replace("-", "").replace("_", "") }
+
+priv fn without_digits(name: str) -> str {
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) >= '0' && name.byte(end - 1) <= '9' { end -= 1 }
+    name[0..end].trim().clone()
+}
+
+/// Splits `Film (2001)-trailer2` into the kind, `Film (2001)` and `2`.
+priv fn split_extra(plain: str) -> Option<(u64, str, str)> {
+    let short = without_digits(plain)
+    let number = plain[short.len()..plain.len()].trim().clone()
+    let lower = std.text.ascii_lower_str(short)
+    for n in 0..EXTRA_KINDS.len() {
+        let end = EXTRA_KINDS[n].1
+        if n == 0 && lower == end { return .Some((n, "", number)) }
+        // A dot before the other words is too usual in the name of a film.
+        for mark in if n == 0 { ["-", ".", "_"] } else { ["-", "-", "-"] } {
+            if lower.ends_with("$mark$end") { return .Some((n, short[0..short.len() - end.len() - 1].trim().clone(), number)) }
+        }
+    }
+    .None
+}
+
+priv fn read_extra(path: str) -> Option<ExtraPath> {
+    let dir = std.path.parent(path) ?? ""
+    let plain = stem(std.path.file_name(path) ?? "")
+    let split = split_extra(plain)
+    let place = joined(std.path.file_name(dir) ?? "")
+    for k in EXTRA_KINDS {
+        if place != k.2 && !(k.0 == "other" && place == "other") { continue }
+        // The end of the name is more exact than `Extras`.
+        let (kind, rest) = if split is .Some(s) && s.1.len() > 0 { (EXTRA_KINDS[s.0].0.clone(), s.1.clone()) } else { (k.0.clone(), plain.clone()) }
+        return .Some(ExtraPath { kind, base: (std.path.parent(dir) ?? "").clone(), film: "", name: clear_name(rest), inside: true })
+    }
+    let .Some(s) = split else { return .None }
+    let word = EXTRA_KINDS[s.0].3
+    .Some(ExtraPath { kind: EXTRA_KINDS[s.0].0.clone(), base: dir.clone(), film: s.1.clone(), name: if s.2.is_empty() { word.clone() } else { "$word ${s.2}" }, inside: false })
+}
+
+/// A file name without spaces has dots or lines between its words.
+priv fn clear_name(name: str) -> str { if name.contains(" ") { name.trim().clone() } else { name.replace(".", " ").replace("_", " ").trim().clone() } }
+
+/// Finds the film or the show that the extra at the row `at` belongs to. `rows` has the order of the path. `plain[n]`
+/// tells that the row `n` is a usual video.
+priv fn owner_of(e: ExtraPath, at: u64, rows: [ClipRow], plain: [bool]) -> Option<u64> {
+    let start = "${e.base}/"
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if rows[mid].path < start { low = mid + 1 } else { high = mid }
+    }
+    let wanted = if e.film.is_empty() { "" } else { std.text.ascii_lower_str(parse_name(e.film).title) }
+    let first: Option<u64> = .None
+    for n in low..rows.len() {
+        if !rows[n].path.starts_with(start) { break }
+        if !plain[n] { continue }
+        let title = std.text.ascii_lower_str(rows[n].title)
+        if wanted.len() > 0 { if title == wanted { return .Some(n) }; continue }
+        if first is .Some(f) { if std.text.ascii_lower_str(rows[f].title) != title { return .None } } else { first = .Some(n) }
+    }
+    let .Some(f) = first else { return .None }
+    // A library with one film is not the directory of that film. The name tells which one it is.
+    let above = if e.inside { std.path.parent(rows[at].album) ?? "" } else { rows[at].album.clone() }
+    if above.contains("/") || std.text.ascii_lower_str(parse_name(std.path.file_name(above) ?? "").title) == std.text.ascii_lower_str(rows[f].title) { .Some(f) } else { .None }
+}
+
+/// The extras that a person can see, in the order of their kinds.
+pub fn list_extras(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let out = videos_of(person, true)?
+    out.sort_by_key({ i => EXTRA_KINDS.find_index({ k => k.0 == i.extra }) ?? EXTRA_KINDS.len() })
+    out
+}
+
+/// Gives each extra its film or show. `rows` has the order of the path. The result tells which rows are extras.
+priv fn sort_out_extras(rows: [ClipRow], usual: [bool]) -> Vec<bool> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<Option<ExtraPath>> = [read_extra(r.path) for r in rows]
+    let plain: Vec<bool> = [usual[n] && found[n].is_none() for n in 0..rows.len()]
+    // A film with such a name is a usual film when it belongs to nothing.
+    for n in 0..rows.len() { if usual[n] && found[n] is .Some(e) && !e.inside && owner_of(e, n, rows, plain).is_none() { plain[n] = true } }
+    let out: Vec<bool> = []
+    for n in 0..rows.len() {
+        let owner: Option<u64> = if !plain[n] && found[n] is .Some(e) { owner_of(e, n, rows, plain) } else { .None }
+        out.push(owner.is_some())
+        if owner is .Some(o) && found[n] is .Some(e) {
+            let _ = sql"""
+                UPDATE items SET extra = ${e.kind}, extra_of = ${rows[o].id}, extra_name = ${e.name}, home = 0, title = ${rows[o].title}, year = ${rows[o].year}, season = NULL, episode = NULL
+                WHERE id = ${rows[n].id} AND (extra != ${e.kind} OR extra_of != ${rows[o].id} OR extra_name != ${e.name} OR title != ${rows[o].title} OR year IS NOT ${rows[o].year})
+                """.exec()?
+        } else if rows[n].extra { let _ = sql"UPDATE items SET extra = '', extra_of = 0, extra_name = '' WHERE id = ${rows[n].id}".exec()? }
+    }
+    out
+}

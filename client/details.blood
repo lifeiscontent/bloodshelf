@@ -34,8 +34,9 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             }
         }
         draw_credits(mut v, s, i, size)
-        if show.is_none() { draw_chapters(mut v, s, i, size) }
-        if show is .Some(x) { draw_episodes(mut v, s, x, size) } else if !i.home { draw_beside(mut v, s, i, size) }
+        if show is .Some(x) { draw_episodes(mut v, s, x, size) } else { draw_chapters(mut v, s, i, size) }
+        draw_extras(mut v, s, i, size)
+        if show.is_none() && !i.home { draw_beside(mut v, s, i, size) }
         if about_of(s, id).from_tmdb {
             v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", T_FINE, QUIET) }
         }
@@ -80,6 +81,7 @@ priv fn rare_deeds(s: State, i: Item, play: Item) -> Vec<(str, Msg)> {
     let out: Vec<(str, Msg)> = []
     if !s.away { out.push(("Add to playlist", .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } })) }
     if play.resume_ms > 0 { out.push(("Start over", .Play { id: play.id, fresh: true })) }
+    if extras_of(s.home, i.id).find({ x => x.extra == "trailer" }) is .Some(x) { out.push(("Play trailer", .Play { id: x.id, fresh: true })) }
     if s.account.role != "guest" && !s.away && !play.home { out.push(("Find subtitles", .Ask { ask: .Words { id: play.id } })) }
     if !is_owner(s) { return out }
     if !i.home { out.push(("Wrong title?", .Fix { id: i.id })) }

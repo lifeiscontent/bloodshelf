@@ -18,6 +18,8 @@ pub struct Home {
     pub clips: Vec<Item>,
     /// The ids of the films, and of the first episodes of the shows, that the person saved for later. The newest is first.
     pub later: Vec<i64> = [],
+    /// The trailers, the deleted scenes and the other extras of the films and the shows.
+    pub extras: Vec<Item> = [],
 }
 
 /// Puts the episodes of each show together. `items` has the order of `list_items`.
