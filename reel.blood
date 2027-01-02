@@ -34,6 +34,8 @@ priv struct Strip {
     clips: Vec<Clip> = [],
     /// Each run is a unit of H.264 or HEVC. In the track, its length comes before it.
     lengths: bool = false,
+    /// The runs count bits in the file, and not bytes. Each run is one packet.
+    bits: bool = false,
     /// Where the bytes of the track are, if the file mixes the tracks in small packets. The runs then count inside it.
     flow: Option<Flow> = .None,
     language: str = "",
@@ -274,6 +276,12 @@ priv fn run_at(runs: [Run], from: u64) -> u64 {
 fn Strip.read(s: Strip, from: u64, len: u64) -> Vec<u8> needs { remux.Source } fails { remux.Source.Error } {
     let n = run_at(s.runs, from)
     let p = s.runs[n]
+    if s.bits {
+        let (bit, want) = (p.at + (from - p.from) * 8, std.num.min(len, s.end_of(n) - from))
+        let (d, turn) = (s.source(bit / 8, want + 1)?, bit % 8)
+        if d.len() == want { d.push(0) }
+        return [((d[k].to_u64() << 8 | d[k + 1].to_u64()) >> (8 - turn) & 255).to_u8() for k in 0..std.num.min(want, d.len().saturating_sub(1))]
+    }
     if !s.lengths { return s.source(p.at + from - p.from, std.num.min(len, s.end_of(n) - from))? }
     let last = n
     while last + 1 < s.runs.len() && s.runs[last + 1].from < from + len && s.runs[last + 1].at < p.at + TAPE_WINDOW { last += 1 }

@@ -1,0 +1,96 @@
+/// Reads AAC as many TV stations send it: in LATM packets (ISO 14496-3, 1.7). The setup of the sound is in some of
+/// the packets. The sound after it does not start at a byte, thus the index tells the bit where it starts.
+namespace bloodshelf
+
+/// What a setup tells about the packets after it.
+priv struct LatmSetup {
+    /// The `AudioSpecificConfig`, as an MP4 file has it.
+    config: Vec<u8>,
+    rate: u64,
+    channels: u64,
+    /// One packet has this number of AAC frames.
+    frames: u64,
+}
+
+/// A packet and the places of its AAC frames. `setup` is absent when the packet uses the setup before it.
+priv struct LatmPacket { setup: Option<LatmSetup>, places: Vec<(u64, u64)> }
+
+/// A number with one to four bytes.
+fn Header.latm_number(mut h: Header) -> u64 fails { BadHeader } {
+    let bytes = h.take(2)? + 1
+    h.take(bytes * 8)?
+}
+
+fn Header.sound_object(mut h: Header) -> u64 fails { BadHeader } {
+    let kind = h.take(5)?
+    if kind == 31 { 32 + h.take(6)? } else { kind }
+}
+
+fn Header.sound_rate(mut h: Header) -> u64 fails { BadHeader } {
+    let n = h.take(4)?
+    if n == 15 { return h.take(24)? }
+    if n >= ADTS_RATES.len() { fail BadHeader {} }
+    ADTS_RATES[n]
+}
+
+/// Reads the setup of one sound. Stations use AAC-LC, and HE-AAC on top of it.
+priv fn read_latm_setup(mut h: Header) -> LatmSetup fails { BadHeader } {
+    let version = h.take(1)?
+    if version == 1 {
+        // The second version has no meaning yet.
+        if h.flag()? { fail BadHeader {} }
+        let _ = h.latm_number()?
+    }
+    let together = h.flag()?
+    let frames = h.take(6)? + 1
+    // One program with one layer.
+    if !together || h.take(4)? != 0 || h.take(3)? != 0 { fail BadHeader {} }
+    let told: u64 = if version == 1 { h.latm_number()? } else { 0 }
+    let from = h.at
+    let kind = h.sound_object()?
+    let rate = h.sound_rate()?
+    let channels = h.take(4)?
+    if kind == 5 || kind == 29 { let _ = h.sound_rate()?; kind = h.sound_object()? }
+    // A frame has 1024 samples, and it needs no other track.
+    if kind != 2 || h.take(3)? != 0 || channels == 0 || channels > 7 { fail BadHeader {} }
+    let size = if version == 1 { told } else { h.at - from }
+    if size > 512 || from + size < h.at { fail BadHeader {} }
+    h.at = from
+    let config: Vec<u8> = []
+    let left = size
+    while left > 0 {
+        let bits = std.num.min(left, 8)
+        config.push((h.take(bits)? << (8 - bits)).to_u8())
+        left -= bits
+    }
+    // The frames tell their own length.
+    if h.take(3)? != 0 { fail BadHeader {} }
+    h.skip(8)?
+    if h.flag()? {
+        if version == 1 { let _ = h.latm_number()? } else { while h.take(9)? >> 8 == 1 { } }
+    }
+    if h.flag()? { h.skip(8)? }
+    LatmSetup { config, rate, channels: if channels == 7 { 8 } else { channels }, frames }
+}
+
+/// Reads the packet `d`. Each place has the bit where an AAC frame starts, and its number of bytes.
+priv fn read_latm(d: [u8], known: Option<LatmSetup>) -> Option<LatmPacket> {
+    let h = Header { data: d.to_vec(), at: 24 }
+    let made: LatmPacket = {
+        let setup: Option<LatmSetup> = if h.flag() catch { BadHeader {} => return .None } { .None } else { .Some(read_latm_setup(mut h) catch { BadHeader {} => return .None }) }
+        LatmPacket { setup, places: [] }
+    }
+    let frames: u64 = if made.setup is .Some(s) { s.frames } else if known is .Some(s) { s.frames } else { return .None }
+    for _ in 0..frames {
+        let size: u64 = 0
+        loop {
+            let part = h.take(8) catch { BadHeader {} => return .None }
+            size += part
+            if part < 255 { break }
+        }
+        let at = h.at
+        h.skip(size * 8) catch { BadHeader {} => return .None }
+        if size > 0 { made.places.push((at, size)) }
+    }
+    .Some(made)
+}

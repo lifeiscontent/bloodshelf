@@ -14,8 +14,9 @@ priv fn aac_bitrate(rate: u64, wide: bool) -> u64 { if wide { std.num.min(384_00
 priv fn speakers(wide: bool) -> u64 { if wide { 6 } else { 2 } }
 const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
-/// AAC and ALAC go to the player as they are.
+/// AAC and ALAC go to the player as they are. A player cannot change the setup of AAC in the middle.
 pub fn can_convert(t: remux.Track) -> bool {
+    if t.codec_id == "aacs" { return true }
     match sound_codec(t) { .None | .Some(.Aac) | .Some(.Alac) => false, _ => true }
 }
 

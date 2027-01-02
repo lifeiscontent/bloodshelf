@@ -282,6 +282,7 @@ priv fn time_wave(mut t: Tape, w: Wave, format: [u8], blocks: [Clip], is_timed: 
 /// Gives the packets that the cutter found to the track.
 priv fn cut_strip(move cutter: Cutter, move strip: Strip) -> Option<Strip> {
     let (made, c) = (move strip, move cutter)
+    c.settle()
     made.entry = c.entry()?
     made.clips = std.mem.replace(mut c.clips, [])
     made.rate = c.rate.to_i64()

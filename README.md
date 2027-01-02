@@ -121,6 +121,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - Each person makes their own playlists, with songs or with films and episodes. Songs can repeat, mix, and play next or last. The music page shows one genre when you choose it.
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
+- A station can send AAC sound in LATM packets, and can change between stereo and 5.1 sound.
 - It records a program, or each new episode of a series. It does not record an episode again that it has.
 - It finds subtitles at OpenSubtitles.com in 43 languages. Those that a person made for the same file come first. The server puts them next to the video. The owner gives a free key from OpenSubtitles in “Other services”. OpenSubtitles receives the title, the year and a number that the server makes from the file.
 - It shows subtitles, and lets you choose the language of the sound. The apps also show subtitles that are pictures: those of Blu-ray discs, DVDs and TV, in the video file or next to it (`.sup`, `.idx` with `.sub`).

@@ -19,8 +19,8 @@ priv const LATE_PICTURES: i64 = TICKS_A_SECOND * 3 / 10
 priv const MOST_OPEN: u64 = 100_000_000
 priv const NULL_PID: u64 = 8191
 
-/// A track of the broadcast. `heard` is the last time in it.
-priv struct Flavor { pid: u64, pictures: Option<PictureCodec>, heard: i64 = 0, alive: bool = false }
+/// A track of the broadcast. `heard` is the last time in it. `setup` is what an AAC decoder needs, and `cutter` finds it.
+priv struct Flavor { pid: u64, pictures: Option<PictureCodec>, cutter: Cutter, setup: Vec<u8> = [], heard: i64 = 0, alive: bool = false }
 
 /// A complete piece. `tail` has the first bytes of the next one. `clock` is the clock before its first picture, and
 /// `start` is the time of that picture. Pieces with the same `look` need the same header.
@@ -50,6 +50,21 @@ pub struct Antenna {
     /// The broadcast has a lock, thus the tuner gives nothing useful.
     locked: u64 = 0,
     clear: u64 = 0,
+}
+
+/// Counts the AAC frames of each setup.
+fn Flavor.listen(mut f: Flavor, d: [u8]) {
+    f.cutter.take(d, .None)
+    f.cutter.forget()
+}
+
+/// Takes the setup that most of the sound has since the last key picture. The index of the piece chooses in the same way.
+fn Flavor.choose(mut f: Flavor) {
+    let best: u64 = 0
+    for n in 0..f.cutter.setups.len() {
+        if f.cutter.setups[n].count > best { best = f.cutter.setups[n].count; f.setup = f.cutter.setups[n].config.clone() }
+        f.cutter.setups[n].count = 0
+    }
 }
 
 /// Finds the unit that a decoder needs to start: the description of the pictures. The result is empty when there is none.
@@ -113,6 +128,7 @@ fn Antenna.packet(mut a: Antenna, d: [u8], mut out: Vec<Fresh>) {
     let found: Option<u64> = a.flavors.find_index({ f => f.pid == pid })
     let .Some(n) = found else { return }
     a.clear += 1
+    if a.flavors[n].cutter.kind is .Latm | .Adts { a.flavors[n].listen(d[std.num.min(if starts { body + part_head(d[body..188]).0 } else { body }, 188)..188]) }
     if starts {
         let (skip, raw) = part_head(d[body..188])
         if raw is .Some(r) {
@@ -154,7 +170,7 @@ fn Antenna.table(mut a: Antenna, pid: u64, d: [u8], body: u64) {
         let made = stream_of(rows[n], own, rows[n + 5..std.num.min(n + 5 + size, rows.len())], false)
         n += 5 + size
         if made.maker is .Nothing || a.flavors.any({ f => f.pid == own }) { continue }
-        a.flavors.push(Flavor { pid: own, pictures: if made.maker is .Pictures { .Some(made.units.codec) } else { .None } })
+        a.flavors.push(Flavor { pid: own, pictures: if made.maker is .Pictures { .Some(made.units.codec) } else { .None }, cutter: Cutter { kind: made.cutter.kind } })
     }
 }
 
@@ -166,7 +182,9 @@ fn Antenna.key(mut a: Antenna, before: Timeline, time: i64, unit: [u8], mut out:
     fresh.push_bytes(a.second_table)
     let done = std.mem.replace(mut a.open, move fresh)
     let look = std.mem.replace(mut a.open_look, [])
-    if a.started { a.waiting = .Some(Fresh { bytes: move done, tail: [], clock: a.open_clock, zero: a.zero ?? 0, start: a.open_at, end: time, look: look.clone() }) }
+    let full = look.clone()
+    for n in 0..a.flavors.len() { a.flavors[n].choose(); full.push_bytes(a.flavors[n].setup) }
+    if a.started { a.waiting = .Some(Fresh { bytes: move done, tail: [], clock: a.open_clock, zero: a.zero ?? 0, start: a.open_at, end: time, look: full }) }
     // A key picture with only a mark has the description of the one before it.
     a.open_look = if unit.is_empty() { move look } else { a.look_of(unit) }
     a.open_clock = before
@@ -174,7 +192,8 @@ fn Antenna.key(mut a: Antenna, before: Timeline, time: i64, unit: [u8], mut out:
     a.started = true
 }
 
-/// What tells if a player needs a new header: the tracks, and the description of the pictures.
+/// What tells if a player needs a new header: the tracks and the description of the pictures. The setup of AAC sound
+/// comes at the end of the piece.
 fn Antenna.look_of(a: Antenna, unit: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     if a.second_table.len() == 188 && packet_body(a.second_table) is .Some((body, _)) { out.push_bytes(table_of(a.second_table, body)) }

@@ -125,7 +125,7 @@ fn Stream.take(mut s: Stream, d: [u8], time: Option<i64>) {
 }
 
 /// Makes the track. The result is `None` when the track has nothing that the server knows.
-fn Stream.strip(mut s: Stream) -> Option<Strip> {
+fn Stream.strip(mut s: Stream, live: bool) -> Option<Strip> {
     let out = Strip { is_video: false, entry: [], rate: s.raw.rate.to_i64(), last: 1, size: s.flow.size, runs: [Run { from: 0, at: 0 }], language: s.language.clone() }
     match s.maker {
         .Pictures => {
@@ -133,10 +133,12 @@ fn Stream.strip(mut s: Stream) -> Option<Strip> {
             out = std.mem.replace(mut s.units.strip, Strip { is_video: true, entry: [], rate: 1 })
         },
         .Sound => {
-            out.entry = s.cutter.entry()?
+            // A piece of a live channel has the header of the pieces before it.
+            if live || s.cutter.setups.len() < 2 { s.cutter.settle(); out.entry = s.cutter.entry()? } else { out.entry = s.cutter.mixed_entry() }
             out.rate = s.cutter.rate.to_i64()
             out.last = s.cutter.samples.to_i64()
             out.clips = std.mem.replace(mut s.cutter.clips, [])
+            if s.cutter.kind is .Latm { out.bits = true; out.size = s.cutter.size; out.runs = std.mem.replace(mut s.cutter.runs, []) }
         },
         .Raw => {
             out.entry = sound_entry(if s.raw.pairs { "dvd " } else if s.raw.bits == 16 { "twos" } else { "in24" }, s.raw.channels, s.raw.bits, s.raw.rate, [])
@@ -164,7 +166,7 @@ priv fn finish_streams(move all: Vec<Stream>, zero: Option<i64> = .None) -> Vec<
     let (pictures, sounds): (Vec<Strip>, Vec<Strip>) = ([], [])
     for s in move all {
         let own = move s
-        let made = own.strip()
+        let made = own.strip(zero.is_some())
         if move made is .Some(strip) { if strip.is_video { pictures.push(move strip) } else { sounds.push(move strip) } }
     }
     // A multiplex can have other films. The first pictures count.
@@ -245,6 +247,7 @@ priv fn stream_of(kind: u8, pid: u64, info: [u8], is_disc: bool) -> Stream {
         0xEA => { s.maker = .Pictures; s.units = Units.new(.Vc1) },
         0x03 | 0x04 => {},
         0x0F => s.cutter.kind = .Adts,
+        0x11 => s.cutter.kind = .Latm,
         0x81 | 0x83 | 0x84 | 0x87 | 0xA1 => s.cutter.kind = .Ac3,
         // A different broadcast can use these numbers for data. Then there is no packet of sound, and no track.
         0x82 | 0x85 | 0x86 | 0x8A => s.cutter.kind = .Dts,

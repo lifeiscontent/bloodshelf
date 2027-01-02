@@ -3,7 +3,7 @@
 namespace bloodshelf
 
 /// A different number makes the server forget all indexes. Increase it when the index of a file changes.
-priv const REEL_VERSION: u64 = 2
+priv const REEL_VERSION: u64 = 3
 /// The largest index after it is open. It is for a damaged catalogue.
 priv const MAX_REEL_BYTES: u64 = 1_073_741_824
 /// The largest number of indexes that stay in memory.
@@ -83,7 +83,7 @@ priv fn pack_strips(strips: [Strip]) -> Vec<u8> {
     let out: Vec<u8> = []
     put_number(mut out, strips.len())
     for s in strips {
-        for n in [if s.is_video { 1u64 } else if s.is_words { 2u64 } else { 0u64 }, if s.lengths { 1 } else { 0 }, s.rate.to_u64(), s.width, s.height, std.num.max(s.last, 0).to_u64(), s.size] { put_number(mut out, n) }
+        for n in [if s.is_video { 1u64 } else if s.is_words { 2u64 } else { 0u64 }, if s.lengths { 1 } else if s.bits { 2 } else { 0 }, s.rate.to_u64(), s.width, s.height, std.num.max(s.last, 0).to_u64(), s.size] { put_number(mut out, n) }
         put_bytes(mut out, s.entry)
         put_bytes(mut out, std.bytes.of_str(s.language))
         put_runs(mut out, s.runs)
@@ -109,7 +109,8 @@ priv fn open_strips(move data: Vec<u8>) -> Vec<Strip> fails { BadMedia } {
     for _ in 0..r.count()? {
         let role = r.number()?
         let (is_video, is_words) = (role == 1, role == 2)
-        let lengths = r.number()? == 1
+        let form = r.number()?
+        let (lengths, bits) = (form == 1, form == 2)
         let rate = r.number()?.to_i64()
         let (width, height) = (r.number()?, r.number()?)
         let last = r.number()?.to_i64()
@@ -128,7 +129,7 @@ priv fn open_strips(move data: Vec<u8>) -> Vec<Strip> fails { BadMedia } {
             clips.push(Clip { from: from.to_u64(), size: word / 2, at, key: word & 1 == 1 })
             from += (word / 2).to_i64()
         }
-        let s = Strip { is_video, entry, rate, width, height, last, size, runs, clips, lengths, language, is_words }
+        let s = Strip { is_video, entry, rate, width, height, last, size, runs, clips, lengths, bits, language, is_words }
         if r.number()? == 1 {
             let (pid, pack, lead, whole) = (r.number()?, r.number()?, r.number()?, r.number()?)
             s.flow = .Some(Flow { pid, pack, lead, size: whole, marks: r.runs()? })

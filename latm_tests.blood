@@ -1,0 +1,57 @@
+/// Reads AAC that is in LATM packets, as many TV stations send it.
+namespace bloodshelf
+
+/// A broadcast, compressed: a grey picture, and a tone as AAC in LATM packets.
+priv const LATM_TV: str = "1ZiLUxNXFIfPhgTzAMmGRDBCDWmkESmCgOCj4wYTCGNow0MIGVQQwqtVwWdxqCw0tASrAuMDYhmTqoggASpYhD4goGKt2FaondoqOCp1qogyUGfKsN2FduQPwJZsZm52bnZyf8n9vnOSDcNQLoQMLwKkA4BACEDGcb6Sh9iHhm7J0qWxonXbd2ck63z99uSu/ZaYXUcYBlyABsfJ7IAMg1cj/XPCNo4wNZmd1uAymX0AhmEBNaAD5KfYVDrOnN3ZZeC7Uw3AwfbBf7owucn9ADjO8ADkTYTac9YwNaaFtLN/WdSAAtgBQg18J56niXolvcepm3zSFelXekodKnf1h8kQXwQjp9qhY+qNAIntvyACPnPhg33DXFoy5/z8xorsUnO2IR8HfqFma7jgbPzdM7eiRn1+VJbJDTyJ8sMzdVvd3N3nZb1oarIyBaLYOrWeXaIPjG1tDuEKGDyUL1fwIxUoivAjUfKEL5dzQSwtyeeT0x5cPXxUt75Pe0DbnNlXw9UviYJMvUdNs30dNeGordWacOirETbHrc/EyStaydna2DqtOQxB/KrAJvCujQGYTL3peGzNoDGL+t6X4dj/nGpy2/3+5Se237MMyuRDvslE/cTd+vqJb0YJWsyRxV7hOXf2VD4Ijyqrymbd2dMPZJ1BbbjOoDZcZ/yMZIV36903G6mfXo12RL6sRjKjaNl+knf/t7GZpzd5aj0tSa+mFg7u7Xz2u1wrc770ft7Czj8nNm4drdU+yWoJvHb0Wqo6YmkAfyI4ah37jePI/k5nsK67lP8OaykaIGcXYRGJ5kSGAS9OwhrEDUywT2R064FZDXASJ7MHRGAzHj1lKvrHZPT4WnyfsHPMdShvIoggRn4yJrm/ZrxqeXxpS6creivgtCUixWTcYdys6K5SiB8/7MoXHOAwEEZRfpRISTc00kScc+AsdoEEJBEkQEtESEpEJQjMpVzl2bCrPBt2dRnlqk/6rHf1onm6q9hyytVAFTbTuOumVmsicdeeg1wSd3//JcSjvDzir0FL5SqnjBvSTYvu6XatSGwui0+9Xmgqll7wbIoTV4C1cWcBZjSLB1KKSzi4l4AFDGUN0Dx8oUihJnlXeVO/e2mif3h3tmHenW2Yd3+K9zXjs5534tl03hMneV+uxmZ+xXZImlpxgGQ+tgZySOaDKr4g7uURQ603sezVDse+e7elxzFfcXhbdI6KY2lpLVTWyJLt0H72KebyUg1Xg8s9oVojBQEHGBgGiICF0wFaQA7AJP9wBAOZPeiV9Sa7uS97k185Mb6UeDp4ULjdPWewce/oyc2uptZiadVzo8uG3WOMxLOCkFNRnibl2Z1FUlUwV1MgD+lnMWRAF4Cymol7ykWNWYCDC7BwIPsTEke5yrdhV/k27GoA5WpkyWx31S5UNt1VfNLV4FfVm+xWvexNK3RpRO/ECWLE0vL9zyOW4eAht2u3DRcctUcKt63f5fpZAVMkUe0P5xYU9tJpXvSCMAaoWxJ8BBw6rikCAVKO+HJjgHS1GhJIV6UA5/EwDEVt+N6SwIZdFdiwq4GUq8mSWe/qJ6XTXTVNurrilbmaPuXqbuGVsbeCDhFX6omRwRtrdV9+5dB7/48utJhVVfmw77cf1swPOZypjxFXa4oHvQvu0xxOx7KMwDoMGm8eojapwIdmYqM0BUYDUIMYgB4NsKGd6qsrldhM5s6Yyn2EzL3RAieF3aU9ekUVPy/tRULvxQxJqVhZelWCuR5ocQj91X7OiXtOT5JudFSYaSVyBa2iFE1VVMxLiTcurjCXp6YLnROcE3KjE3ITXFRzGDftj9kfQ07rZB3Pc/si46jsqxTYjAV/byq4lQyeVI+bhV2NX5PBHds+kLQdbT5lkITPXaLBdkgO3m74tMc67na9zTx2k+1NNxlUUl67QeVtR/N2IB9Qbm1pt7ZZn/lanNiPDnFeFz7ldF3uvtxt1z2y+pD/AnGtV0MW/A0="
+
+test "the sound of a LATM broadcast becomes the AAC frames that the station packed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Harbour (2011).ts", unpacked(LATM_TV)?)?
+        assert scan("/v")?.found == 1
+        provide { Film("/v/Harbour (2011).ts") } {
+            let media = remux.open()?
+            let .Some(n) = media.tracks.find_index({ t => t.kind is .Audio }) else { assert false; return }
+            assert media.tracks[n].codec is .Aac && !can_convert(media.tracks[n])
+            let packets = media.packets_of([n])?
+            let (count, all): (u64, Vec<u8>) = (0, [])
+            while packets.next(media)? is .Some(p) { count += 1; all.push_bytes(p.data) }
+            // A different program packed the same frames without LATM.
+            assert count == 11 && std.enc.hex_str(std.crypto.sha256(all)) == "da581f7e0909e76148bfd5b5de8529ba6e5e380f8e35fb17c220515c4f55dc43"
+        }
+    }
+}
+
+/// One LATM packet with the sound `body`, and with a setup for `channels` at 48 kHz if that is not zero.
+priv fn latm_packet(channels: u64, body: [u8]) -> Vec<u8> {
+    let bits: Vec<u64> = []
+    let rows: Vec<(u64, u64)> = [(if channels == 0 { 1 } else { 0 }, 1)]
+    if channels > 0 { for (value, count) in [(0u64, 1u64), (1, 1), (0, 13), (2, 5), (3, 4), (channels, 4), (0, 3), (0, 3), (255, 8), (0, 2)] { rows.push((value, count)) } }
+    rows.push((body.len(), 8))
+    for b in body { rows.push((b.to_u64(), 8)) }
+    for (value, count) in rows { for n in 0..count { bits.push(value >> (count - 1 - n) & 1) } }
+    while bits.len() % 8 > 0 { bits.push(0) }
+    let size = bits.len() / 8
+    let out: Vec<u8> = [0x56, (0xE0 | size >> 8).to_u8(), (size & 255).to_u8()]
+    for n in 0..size { let b: u64 = 0; for k in 0..8u64 { b = b << 1 | bits[n * 8 + k] }; out.push(b.to_u8()) }
+    out
+}
+
+test "a station changes from stereo to 5.1, and each sound has its own setup" {
+    // The first packet has no setup, because the person came in the middle.
+    let d: Vec<u8> = []
+    for channels in [0u64, 2, 0, 6, 0, 0, 0] { d.push_bytes(latm_packet(channels, [1, 2, 3, 4, 5, 6, 7, 8])) }
+    for step in [1u64, 7, 1000] {
+        let c = Cutter { kind: .Latm }
+        let at: u64 = 0
+        while at < d.len() { let to = std.num.min(at + step, d.len()); c.take(d[at..to], .None); at = to }
+        // The last packet waits for the one after it only at the start.
+        assert [x.at for x in c.clips] == [n * 1024 for n in 0i64..7] && c.size == 56
+        assert [s.channels for s in c.setups] == [2, 6] && [s.count for s in c.setups] == [3, 4]
+        // The bytes are at the bits that the index tells.
+        for r in c.runs { assert (d[r.at / 8].to_u64() << 8 | d[r.at / 8 + 1].to_u64()) >> (8 - r.at % 8) & 255 == 1 }
+        c.settle()
+        assert c.channels == 6 && [x.at for x in c.clips] == [3072, 4096, 5120, 6144]
+    }
+}

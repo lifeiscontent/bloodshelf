@@ -13,7 +13,7 @@ priv struct BadHeader {}
 
 priv struct Header { data: Vec<u8>, at: u64 }
 
-priv fn Header.take(mut h: Header, bits: u64) -> u64 fails { BadHeader } {
+fn Header.take(mut h: Header, bits: u64) -> u64 fails { BadHeader } {
     if bits > 32 || bits > h.data.len() * 8 - h.at { fail BadHeader {} }
     let value: u64 = 0
     for _ in 0..bits {
@@ -23,12 +23,12 @@ priv fn Header.take(mut h: Header, bits: u64) -> u64 fails { BadHeader } {
     value
 }
 
-priv fn Header.skip(mut h: Header, bits: u64) fails { BadHeader } {
+fn Header.skip(mut h: Header, bits: u64) fails { BadHeader } {
     if bits > h.data.len() * 8 - h.at { fail BadHeader {} }
     h.at += bits
 }
 
-priv fn Header.flag(mut h: Header) -> bool fails { BadHeader } { h.take(1)? == 1 }
+fn Header.flag(mut h: Header) -> bool fails { BadHeader } { h.take(1)? == 1 }
 
 /// An Exp-Golomb number. `most` stops a damaged file from making a long loop.
 priv fn Header.number(mut h: Header, most: u64 = 0xffff_ffff) -> u64 fails { BadHeader } {
