@@ -61,10 +61,14 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
                 let (word, get) = (download_word(s, i, show), download_msg(s, i.id, show))
                 if brief { icon_button(mut v, "download", word, if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, high, VEIL, move get) } else { button_as(mut v, "download", if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, word, .Other, .Hug, high, move get) }
             }
+            if !s.away && !i.home {
+                let saved = is_saved(s.home, i)
+                let later: Msg = .Later { id: i.id, yes: !saved }
+                let (word, symbol) = if saved { ("Saved", "bookmark.fill") } else { ("Save for later", "bookmark") }
+                if brief { icon_button(mut v, "later", word, symbol, high, VEIL, move later) } else { button_as(mut v, "later", symbol, word, .Other, .Hug, high, move later) }
+            }
             if !s.away {
                 if can_cast(s) { let cast: Msg = .Ask { ask: .Cast { id: play.id } }; if brief { icon_button(mut v, "cast", "Play on a TV", "tv", high, VEIL, move cast) } else { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, move cast) } }
-                let keep: Msg = .Ask { ask: .Keep { what: if show { .Show { id: i.id } } else { .Video { id: i.id } } } }
-                if brief { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
             }
             if rare_deeds(s, i, play).len() > 0 { icon_button(mut v, "others", "More", "ellipsis", high, VEIL, .Menu { open: .More }) }
         }
@@ -74,6 +78,7 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
 /// What a person seldom does with a title. The last ones are only for the owner.
 priv fn rare_deeds(s: State, i: Item, play: Item) -> Vec<(str, Msg)> {
     let out: Vec<(str, Msg)> = []
+    if !s.away { out.push(("Add to playlist", .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } })) }
     if play.resume_ms > 0 { out.push(("Start over", .Play { id: play.id, fresh: true })) }
     if s.account.role != "guest" && !s.away && !play.home { out.push(("Find subtitles", .Ask { ask: .Words { id: play.id } })) }
     if !is_owner(s) { return out }

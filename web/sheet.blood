@@ -15,6 +15,11 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
             v.div(class: "actions") { v =>
                 draw_play(at, mut v)
                 v.button("keep", "Add to playlist", .Open(.Keep { name: i.title.clone(), kind: "video", parts: if show is .Some(x) { [e.id for e in x.episodes] } else { [i.id] } }), class: "plain")
+                if !h.clips.any({ k => k.id == i.id }) {
+                    let first = if show is .Some(x) { x.episodes[0].id } else { i.id }
+                    let saved = h.later.contains(first)
+                    v.button("later", if saved { "Saved" } else { "Save for later" }, .Later { item: i.id, yes: !saved }, class: "plain")
+                }
                 let finds = show.is_none() && s.me.role != "guest"
                 if finds && s.me.role != "owner" { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) }), class: "plain") }
                 if s.me.role == "owner" {

@@ -127,6 +127,9 @@ pub fn shelves_of(h: Home) -> Vec<Shelf> {
     let all = works_of(h)
     let out: Vec<Shelf> = []
     if h.up_next.len() > 0 { out.push(Shelf { name: "Keep watching", works: [work_from(i, i.title, false, [i.id], seen_of(i)) for i in h.up_next] }) }
+    let later: Vec<Work> = []
+    for id in h.later { if all.find_index({ w => w.id == id }) is .Some(n) { later.push(all[n].clone()) } }
+    if later.len() > 0 { out.push(Shelf { name: "Saved for later", works: move later }) }
     if all.len() < SMALL { add_shelf(mut out, "Everything", move all, .Name); return out }
     let works: Vec<Work> = [w.clone() for w in all if !w.finished]
     add_shelf(mut out, "Just added", works.clone(), .Added)
@@ -138,6 +141,12 @@ pub fn shelves_of(h: Home) -> Vec<Shelf> {
         if same.len() >= GENRE_FROM { add_shelf(mut out, genre, move same, .Rating) }
     }
     out
+}
+
+/// Tells if the person saved the film `i`, or the show that has it.
+pub fn is_saved(h: Home, i: Item) -> bool {
+    let first = if i.season.is_some() && find_show(h, i.id) is .Some(s) { s.episodes[0].id } else { i.id }
+    h.later.contains(first)
 }
 
 /// The works that share a collection or two genres with the video `i`, best first.
@@ -224,5 +233,7 @@ test "the first page does not suggest a film that the person finished" {
     films[0].finished = true
     let shelves = shelves_of(Home { films: move films })
     assert shelves[0].name == "Just added" && shelves[0].works.len() == 12
+    let small = Home { films: [film_for_test(1, "Heat", "Drama", 1995), film_for_test(2, "Aliens", "Drama", 1986)], later: [2, 9] }
+    assert shelves_of(small)[0].name == "Saved for later" && [w.name.clone() for w in shelves_of(small)[0].works] == ["Aliens"]
     assert shelves_of(Home { films: [film_for_test(1, "Heat", "Drama", 1995)] })[0].name == "Everything"
 }

@@ -32,7 +32,7 @@ pub struct Item {
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [] }
 
 @derive(std.Json, Eq, Show)
 priv struct Actor { name: str }
@@ -411,6 +411,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Invite { guest, id } => http.ClientRequest.post("$at/api/invites").with_json_body(std.json.encode(NewInvite { role: if guest { "guest" } else { "home" }, person: id })),
         // A person who sees all libraries also sees the new ones.
         .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
+        .Later { id, yes } => if yes { http.ClientRequest.put("$at/api/items/$id/later") } else { http.ClientRequest.delete("$at/api/items/$id/later") },
         .HomeVideo { id, yes } => http.ClientRequest.put("$at/api/items/$id/home").with_json_body(std.json.encode(HomeVideo { home: yes })),
         .Age { id, age } => http.ClientRequest.put("$at/api/items/$id/age").with_json_body(std.json.encode(NewAge { age })),
         .Discard { id, part } => http.ClientRequest.delete("$at/api/items/$id/$part"),

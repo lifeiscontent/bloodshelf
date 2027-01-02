@@ -163,6 +163,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 23, name: "keys", up: OTHER_KEYS.clone() },
         // The names of the episodes in the names of their files. The next scan reads the `.nfo` files again, for the numbers of IMDb.
         sql.Migration { version: 24, name: "named_episodes", up: "CREATE TABLE named_episodes(item INTEGER PRIMARY KEY, name TEXT NOT NULL); DELETE FROM notes" },
+        sql.Migration { version: 25, name: "later", up: LATER.clone() },
     ]
 }
 
@@ -391,5 +392,7 @@ pub fn save_position(id: i64, person: i64, position_ms: i64, ago: i64) -> bool n
     if rows.len() == 0 { return false }
     if ago > rows[0].since { return true }
     let position = position_to_save(rows[0].position_ms, position_ms, rows[0].duration_ms)
-    sql"INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at) VALUES($person, $id, $position, unixepoch() - $ago)".exec()? > 0
+    let saved = sql"INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at) VALUES($person, $id, $position, unixepoch() - $ago)".exec()? > 0
+    if is_finished(position, rows[0].duration_ms) && !is_finished(rows[0].position_ms, rows[0].duration_ms) { forget_finished(id, person)? }
+    saved
 }

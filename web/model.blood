@@ -30,7 +30,7 @@ pub struct Item {
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [] }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Actor { pub name: str }
@@ -271,6 +271,8 @@ pub enum Job {
     Music
     Heard
     Playlists
+    /// A title is on the list for later, or not any more.
+    Saved { yes: bool }
     /// The new order of a playlist is saved.
     Arranged { id: i64 }
     /// Something is in a playlist now.
@@ -546,6 +548,9 @@ pub fn shelves_of(h: Home) -> Vec<Shelf> {
     let all = works_of(h)
     let out: Vec<Shelf> = []
     if h.up_next.len() > 0 { out.push(Shelf { name: "Keep watching", works: [film_work(i) for i in h.up_next] }) }
+    let later: Vec<Work> = []
+    for id in h.later { if all.find({ w => w.first.id == id }) is .Some(w) { later.push(w.clone()) } }
+    if later.len() > 0 { out.push(Shelf { name: "Saved for later", works: later }) }
     if all.len() < SMALL { add_shelf(mut out, "Everything", all, .Name); return out }
     let works: Vec<Work> = [w.clone() for w in all if is_new_to(w)]
     add_shelf(mut out, "Just added", [w.clone() for w in works], .Added)

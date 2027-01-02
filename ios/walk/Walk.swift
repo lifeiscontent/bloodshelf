@@ -831,4 +831,28 @@ final class Walk: XCTestCase {
         sleep(3)
         picture("added")
     }
+
+    /// The server must run with `--demo`.
+    func testLater() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Glass Harbour")
+        touch("Save for later", whole: true)
+        XCTAssertTrue(part("Saved for later.").waitForExistence(timeout: 5))
+        sleep(1)
+        picture("later saved")
+        touch("Saved", whole: true)
+        XCTAssertTrue(part("Not saved for later any more.").waitForExistence(timeout: 5))
+        touch("Save for later", whole: true)
+        sleep(1)
+        touch("Back", whole: true)
+        touch("Tonight", whole: true)
+        touch("Saved for later", whole: true)
+        sleep(2)
+        picture("later shelf")
+    }
 }

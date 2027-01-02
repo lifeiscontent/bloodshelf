@@ -1,0 +1,56 @@
+/// The films and the shows that a person wants to see later.
+namespace bloodshelf
+
+priv const SAVE_ROUTE: u32 = 128
+priv const NO_SAVE_ROUTE: u32 = 129
+
+/// `work` names the film or the show. It stays the same when its files get new names or go to a different directory.
+priv const LATER: str = "CREATE TABLE later(person INTEGER NOT NULL, work TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(person, work))"
+
+@derive(sql.Row)
+priv struct LaterRow { work: str }
+
+priv fn later_name(i: Item) -> str {
+    let title = std.text.ascii_lower_str(i.title)
+    if i.season.is_some() { "show|$title" } else { "movie|$title|${i.year ?? 0}" }
+}
+
+/// The first page of `person`.
+pub fn home_of(person: i64) -> Home needs { sql.Db } fails { sql.Error } {
+    let home = make_home(list_items(person)?)
+    let saved = sql"SELECT work FROM later WHERE person = $person ORDER BY at DESC, work".query_as<LaterRow>()?
+    for r in saved {
+        if home.films.find_index({ f => later_name(f) == r.work }) is .Some(n) { home.later.push(home.films[n].id) }
+        else if home.shows.find_index({ s => later_name(s.episodes[0]) == r.work }) is .Some(n) { home.later.push(home.shows[n].episodes[0].id) }
+    }
+    home
+}
+
+/// Takes a title off the list when the person finished the film, or each episode of the show.
+priv fn forget_finished(id: i64, person: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM later WHERE person = $person".scalar<i64>()? == 0 { return }
+    let items = list_items(person)?
+    let .Some(at) = items.find_index({ i => i.id == id }) else { return }
+    let work = later_name(items[at])
+    if items.any({ i => later_name(i) == work && !i.finished }) { return }
+    let _ = sql"DELETE FROM later WHERE person = $person AND work = $work".exec()?
+}
+
+priv fn answer_later(req: http.Request, v: Visitor) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(id) = item_id(req) else { return not_found() }
+    let items = list_items(v.person)?
+    let .Some(at) = items.find_index({ i => i.id == id && !i.home }) else { return not_found() }
+    let work = later_name(items[at])
+    if req.route_id() == SAVE_ROUTE {
+        // The first page shows the newest one first. Two titles can come in the same second.
+        let _ = sql"INSERT OR REPLACE INTO later(person, work, at) SELECT ${v.person}, $work, COALESCE(MAX(at), 0) + 1 FROM later WHERE person = ${v.person}".exec()?
+    } else {
+        let _ = sql"DELETE FROM later WHERE person = ${v.person} AND work = $work".exec()?
+    }
+    http.Response.no_content()
+}
+
+priv fn add_later_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Put, "/api/items/{id}/later", SAVE_ROUTE)?
+    b.add(.Delete, "/api/items/{id}/later", NO_SAVE_ROUTE)?
+}

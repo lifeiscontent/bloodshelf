@@ -327,7 +327,7 @@ priv fn draw_list(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 18.0 } else { 30.0 } })
         if l.tunes.is_empty() && l.items.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => prose(mut v, "text", if l.video { "Nothing is here yet. Open a film or a show, and choose “Add to playlist”." } else { "Nothing is here yet. Choose the plus sign of a song, or “Add to playlist” on an album." }, T_BODY, QUIET) }
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => prose(mut v, "text", if l.video { "Nothing is here yet. Open a film or a show, and choose “Add to playlist” in its menu." } else { "Nothing is here yet. Choose the plus sign of a song, or “Add to playlist” on an album." }, T_BODY, QUIET) }
         }
         let now: i64 = if tune_now(s) is .Some(t) { t.song.id } else { 0 }
         let wide = std.f32.min(size.w - side * 2.0 + 24.0, 940.0)

@@ -188,7 +188,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
             std.url.decode_segment(req.param(0) ?? "", mut name) catch { std.Malformed { .. } => return not_found() }
             http.Response.json(200, items_with(name, v.person)?)
         },
-        12 => http.Response.json(200, make_home(list_items(v.person)?)),
+        12 => http.Response.json(200, home_of(v.person)?),
         13 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(next) = next_episode(list_items(v.person)?, id) else { return http.Response.no_content() }
@@ -201,6 +201,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE => answer_music(req, v)?,
+        SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,
         COPY_ROUTE | COPY_FILE_ROUTE | NO_COPY_ROUTE => answer_copy(req, v)?,
         ALBUMS_ROUTE | ALBUM_ROUTE | PHOTO_ROUTE | SMALL_PHOTO_ROUTE | LARGE_PHOTO_ROUTE => answer_photos(req, v)?,
@@ -251,6 +252,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         add_music_routes(mut b)?
         b.add(.Put, "/api/items/{id}/home", CLIP_ROUTE)?
         add_playlist_routes(mut b)?
+        add_later_routes(mut b)?
         add_tv_routes(mut b)?
         add_copy_routes(mut b)?
         add_pass_routes(mut b)?

@@ -42,6 +42,7 @@ priv fn live_in_demo() needs { sql.Db } fails { sql.Error } {
             """.exec()?
     }
     let films: Vec<i64> = [x.id for x in sql"SELECT id FROM items WHERE path LIKE '%/Films/%' ORDER BY year, title".query_as<DemoPart>()?]
+    for n in [7u64, 4, 11] { if n < films.len() { let _ = sql"INSERT OR IGNORE INTO later(person, work, at) SELECT 1, 'movie|' || lower(title) || '|' || COALESCE(year, 0), $n FROM items WHERE id = ${films[n]} AND id NOT IN (SELECT item FROM watched)".exec()? } }
     let songs: Vec<i64> = [x.id for x in sql"SELECT id FROM songs ORDER BY track, title".query_as<DemoPart>()?]
     for list in [("video", "Rainy Sunday", films, 5u64), ("music", "Late drive", songs, 9u64)] {
         let id = sql"INSERT INTO playlists(person, kind, name) VALUES(1, ${list.0}, ${list.1}) RETURNING id".scalar_opt<i64>()? ?? 0

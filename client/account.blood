@@ -93,6 +93,8 @@ pub struct Account {
 /// A change to the accounts.
 @derive(Eq, Show)
 pub enum Deed {
+    /// Saves a title for later, or takes it off that list.
+    Later { id: i64, yes: bool }
     Password { old: str, new: str }
     /// An empty PIN removes it.
     MyPin { password: str, pin: str }
@@ -288,6 +290,7 @@ pub fn note_of(d: Deed) -> str {
         .NoSecond { .. } => "The second step is off.",
         .AddDevice { .. } => "The new device is signed in.",
         .NewList { name, .. } | .MoreInList { name, .. } => "Added to $name.",
+        .Later { yes, .. } => if yes { "Saved for later." } else { "Not saved for later any more." },
         .HomeVideo { yes, .. } => if yes { "It is now in Photos." } else { "It is now in the library." },
         .AddTv { .. } => "The channels are in TV.",
         .DropTv { .. } => "The channels are removed.",

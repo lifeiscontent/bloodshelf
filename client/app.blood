@@ -76,6 +76,8 @@ pub enum Msg {
     Age { age: i64 }
     /// Puts a video between the photos, or back between the films.
     HomeVideo { id: i64, yes: bool }
+    /// Saves a title for later, or takes it off that list.
+    Later { id: i64, yes: bool }
     See { n: u64 }
     /// The part of a show on the page `Form`.
     Part { n: u64 }
@@ -952,6 +954,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .One { text } => { s.form.one = text.clone() },
         .Two { text } => { s.form.two = text.clone() },
         .Submit => submit(mut s),
+        .Later { id, yes } => {
+            s.deeds.push(.Later { id, yes })
+            s.orders.push(.Deeds)
+        },
         .HomeVideo { id, yes } => {
             s.deeds.push(.HomeVideo { id, yes })
             s.orders.push(.Deeds)
