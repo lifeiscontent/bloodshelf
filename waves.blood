@@ -1,0 +1,153 @@
+/// Opens the sounds of old files that have a simple code for each sample: A-law and µ-law of telephones (ITU G.711), and
+/// the ADPCM of Microsoft, of the IMA and of QuickTime. Each block starts again, thus the decoder keeps nothing.
+namespace bloodshelf
+
+@derive(Copy, Eq, Show)
+priv enum WaveKind { Alaw, Mulaw, Ms, Ima, Ima4 }
+
+/// `block` is the size of one block for all channels.
+@derive(Copy, Eq, Show)
+priv struct OldWave { kind: WaveKind, channels: u64, block: u64 }
+
+priv const IMA_STEPS: [i64; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190,
+    209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500,
+    20350, 22385, 24623, 27086, 29794, 32767,
+]
+priv const IMA_MOVES: [i64; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+priv const MS_STEPS: [i64; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230]
+priv const MS_PAIRS: [(i64, i64); 7] = [(256, 0), (512, -256), (0, 0), (192, 64), (240, 0), (460, -208), (392, -232)]
+
+/// Finds the kind from the number of Windows or from the name of QuickTime.
+priv fn wave_kind(tag: u64) -> Option<WaveKind> {
+    match tag { 2 => .Some(.Ms), 6 => .Some(.Alaw), 7 => .Some(.Mulaw), 0x11 => .Some(.Ima), _ => .None }
+}
+
+priv fn old_wave(t: remux.Track) -> Option<OldWave> {
+    let channels = std.num.max(t.channels.to_u64(), 1)
+    match t.codec_id {
+        "alaw" => return .Some(OldWave { kind: .Alaw, channels, block: channels }),
+        "ulaw" => return .Some(OldWave { kind: .Mulaw, channels, block: channels }),
+        "ima4" => return .Some(OldWave { kind: .Ima4, channels, block: channels * 34 }),
+        _ => {},
+    }
+    old_wave_of(wave_of(wave_format(t))?)
+}
+
+priv fn old_wave_of(w: Wave) -> Option<OldWave> {
+    let kind = wave_kind(w.tag)?
+    let least = match kind { .Ms => w.channels * 7, .Ima => w.channels * 4, _ => 1 }
+    if w.block < least || kind == .Ms && w.channels > 2 { .None } else { .Some(OldWave { kind, channels: w.channels, block: w.block }) }
+}
+
+/// The samples of each channel in `size` bytes.
+fn OldWave.samples(w: OldWave, size: u64) -> u64 {
+    match w.kind {
+        .Alaw | .Mulaw => size / w.channels,
+        .Ima4 => size / w.block * 64,
+        _ => size / w.block * w.in_block(w.block) + w.in_block(size % w.block),
+    }
+}
+
+fn OldWave.in_block(w: OldWave, size: u64) -> u64 {
+    match w.kind {
+        .Ms => if size < w.channels * 7 { 0 } else { (size - w.channels * 7) * 2 / w.channels + 2 },
+        _ => if size < w.channels * 4 { 0 } else { (size - w.channels * 4) / (w.channels * 4) * 8 + 1 },
+    }
+}
+
+priv fn short_of(n: u64) -> i64 { let v = n.to_i64(); if v >= 32768 { v - 65536 } else { v } }
+
+priv fn ima_step(mut level: i64, mut index: i64, code: u64) {
+    let step = IMA_STEPS[index.to_u64()]
+    let change = step >> 3
+    if code & 4 != 0 { change += step }
+    if code & 2 != 0 { change += step >> 1 }
+    if code & 1 != 0 { change += step >> 2 }
+    level = std.num.clamp(if code & 8 != 0 { level - change } else { level + change }, -32768, 32767)
+    index = std.num.clamp(index + IMA_MOVES[code & 7], 0, 88)
+}
+
+/// Decodes one packet. The channels follow each other.
+fn OldWave.decode(w: OldWave, d: [u8]) -> Vec<f32> {
+    let all = w.samples(d.len())
+    let out: Vec<i64> = Vec.filled(all * w.channels, 0)
+    if w.kind == .Alaw || w.kind == .Mulaw {
+        for n in 0..out.len() { out[n] = if w.kind == .Alaw { alaw_level(d[n].to_u64()) } else { mulaw_level(d[n].to_u64()) } }
+    } else {
+        let (at, done): (u64, u64) = (0, 0)
+        while at < d.len() && done < all {
+            let b = d[at..std.num.min(at + w.block, d.len())]
+            match w.kind { .Ms => w.ms_block(b, mut out, done), .Ima => w.ima_block(b, mut out, done), _ => w.ima4_block(b, mut out, done) }
+            at += w.block
+            done = w.samples(at)
+        }
+    }
+    [(v.to_f64() / 32768.0).to_f32() for v in out]
+}
+
+fn OldWave.ms_block(w: OldWave, b: [u8], mut out: Vec<i64>, done: u64) {
+    let c = w.channels
+    let count = w.in_block(b.len())
+    if count == 0 { return }
+    let pairs: Vec<(i64, i64)> = [MS_PAIRS[std.num.min(b[n].to_u64(), 6)] for n in 0..c]
+    let step: Vec<i64> = [short_of(le(b, c + n * 2, 2)) for n in 0..c]
+    let new: Vec<i64> = [short_of(le(b, c * 3 + n * 2, 2)) for n in 0..c]
+    let old: Vec<i64> = [short_of(le(b, c * 5 + n * 2, 2)) for n in 0..c]
+    for n in 0..c { out[done * c + n] = old[n]; out[(done + 1) * c + n] = new[n] }
+    for k in 0..(count - 2) * c {
+        let n = k % c
+        let byte = b[c * 7 + k / 2].to_u64()
+        let code = if k & 1 == 0 { byte >> 4 } else { byte & 15 }
+        let guess = (new[n] * pairs[n].0 + old[n] * pairs[n].1) / 256
+        let level = std.num.clamp(guess + (if code > 7 { code.to_i64() - 16 } else { code.to_i64() }) * step[n], -32768, 32767)
+        old[n] = new[n]
+        new[n] = level
+        step[n] = std.num.clamp(MS_STEPS[code] * step[n] >> 8, 16, 1 << 24)
+        out[(done + 2) * c + k] = level
+    }
+}
+
+fn OldWave.ima_block(w: OldWave, b: [u8], mut out: Vec<i64>, done: u64) {
+    let c = w.channels
+    let count = w.in_block(b.len())
+    if count == 0 { return }
+    for n in 0..c {
+        let (level, index) = (short_of(le(b, n * 4, 2)), std.num.min(b[n * 4 + 2].to_i64(), 88))
+        out[done * c + n] = level
+        for k in 0..count - 1 {
+            // Each channel has four bytes, and then the next channel has four.
+            let byte = b[c * 4 + k / 8 * c * 4 + n * 4 + k % 8 / 2].to_u64()
+            ima_step(mut level, mut index, if k & 1 == 0 { byte & 15 } else { byte >> 4 })
+            out[(done + 1 + k) * c + n] = level
+        }
+    }
+}
+
+fn OldWave.ima4_block(w: OldWave, b: [u8], mut out: Vec<i64>, done: u64) {
+    if b.len() < w.block { return }
+    for n in 0..w.channels {
+        let p = b[n * 34..n * 34 + 34]
+        let head = p[0].to_u64() << 8 | p[1].to_u64()
+        let (level, index) = (short_of(head & 0xff80), std.num.min((head & 127).to_i64(), 88))
+        for k in 0u64..64 {
+            let byte = p[2 + k / 2].to_u64()
+            ima_step(mut level, mut index, if k & 1 == 0 { byte & 15 } else { byte >> 4 })
+            out[(done + k) * w.channels + n] = level
+        }
+    }
+}
+
+priv fn alaw_level(code: u64) -> i64 {
+    let c = code ^ 0x55
+    let (power, rest) = (c >> 4 & 7, c & 15)
+    let size = if power == 0 { rest * 16 + 8 } else { rest * 16 + 264 << power - 1 }
+    if c & 128 != 0 { size.to_i64() } else { -size.to_i64() }
+}
+
+priv fn mulaw_level(code: u64) -> i64 {
+    let c = code ^ 0xff
+    let size = ((c & 15) * 8 + 132 << (c >> 4 & 7)).to_i64() - 132
+    if c & 128 != 0 { -size } else { size }
+}

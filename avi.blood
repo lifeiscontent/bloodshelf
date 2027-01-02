@@ -239,6 +239,7 @@ priv fn wave_entry(w: Wave, format: [u8]) -> Vec<u8> {
         3 => sound_entry("fl32", w.channels, w.bits, w.rate, []),
         0xff => sound_entry("mp4a", w.channels, 16, w.rate, [mpeg_box(0x40, false, more)]),
         0x160 | 0x161 => sound_entry("wma ", w.channels, 16, w.rate, [mp4_box("wfex", [format.to_vec()])]),
+        2 | 6 | 7 | 0x11 => sound_entry("wave", w.channels, 16, w.rate, [mp4_box("wfex", [format.to_vec()])]),
         _ => sound_entry("none", w.channels, 16, w.rate, []),
     }
 }
@@ -257,7 +258,7 @@ priv fn time_wave(mut t: Tape, w: Wave, format: [u8], blocks: [Clip], is_timed: 
         lengths.push(if head is .Some(h) {
             let first = t.bytes(strip.runs[run_at(strip.runs, c.from)].at + c.from - strip.runs[run_at(strip.runs, c.from)].from, 1)?
             (h.frames(first) * h.frame).to_i64()
-        } else if w.tag == 1 || w.tag == 3 { (c.size / w.block).to_i64() } else { 1024 })
+        } else if w.tag == 1 || w.tag == 3 { (c.size / w.block).to_i64() } else if old_wave_of(w) is .Some(old) { old.samples(c.size).to_i64() } else { 1024 })
     }
     if clips.is_empty() { return }
     let now = clips[0].at

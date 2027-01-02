@@ -4,13 +4,13 @@
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm, Flac, Aac, Alac }
+priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm, Old, Flac, Aac, Alac }
 
 /// The `WAVEFORMATEX` of a track. MKV calls such a track `A_MS/ACM`. The index of an old file has it in the box `wfex`.
 priv fn wave_format(t: remux.Track) -> Vec<u8> {
     if t.codec_id == "A_MS/ACM" { return t.codec_private.clone() }
     let .Some(entry) = t.sample_entry else { return [] }
-    if t.codec_id != "wma " || entry.len() <= 36 { return [] }
+    if t.codec_id != "wma " && t.codec_id != "wave" || entry.len() <= 36 { return [] }
     let found: Option<Option<Mp4Box>> = try find_box(entry, 36, entry.len(), 0x77666578)
     if (found ?? .None) is .Some(b) { entry[b.body..b.end].to_vec() } else { [] }
 }
@@ -27,7 +27,7 @@ priv fn sound_codec(t: remux.Track) -> Option<SoundCodec> {
         .Flac => if flac_format(t).is_some() { .Some(.Flac) } else { .None },
         .Aac => if aac_core(t.codec_private).is_some() { .Some(.Aac) } else { .None },
         .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); if f.is_some() { .Some(.Alac) } else { .None } },
-        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else { .None }, _ => .None },
+        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else if old_wave(t).is_some() { .Some(.Old) } else { .None }, _ => if old_wave(t).is_some() { .Some(.Old) } else { .None } },
     }
 }
 
@@ -43,7 +43,7 @@ priv fn aac_core(d: [u8]) -> Option<(u64, u64)> {
 
 /// The name of the codec for the catalogue and for the player.
 priv fn sound_codec_name(t: remux.Track) -> str {
-    match sound_codec(t) { .Some(.Mp2) => "mp2", .Some(.Pcm) => "pcm", .Some(.Wma) => "wma", _ => codec_label(t) }
+    match sound_codec(t) { .Some(.Mp2) => "mp2", .Some(.Pcm) => "pcm", .Some(.Wma) => "wma", .Some(.Old) => if old_wave(t) is .Some(w) { match w.kind { .Alaw => "alaw", .Mulaw => "ulaw", _ => "adpcm" } } else { "" }, _ => codec_label(t) }
 }
 
 /// The samples of sound that the decoder needs before its sound is correct.
@@ -60,13 +60,13 @@ priv fn early_samples(c: SoundCodec, rate: u64) -> i64 {
         .Vorbis => 2 * 8192,
         // A frame can start in the packet before. A packet has up to 15 frames.
         .Wma => 16 * 2048,
-        .Pcm | .Flac | .Alac => 0,
+        .Pcm | .Old | .Flac | .Alac => 0,
         .Aac => 2048,
     }
 }
 
 /// A packet starts at a multiple of this number of samples.
-priv fn grid_of(c: SoundCodec, length: i64) -> i64 { match c { .Opus => 120, .Vorbis => 64, .Pcm | .Flac | .Wma => 1, _ => length } }
+priv fn grid_of(c: SoundCodec, length: i64) -> i64 { match c { .Opus => 120, .Vorbis => 64, .Pcm | .Old | .Flac | .Wma => 1, _ => length } }
 
 /// How sound without compression is in the file.
 @derive(Copy)
@@ -150,6 +150,7 @@ priv fn rate_of(t: remux.Track, d: [u8]) -> Option<u64> {
         .Wma => .Some(wma.read_head(wave_format(t))?.rate),
         // The field for the rate of an MP4 file has no room for more than 65535, thus it is zero then.
         .Pcm => .Some(if t.sample_rate > 0u32 { t.sample_rate } else { t.time_base.den }.to_u64()),
+        .Old => .Some(t.sample_rate.to_u64()),
         .Flac => .Some(flac_format(t)?.sample_rate.to_u64()),
         .Aac => .Some(aac_core(t.codec_private)?.0),
         .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); .Some(f?.rate) },
@@ -176,6 +177,7 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8]) -> Option<i64> {
             let head = wma.read_head(wave_format(t))?
             .Some((head.frames(d) * head.frame).to_i64())
         },
+        .Old => .Some(old_wave(t)?.samples(d.len()).to_i64()),
         .Flac => flac_samples(d),
         .Aac => .Some(1024),
         // The decoder tells how long these are.
@@ -183,7 +185,7 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8]) -> Option<i64> {
     }
 }
 
-priv enum Ear { Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 }, Flac(flac.Decoder), Aac { core: (u64, u64), config: Vec<u8>, decoder: Option<aac.Decoder> }, Alac(alac.Decoder) }
+priv enum Ear { Old(OldWave), Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 }, Flac(flac.Decoder), Aac { core: (u64, u64), config: Vec<u8>, decoder: Option<aac.Decoder> }, Alac(alac.Decoder) }
 
 priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
     match c {
@@ -209,6 +211,10 @@ priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
         .Pcm => {
             let .Some(kind) = pcm_kind(t) else { fail bad_sound("the server does not know this sound") }
             .Pcm { kind, channels: std.num.max(t.channels.to_u64(), 1) }
+        },
+        .Old => {
+            let .Some(w) = old_wave(t) else { fail bad_sound("the header is damaged") }
+            .Old(w)
         },
         .Flac => {
             let .Some(decoder) = open_flac(t) else { fail bad_sound("the header is damaged") }
@@ -401,6 +407,7 @@ fn Ear.hear(move e: Ear, d: [u8], wide: bool = false) -> (Ear, Vec<f32>) fails {
             (.Wma { decoder: move x, channels }, to_speakers(wide, sound, 4, channels))
         },
         .Pcm { kind, channels } => (.Pcm { kind, channels }, to_speakers(wide, if kind.pairs { dvd_samples(d, kind, channels) } else { pcm_samples(d, kind) }, if channels <= 8 { vorbis.channel_mask(channels) } else { 0 }, channels)),
+        .Old(w) => (.Old(w), to_speakers(wide, w.decode(d), if w.channels <= 8 { vorbis.channel_mask(w.channels) } else { 0 }, w.channels)),
         .Flac(mine) => {
             let x = move mine
             let out: Vec<u8> = []
