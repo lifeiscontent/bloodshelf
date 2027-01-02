@@ -36,7 +36,6 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         draw_credits(mut v, s, i, size)
         if show.is_none() { draw_chapters(mut v, s, i, size) }
         if show is .Some(x) { draw_episodes(mut v, s, x, size) } else if !i.home { draw_beside(mut v, s, i, size) }
-        if phone && is_owner(s) { v.row("fix-place", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => owner_buttons(mut v, i, true) } }
         if about_of(s, id).from_tmdb {
             v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
         }
@@ -46,49 +45,84 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
 
 priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size: ui.Size) {
     let phone = is_phone(size)
+    // An upright tablet has no space for all the words.
+    let brief = size.w < 960.0
     let high = button_height(s, size)
     v.col("actions", ui.Box { gap: 8.0, pad: insets(0.0, 20.0, 0.0, 0.0) }) { mut v =>
         if phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Fill, high, .Play { id: play.id, fresh: false }) }
         v.row("row", ui.Box { gap: 8.0 }) { mut v =>
             if !phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Hug, high, .Play { id: play.id, fresh: false }) }
-            // A phone has no space for the words of these buttons.
-            if play.resume_ms > 0 { if phone { icon_button(mut v, "again", "Start over", "arrow.counterclockwise", high, VEIL, .Play { id: play.id, fresh: true }) } else { button_as(mut v, "again", "", "Start over", .Other, .Hug, high, .Play { id: play.id, fresh: true }) } }
             if s.account.role != "guest" && !s.away {
                 let (word, viewing) = match viewing_of(s, i.id) { .Some(w) => (join_word(w), w.id), .None => ("Watch together", 0i64) }
-                if phone && play.resume_ms > 0 { icon_button(mut v, "together", word, "person.2.fill", high, if viewing != 0 { PINK } else { VEIL }, .Watch { id: play.id, viewing }) }
-                else { button_as(mut v, "together", "person.2.fill", if phone && viewing == 0 { "Together" } else { word }, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing }) }
+                button_as(mut v, "together", "person.2.fill", if phone && viewing == 0 { "Together" } else { word }, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing })
             }
             let show = i.season.is_some()
             if can_download(s) || download_of(s, i.id).is_some() || show {
                 let (word, get) = (download_word(s, i, show), download_msg(s, i.id, show))
-                if phone { icon_button(mut v, "download", word, if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, high, VEIL, move get) } else { button_as(mut v, "download", if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, word, .Other, .Hug, high, move get) }
+                if brief { icon_button(mut v, "download", word, if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, high, VEIL, move get) } else { button_as(mut v, "download", if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, word, .Other, .Hug, high, move get) }
             }
-            if s.away { return }
-            if can_cast(s) { let cast: Msg = .Ask { ask: .Cast { id: play.id } }; if phone { icon_button(mut v, "cast", "Play on a TV", "tv", high, VEIL, move cast) } else { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, move cast) } }
-            if s.account.role != "guest" && !play.home { let words: Msg = .Ask { ask: .Words { id: play.id } }; if phone { icon_button(mut v, "words", "Find subtitles", "captions.bubble", high, VEIL, move words) } else { button_as(mut v, "words", "captions.bubble", "Find subtitles", .Other, .Hug, high, move words) } }
-            let keep: Msg = .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } }
-            if phone { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
+            if !s.away {
+                if can_cast(s) { let cast: Msg = .Ask { ask: .Cast { id: play.id } }; if brief { icon_button(mut v, "cast", "Play on a TV", "tv", high, VEIL, move cast) } else { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, move cast) } }
+                let keep: Msg = .Ask { ask: .Keep { what: if show { .Show { id: i.id } } else { .Video { id: i.id } } } }
+                if brief { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
+            }
+            if rare_deeds(s, i, play).len() > 0 { icon_button(mut v, "others", "More", "ellipsis", high, VEIL, .Menu { open: .More }) }
         }
-        if is_owner(s) && !phone { owner_buttons(mut v, i, false) }
     }
 }
 
-/// What only the owner can do. These buttons are smaller than the ones for everybody.
-priv fn owner_buttons(mut v: ui.View<Msg>, i: Item, phone: bool) {
-    // A phone has no space for all of them in one line.
-    v.col("owner", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-        v.row("words", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-            if !i.home { button(mut v, "fix", "Wrong title?", .Small, .Fix { id: i.id }) }
-            button(mut v, "age", age_word(i), .Small, .Ask { ask: .Age { id: i.id } })
-            if !phone { last_buttons(mut v, i) }
-        }
-        if phone { v.row("more", ui.Box { w: .Hug, gap: 6.0 }) { mut v => last_buttons(mut v, i) } }
-    }
+/// What a person seldom does with a title. The last ones are only for the owner.
+priv fn rare_deeds(s: State, i: Item, play: Item) -> Vec<(str, Msg)> {
+    let out: Vec<(str, Msg)> = []
+    if play.resume_ms > 0 { out.push(("Start over", .Play { id: play.id, fresh: true })) }
+    if s.account.role != "guest" && !s.away && !play.home { out.push(("Find subtitles", .Ask { ask: .Words { id: play.id } })) }
+    if !is_owner(s) { return out }
+    if !i.home { out.push(("Wrong title?", .Fix { id: i.id })) }
+    out.push((age_word(i), .Ask { ask: .Age { id: i.id } }))
+    if i.season.is_none() { out.push((if i.home { "Not a home video" } else { "Home video" }, .HomeVideo { id: i.id, yes: !i.home })) }
+    out.push(("Remove", .Ask { ask: .Discard { id: i.id } }))
+    out
 }
 
-priv fn last_buttons(mut v: ui.View<Msg>, i: Item) {
-    if i.season.is_none() { button(mut v, "home", if i.home { "Not a home video" } else { "Home video" }, .Small, .HomeVideo { id: i.id, yes: !i.home }) }
-    button(mut v, "remove", "Remove", .Small, .Ask { ask: .Discard { id: i.id } })
+/// The film or the show on the page on top.
+priv fn title_on_top(s: State) -> Option<i64> {
+    if s.pages.is_empty() { return .None }
+    match s.pages[s.pages.len() - 1] { .Details { id } | .Show { id } => .Some(id), _ => .None }
+}
+
+/// The button `More` of the page on top.
+priv fn more_place(s: State) -> ui.Id {
+    let .Some(id) = title_on_top(s) else { return ui.Id.none() }
+    let page = details_place(s, id)
+    let above = if is_phone(s.size) { page.child("more") } else { page.child("lead").child("front") }
+    above.child("actions").child("row").child("others")
+}
+
+priv fn draw_more(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let .Some(id) = title_on_top(s) else { return }
+    let .Some(i) = find_item(s.home, id) else { return }
+    let deeds = rare_deeds(s, i, if i.season.is_some() && find_show(s.home, id) is .Some(x) { next_of(s.home, x) } else { i.clone() })
+    let high: f32 = if is_phone(size) || s.touch { 44.0 } else { 34.0 }
+    let (wide, tall) = (208.0f32, high * deeds.len().to_f32() + 10.0)
+    let left = std.f32.max(std.f32.min(s.menu_at.x, size.w - side_of(size) - wide), 0.0)
+    let below = s.menu_at.y + s.menu_at.h + 6.0
+    let top = if below + tall <= size.h - foot(s) - 8.0 { below } else { std.f32.max(s.menu_at.y - tall - 6.0, 0.0) }
+    v.stack("more-place", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(CLEAR) }), ..ui.Box.fill() }) { mut v =>
+        v.on_click(.Menu { open: .More })
+        v.row("place", ui.Box { pad: insets(left, top, 0.0, 0.0) }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 12.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
+            v.col("menu", ui.Box { w: .Fixed { pt: wide }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+                for n in 0..deeds.len() {
+                    let line = v.style(ui.Style { overlay: true, blocks_input: false, radius: 7.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+                    v.row_at("deed", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: line }) { mut v =>
+                        v.on_click(deeds[n].1.clone())
+                        v.describe_label(deeds[n].0)
+                        write(mut v, "name", deeds[n].0, face(MEDIUM, 14.0), INK)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A label, and names that each lead to more works. The names go to a new line when there is no space.

@@ -389,6 +389,10 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     s.size = size
     fit_photos(mut s)
     if forget_told(mut s) { w.invalidate() }
+    if s.menu == .More && w.rect_of(more_place(s)) is .Some(at) && at != s.menu_at {
+        s.menu_at = at
+        w.invalidate()
+    }
     if size == was && std.f32.abs(wall_at - s.wall_at) < 160.0 { return }
     s.wall_at = wall_at
     w.invalidate()

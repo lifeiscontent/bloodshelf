@@ -28,6 +28,7 @@
 /// only with a stand-in for OpenSubtitles.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
+/// With `SHOTS_TOUR`, it goes to each main page. Use it with `bloodshelf --demo` to examine the design.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
 
@@ -503,6 +504,34 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.0, text: "toy" },
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/search.png", text: " x" },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/search-none.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_TOUR") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/tour-tonight.png", msg: .Some(.Down { by: 1 }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Along { by: 2 }) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/tour-shelf.png", msg: .Some(.Library) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/tour-library.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/tour-show.png", msg: .Some(.Menu { open: .More }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tour-show-more.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/tour-film.png", msg: .Some(.Menu { open: .More }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/tour-film-more.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Wake) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/tour-player.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Playlist { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tour-playlist.png", msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 2.5, shot: "$dir/tour-music.png", msg: .Some(.Record { id: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/tour-album.png", msg: .Some(.Listen { id: 1, n: 0, mix: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/tour-listening.png", msg: .Some(.Silence) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Photos) },
+                bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/tour-photos.png", msg: .Some(.View { set: 0, n: 3, slides: false }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tour-photo.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Library) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Find) },
+                bloodshelf_mac.Step { seconds: 1.0, text: "la" },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/tour-search.png", msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/tour-people.png" },
             ][0..] { script.push(step.clone()) }
         } else { for step in [
             bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/home.png", msg: .Some(.OpenShow { id: show ?? 0 }) },

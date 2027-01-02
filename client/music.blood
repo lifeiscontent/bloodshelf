@@ -299,7 +299,7 @@ priv fn lists_here(s: State) -> Vec<u64> {
     [n for n in 0..s.lists.len() if !s.lists[n].video && contains_fold(s.lists[n].name, s.music_text.trim())]
 }
 
-priv fn covers_grid(s: State, size: ui.Size) -> Grid { grid_with(s.records.len(), size.w, size.h, s.wall_at - lists_high(s, size, lists_here(s).len(), 1.0), 1.0) }
+priv fn covers_grid(s: State, size: ui.Size) -> Grid { grid_with(s.records.len(), size.w, size.h, s.wall_at - lists_high(size, lists_here(s).len()), 1.0) }
 
 /// The facts of an album: its year, its songs and its length.
 priv fn facts_of_record(r: Record) -> Vec<str> {
@@ -367,12 +367,7 @@ priv fn draw_music(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.music.is_empty() { "There is no music here." } else { "No music has that name." }, face(REGULAR, 15.0), QUIET) }
         }
         let lists = lists_here(s)
-        if lists.len() > 0 {
-            v.row("lists-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Playlists", face(BOLD, 16.0), INK) }
-            for y in 0..(lists.len() + g.columns - 1) / g.columns {
-                v.row_at("lists", y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v => for x in 0..g.columns { let at = y * g.columns + x; if at < lists.len() { list_card(mut v, s, x, s.lists[lists[at]], g.card) } } }
-            }
-        }
+        draw_lists(mut v, s, lists, size)
         // In a small library, all the albums are already on the screen.
         if s.lately.len() > 0 && s.records.len() > g.columns {
             v.row("lately-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Heard lately", face(BOLD, 16.0), INK) }

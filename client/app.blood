@@ -6,7 +6,13 @@ namespace bloodshelf_client
 pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Remote, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
 
 @derive(Copy, Eq, Show)
-pub enum Menu { None, Genre, Sort }
+pub enum Menu {
+    None
+    Genre
+    Sort
+    /// What a person seldom does with the film or the show on the page.
+    More
+}
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -357,6 +363,8 @@ pub struct State {
     /// The person moved down the page of a film, thus the bar at the top needs a ground.
     pub low: bool = false,
     pub menu: Menu = .None,
+    /// The button that opened the menu `More`, in the window.
+    pub menu_at: ui.Rect = .{ x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
     /// The open walls, the top one last.
     pub walls: Vec<Wall> = [],
     /// The number of walls that the person opened. Each wall gets a different key.
@@ -521,9 +529,14 @@ priv fn facts_of_show(s: Series) -> Vec<str> {
     let last: i64 = -1
     for e in s.episodes { if (e.season ?? 0) != last { last = e.season ?? 0; seasons += 1 } }
     let out: Vec<str> = []
+    let first = s.episodes[0]
+    if first.year is .Some(y) { out.push("$y") }
     if seasons > 1 { out.push("$seasons seasons") }
     out.push(if s.episodes.len() == 1 { "1 episode" } else { "${s.episodes.len()} episodes" })
-    if s.episodes[0].genres.len() > 0 { out.push(s.episodes[0].genres.clone()) }
+    let genres = genres_of(first)
+    if genres.len() > 2 { genres.truncate(2) }
+    if genres.len() > 0 { out.push(std.text.join(genres, ", ")) }
+    if first.age >= 0 { out.push("${first.age}+") }
     out
 }
 
@@ -532,7 +545,9 @@ pub fn clock_text(seconds: f64) -> str {
     if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
 }
 
+/// How much of a video the person watched, from 0 to 1.
 priv fn seen_of(i: Item) -> f32 {
+    if i.finished { return 1.0 }
     if i.duration_ms <= 0 { return 0.0 }
     std.f32.clamp(i.position_ms.to_f32() / i.duration_ms.to_f32(), 0.0, 1.0)
 }
@@ -563,7 +578,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
             },
             .Wall { n } => {
                 if top_wall(s) == .Some(n) {
-                    let g = grid_of(s.works.len(), s.size.w, s.size.h, s.wall_at - lists_high(s, s.size, video_lists(s).len(), 1.5))
+                    let g = grid_of(s.works.len(), s.size.w, s.size.h, s.wall_at - lists_high(s.size, video_lists(s).len()))
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
@@ -707,6 +722,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.menu == .More && !(msg is .Menu { .. } | .Back) { s.menu = .None }
     match msg {
         .Open { id } => open_page(mut s, .Details { id }),
         .OpenShow { id } => open_page(mut s, .Show { id }),
@@ -1274,7 +1290,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         draw_bar(mut v, s, size, page)
         if page.is_none() { draw_away(mut v, s, size) }
         draw_told(mut v, s)
-        if s.menu != .None { draw_menu(mut v, s, size) }
+        if s.menu == .More { draw_more(mut v, s, size) } else if s.menu != .None { draw_menu(mut v, s, size) }
         if page.is_some() { v.key(.Escape, ui.Mods {}, if s.menu == .None { .Back } else { .Menu { open: s.menu } }) }
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Find)

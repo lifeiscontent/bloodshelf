@@ -164,11 +164,36 @@ priv fn covers_of(l: List) -> Vec<(i64, str)> {
     out
 }
 
-/// The height of the playlists above the albums or the posters. `tall` is the same as for the grid.
-priv fn lists_high(s: State, size: ui.Size, count: u64, tall: f32) -> f32 {
+/// The height of a card of a playlist, and of its picture.
+priv const LIST_CARD: f32 = 82.0
+priv const LIST_COVER: f32 = 66.0
+
+/// The cards of the playlists in one row, and how wide they are.
+priv fn list_columns(size: ui.Size) -> (u64, f32) {
+    let (gap, room) = (gap_of(size.w), size.w - side_of(size) * 2.0)
+    let columns = std.num.max(((room + gap) / (250.0 + gap)).to_u64(), 1)
+    (columns, (room - gap * (columns - 1).to_f32()) / columns.to_f32())
+}
+
+/// The height of the playlists above the albums or the posters.
+priv fn lists_high(size: ui.Size, count: u64) -> f32 {
     if count == 0 { return 0.0 }
-    let g = grid_with(count, size.w, size.h, 0.0, tall)
-    g.rows.to_f32() * (g.card * tall + UNDER) + 60.0
+    let columns = list_columns(size).0
+    ((count + columns - 1) / columns).to_f32() * (LIST_CARD + gap_of(size.w)) + 72.0
+}
+
+/// The playlists above the albums or the posters. `lists` has their places in the state.
+priv fn draw_lists(mut v: ui.View<Msg>, s: State, lists: [u64], size: ui.Size) {
+    if lists.is_empty() { return }
+    let (columns, wide) = list_columns(size)
+    let side = side_of(size)
+    v.row("lists-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Playlists", face(BOLD, 16.0), INK) }
+    for y in 0..(lists.len() + columns - 1) / columns {
+        v.row_at("lists", y, ui.Box { h: .Fixed { pt: LIST_CARD + gap_of(size.w) }, gap: gap_of(size.w), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            for x in 0..columns { let at = y * columns + x; if at < lists.len() { list_card(mut v, s, x, s.lists[lists[at]], wide) } }
+        }
+    }
+    v.spacer("lists-end", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
 }
 
 /// The posters of a playlist with videos: four, or only the first one.
@@ -267,16 +292,16 @@ priv fn list_count(l: List) -> str {
 }
 
 priv fn list_card(mut v: ui.View<Msg>, s: State, n: u64, l: List, w: f32) {
-    let hover = v.is_hovered(v.id_at("list", n))
-    let key = "lift-list-$n"
-    let up = v.spring(key, if hover { 1.0 } else { 0.0 }, motion.SNAP)
-    v.col_at("list", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    v.row_at("list", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LIST_CARD }, align: .Center, gap: 14.0, pad: ui.Insets.all((LIST_CARD - LIST_COVER) / 2.0), style: st }) { mut v =>
         v.on_click(.Playlist { id: l.id })
         v.describe_label("Playlist ${l.name}")
-        list_cover(mut v, s, "cover", l, w)
-        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
-        line_of(mut v, "name", l.name, w, face(BOLD, 14.0), INK)
-        line_of(mut v, "under", list_count(l), w, face(REGULAR, 13.0), QUIET)
+        let wide = if l.video { LIST_COVER / 1.5 } else { LIST_COVER }
+        list_cover(mut v, s, "cover", l, wide)
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            line_of(mut v, "name", l.name, w - wide - 38.0, face(BOLD, 15.0), INK)
+            line_of(mut v, "under", list_count(l), w - wide - 38.0, face(REGULAR, 13.5), QUIET)
+        }
     }
 }
 

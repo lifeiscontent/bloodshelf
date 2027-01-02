@@ -85,3 +85,9 @@ test "a cut text keeps to its room" {
     assert fit("Tides", 10.0) == "Tides"
     assert fit("The Lighthouse Keepers", 6.0) == "The Light…"
 }
+
+test "the first line keeps the place of an episode, and the longest name goes away" {
+    let facts: Vec<str> = ["Season 1, episode 2", "People Who Are Awake", "30 min left", "13+"]
+    assert facts_that_fit(facts.clone(), 99.0).len() == 4
+    assert std.text.join(facts_that_fit(move facts, 25.0), "|") == "Season 1, episode 2|30 min left|13+"
+}

@@ -83,7 +83,7 @@ priv fn stage_words(mut v: ui.View<Msg>, name: str, facts: Vec<str>, plot: str, 
     let wide = std.f32.min(size.w - side_of(size) * 2.0, if long { 660.0 } else { 620.0 })
     title(mut v, name, big, wide)
     v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-    facts_line(mut v, facts, 14.0, QUIET)
+    facts_line(mut v, facts_that_fit(facts.clone(), (size.w - side_of(size) * 2.0) / 14.0), 14.0, QUIET)
     v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
     v.col("plot", ui.Box { w: .Fixed { pt: std.f32.min(wide, 560.0) } }) { mut v => if plot.len() > 0 { prose(mut v, "text", plot, 15.0, TEXT) } }
 }

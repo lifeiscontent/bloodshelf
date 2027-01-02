@@ -137,6 +137,8 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 
 ## The apps
 
+![The iPhone app: the first page, a show and the library](docs/images/phone.jpg)
+
 ```
 sh scripts/bundle-mac.sh DIRECTORY      makes Bloodshelf.app for the Mac
 sh scripts/bundle-ios.sh DIRECTORY      makes Bloodshelf.app for the simulators of iPhone and iPad

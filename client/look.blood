@@ -53,6 +53,21 @@ priv fn title(mut v: ui.View<Msg>, text: str, size: f32, wide: f32) {
     v.col("title", ui.Box { w: .Fixed { pt: wide } }) { mut v => for n in 0..lines.len() { v.row_ix(n, ui.Box { h: .Fixed { pt: std.f32.round(size * 1.2) }, align: .Center }) { mut v => write(mut v, "line", lines[n], font, INK) } } }
 }
 
+/// The facts that have space in one line. The first one stays, and the longest ones go away first.
+priv fn facts_that_fit(move all: Vec<str>, room: f32) -> Vec<str> {
+    loop {
+        let (sum, most, at) = (0.0f32, 0.0f32, 0u64)
+        for n in 0..all.len() {
+            let w: f32 = 1.0
+            for c in all[n].chars() { w += letter_wide(c) }
+            sum += w
+            if n > 0 && w > most { most = w; at = n }
+        }
+        if sum <= room || at == 0 { return all }
+        all = [all[n].clone() for n in 0..all.len() if n != at]
+    }
+}
+
 /// Short facts in one line, with space between them.
 priv fn facts_line(mut v: ui.View<Msg>, facts: Vec<str>, size: f32, color: ui.Color) {
     v.row("facts", ui.Box { gap: 14.0 }) { mut v => for n in 0..facts.len() { let key = "fact-$n"; write(mut v, key, facts[n], face(MEDIUM, size), color) } }
@@ -187,14 +202,23 @@ priv fn blank_shelf(mut v: ui.View<Msg>, size: ui.Size) {
     }
 }
 
-/// The line at the lower end of a picture shows how much of the film the person watched.
+/// The line at the lower end of a picture shows how much of the film the person watched. A finished film has a mark.
 priv fn progress(mut v: ui.View<Msg>, w: f32, level: f32) {
-    if level <= 0.0 || level >= 1.0 { return }
+    if level >= 1.0 { finished(mut v, w); return }
+    if level <= 0.0 { return }
     v.col("progress", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
         v.canvas("line", ui.Size { w, h: 3.0 }, { mut c, _t =>
             c.line(.{ x: 0.0, y: 1.5 }, .{ x: w, y: 1.5 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(0, 0, 0, 0.6), width: 3.0 })
             c.line(.{ x: 0.0, y: 1.5 }, .{ x: w * level, y: 1.5 }, ui.canvas.StrokeStyle { ink: PINK, width: 3.0 })
         })
+    }
+}
+
+priv fn finished(mut v: ui.View<Msg>, w: f32) {
+    let (size, edge) = if w < 130.0 { (20.0f32, 6.0f32) } else { (24.0f32, 8.0f32) }
+    v.col("finished", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(edge), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x111012, 0.8)), radius: size / 2.0 })
+        v.row("round", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "checkmark", size * 0.45, INK) }
     }
 }
 
