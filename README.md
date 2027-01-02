@@ -98,7 +98,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - The players on the Mac, the iPhone and the iPad have the button for AirPlay.
 - The media keys and the panel "Now Playing" of the Mac control films, channels and music.
 - In the apps, the page of a film has a picture of each chapter. A click starts the film there.
-- The player of the Mac app finds more subtitles while the film waits, and shows them at once.
+- The players of the Mac app and the web app find more subtitles during a film, and show them at once.
 - The Mac app shows the chapters on the line of the time. The keys up and down go to the next and the previous chapter, and `S` skips.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus, Vorbis or FLAC, WMA files (versions 1 and 2), WavPack, Monkey's Audio (version 3.80 and later), True Audio, Musepack (versions 7 and 8), Shorten, MKA, the DSF and DFF files of an SACD, and files with only Dolby Digital, DTS or MP2 packets as AAC. Audiobooks (M4B) are also music files. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.
@@ -106,7 +106,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
 - It records a program, or each new episode of a series. It does not record an episode again that it has.
-- The apps find subtitles at OpenSubtitles.com in 43 languages. Those that a person made for the same file come first. The server puts them next to the video. The owner gives a free key from OpenSubtitles in “Other services”. OpenSubtitles receives the title, the year and a number that the server makes from the file. The web app cannot do this yet.
+- It finds subtitles at OpenSubtitles.com in 43 languages. Those that a person made for the same file come first. The server puts them next to the video. The owner gives a free key from OpenSubtitles in “Other services”. OpenSubtitles receives the title, the year and a number that the server makes from the file.
 - It shows subtitles, and lets you choose the language of the sound. The apps also show subtitles that are pictures: those of Blu-ray discs, DVDs and TV, in the video file or next to it (`.sup`, `.idx` with `.sub`).
 - It finds new and removed files while it runs.
 - The server inside the Mac app can go on when you close the app, and start when you log in. Choose "Keep the server on" on your page.
@@ -132,12 +132,12 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 
 ## What it cannot do yet
 
-- The web app has no live TV and no playlists. It plays one song at a time: you start the next song yourself. The keys for media on the keyboard of a Mac do not work yet.
+- The web app plays one song at a time: you start the next song yourself. In a playlist of films, you also start the next film. The keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
-- In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
+- In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files and live TV. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
 - It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
 - A browser does not show the subtitles that are pictures. On an iPhone or iPad, they are not in the small picture above other apps or on a TV with AirPlay.
-- A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original.
+- A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original, and a channel that sends interlaced H.264 has no smaller quality.
 
 ## Tests
 

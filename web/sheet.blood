@@ -14,6 +14,8 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
             if about.len() > 0 { v.p(class: "plot") { v => v.text(about) } }
             v.div(class: "actions") { v =>
                 draw_play(at, mut v)
+                v.button("keep", "Add to playlist", .Open(.Keep { name: i.title.clone(), kind: "video", parts: if show is .Some(x) { [e.id for e in x.episodes] } else { [i.id] } }), class: "plain")
+                if show.is_none() && s.me.role != "guest" { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) }), class: "plain") }
                 if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Wrong title?") }
                     v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }), class: "plain")
                     v.button("remove", "Remove", .Open(.Discard { name: i.title.clone(), parts: parts_of(i, show) }), class: "plain") }
@@ -140,9 +142,11 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
     let .Some(i) = find_item(h, id) else { v.main(class: "watch") { v => draw_lost(mut v) }; return }
     v.main(key: "watch", class: "watch") { v =>
         v.header { v =>
-            v.link(address_of(if i.season is .Some(_) { .Show(i.id) } else { .Film(i.id) }), class: "small") { v => draw_icon(mut v, LEFT); v.text("Back") }
+            v.link(address_of(if s.list != 0 { .Playlist(s.list) } else if i.season is .Some(_) { .Show(i.id) } else { .Film(i.id) }), class: "small") { v => draw_icon(mut v, LEFT); v.text("Back") }
             v.h1 { v => v.text(name_of(i)) }
-            if next_of(h, id) is .Some(n) { v.link(address_of(.Watch(n.id)), class: "small") { v => v.text("Next episode") } }
+            if s.me.role != "guest" { v.button("words", "Find subtitles", .Open(.Words { item: id, name: name_of(i) }), class: "small") }
+            if next_in_list(s, h, id) is .Some(n) { v.link(address_of(.Watch(n.id)), class: "small") { v => v.text("Next: ${name_of(n)}") } }
+            else if s.list == 0 && next_of(h, id) is .Some(n) { v.link(address_of(.Watch(n.id)), class: "small") { v => v.text("Next episode") } }
         }
         let key = "v$id"; v.el("video", key: key, label: name_of(i)) { v =>
             v.attr("controls", "")
@@ -157,7 +161,8 @@ pub fn draw_watch(s: State, id: i64, mut v: web.View<Msg>) {
                     v.attr("kind", "subtitles")
                     v.attr("src", "/media/$id/subtitles/${t.id}")
                     if t.language.len() > 0 { v.attr("srclang", t.language) }
-                    v.attr("label", if t.title.len() > 0 { t.title.clone() } else if t.language.len() > 0 { t.language.clone() } else { "Subtitles" })
+                    v.attr("label", t.name)
+                    if t.id == s.fresh { v.attr("default", "") }
                 }
             }
         }
@@ -171,5 +176,7 @@ pub fn draw_sources(i: Item, start: str, mut v: web.View<Msg>) {
     if i.hdr { v.el("source") { v => v.attr("src", "/media/${i.id}/film.m3u8$start"); v.attr("type", "application/vnd.apple.mpegurl"); v.attr("media", "(dynamic-range: high)") } }
     let list = if i.hdr { "/media/${i.id}/film.m3u8?screen=sdr$start" } else { "/media/${i.id}/film.m3u8$start" }
     v.el("source") { v => v.attr("src", list); v.attr("type", "application/vnd.apple.mpegurl") }
+    // A Chrome without HEVC goes on to this one, which has only H.264.
+    if !i.hdr { v.el("source") { v => v.attr("src", "/media/${i.id}/film.m3u8?screen=sdr$start"); v.attr("type", "application/vnd.apple.mpegurl") } }
     if !i.segmented { v.el("source") { v => v.attr("src", "/media/${i.id}$start"); v.attr("type", "video/mp4") } }
 }

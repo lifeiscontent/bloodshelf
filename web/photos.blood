@@ -142,7 +142,7 @@ pub fn draw_photo(s: State, set: i64, id: i64, mut v: web.View<Msg>) {
         v.header { v =>
             v.link(back, class: "small") { v => draw_icon(mut v, LEFT); v.text("Back") }
             v.h1 { v => v.text(if found is .Some(p) { "${day_of(p.taken_at)}, ${hour_of(p.taken_at)}" } else { "" }) }
-            if s.photos.len() > 1 { draw_step("slides", if s.slides { "Stop the slideshow" } else { "Slideshow" }, if s.slides { STOP } else { PLAY }, { => .Slides }, mut v) }
+            if s.photos.len() > 1 { draw_step("slides", if s.slides { "Stop the slideshow" } else { "Slideshow" }, if s.slides { STOP } else { PLAY }, .Slides, mut v) }
             if id > 0 { v.link("/photos/$id", class: "step", label: "Download") { v => v.attr("download", if found is .Some(p) { p.name.clone() } else { "" }); v.attr("title", "Download"); draw_icon(mut v, DOWN) } }
         }
         let .Some(p) = found else {

@@ -39,7 +39,7 @@ pub struct Actor { pub name: str }
 pub struct Details { pub plot: str = "", pub actors: Vec<Actor> = [], pub makers: str = "", pub from_tmdb: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Subtitle { pub id: str, pub language: str, pub title: str, pub pictures: bool }
+pub struct Subtitle { pub id: str, pub language: str, pub name: str, pub pictures: bool }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
@@ -99,6 +99,11 @@ pub enum Route {
     Photo(i64, i64)
     Music
     Record(i64)
+    Playlist(i64)
+    Tv
+    Guide
+    Recordings
+    Channel(i64)
     Account
     Join
     Lost
@@ -118,7 +123,7 @@ pub fn route_of(address: str) -> Route {
     let parts: Vec<str> = [p.clone() for p in path.split("/") if p.len() > 0]
     if parts.len() == 0 { return .Home }
     if parts.len() == 1 {
-        return match parts[0] { "library" => .Library, "films" => .Films, "shows" => .Shows, "photos" => .Photos, "albums" => .Albums, "music" => .Music, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
+        return match parts[0] { "library" => .Library, "films" => .Films, "shows" => .Shows, "photos" => .Photos, "albums" => .Albums, "music" => .Music, "tv" => .Tv, "guide" => .Guide, "recordings" => .Recordings, "account" => .Account, "join" => .Join, "search" => .Search(""), _ => .Lost }
     }
     if parts.len() == 3 && parts[0] == "photo" {
         let set: Option<i64> = try std.num.parse_i64(parts[1])
@@ -136,6 +141,8 @@ pub fn route_of(address: str) -> Route {
         "watch" => if id is .Some(n) { .Watch(n) } else { .Lost },
         "album" => if id is .Some(n) { .Album(n) } else { .Lost },
         "record" => if id is .Some(n) { .Record(n) } else { .Lost },
+        "channel" => if id is .Some(n) { .Channel(n) } else { .Lost },
+        "playlist" => if id is .Some(n) { .Playlist(n) } else { .Lost },
         "fix" => if id is .Some(n) { .Fix(n) } else { .Lost },
         _ => .Lost,
     }
@@ -161,6 +168,11 @@ pub fn address_of(r: Route) -> str {
         .Photo(set, id) => "/photo/$set/$id",
         .Music => "/music",
         .Record(id) => "/record/$id",
+        .Playlist(id) => "/playlist/$id",
+        .Tv => "/tv",
+        .Guide => "/guide",
+        .Recordings => "/recordings",
+        .Channel(id) => "/channel/$id",
         .Account => "/account",
         .Join => "/join",
         .Lost => "/",
@@ -179,6 +191,8 @@ pub struct Props {
     pub state: str = "closed"
     /// The name of this browser for the list of devices, for example `Firefox on Linux`.
     pub device: str = "Browser"
+    /// The language for the first search for subtitles.
+    pub language: str = "en"
 }
 
 @derive(Copy, Eq, Show, web.Wire)
@@ -219,7 +233,24 @@ pub enum Ask {
     ConfirmDevice { code: str, name: str }
     /// The codes for a person without their phone. The server gives them one time.
     Recovery { codes: Vec<str> }
+    /// Asks for the playlist that gets these songs or videos.
+    Keep { name: str, kind: str, parts: Vec<i64> }
+    RenameList { id: i64, name: str }
+    DropList { id: i64, name: str }
+    Words { item: i64, name: str }
+    TmdbKey
+    WordsKey
+    WordsUser
+    Program(TvProgram)
+    /// Asks which episodes of a series the server records.
+    Follow(TvProgram)
+    AddTv
+    DropTv { id: i64, name: str }
 }
+
+/// The keys for other services that the server has. It never shows the keys themselves.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "" }
 
 /// Why the page sent a request.
 @derive(Copy, Eq, Show, web.Wire)
@@ -230,6 +261,7 @@ pub enum Job {
     Devices
     Invites
     Removed
+    Keys
     /// The film or the episodes went away.
     Discarded
     Limits { person: i64 }
@@ -238,6 +270,22 @@ pub enum Job {
     Actor
     Music
     Heard
+    Playlists
+    /// The new order of a playlist is saved.
+    Arranged { id: i64 }
+    /// Something is in a playlist now.
+    Kept
+    /// The playlist is gone.
+    Dropped
+    Tv
+    Guide
+    /// Asks the server to open the channel, and to keep it open.
+    Tune { id: i64 }
+    TvFound
+    /// A change of the channels or the recordings.
+    TvChange
+    Words { item: i64 }
+    GotWords { item: i64, id: i64 }
     Albums
     Photos { set: i64 }
     Matches
@@ -275,6 +323,7 @@ pub struct State {
     pub devices: Vec<Device>
     pub invites: Vec<OpenInvite>
     pub removed: Vec<Removed>
+    pub keys: Option<Keys>
     pub passkeys: Vec<Passkey>
     /// This browser can make and use passkeys.
     pub can_passkey: bool
@@ -286,12 +335,37 @@ pub struct State {
     pub about: i64
     pub details: Details
     pub subtitles: Vec<Subtitle>
+    /// The subtitles that the person just got. The player shows them at once.
+    pub fresh: str
     pub actor_items: Vec<i64>
     pub matches: Vec<Match>
     pub music: Vec<Record>
     pub music_genre: str
     /// The song in the strip at the bottom.
     pub tune: Option<Tune>
+    pub playlists: Vec<Playlist>
+    /// The page of a playlist shows the buttons that change its order.
+    pub arranging: bool
+    /// The order that the server has, or that is on its way there.
+    pub sent: Vec<i64>
+    /// The playlist whose videos play, or 0.
+    pub list: i64
+    pub finds: Finds
+    pub tv: TvHome
+    pub tv_group: str
+    pub tv_found: Vec<TvProgram>
+    /// The programs of the guide, and the time at its left edge. The time 0 is now.
+    pub guide: Vec<TvProgram>
+    pub guide_from: i64
+    /// What the server says about the channel on the page.
+    pub air: Option<Tuning>
+    /// How many times the page asked while all tuners were in use.
+    pub air_tries: u64
+    /// The time of the day in seconds, and the seconds between the local time and UTC.
+    pub now: i64
+    pub zone: i64
+    /// A short message about what the person did.
+    pub told: str
     pub albums: Vec<PhotoAlbum>
     /// The photos of the album `set`, and how many of them the page shows.
     pub photos: Vec<Photo>
@@ -322,7 +396,7 @@ pub struct State {
     pub waits: Vec<Wait>
 }
 
-pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Discarded || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .StartPasskey { .. } || w.job is .Chosen { .. } }) }
+pub fn State.is_busy(s: State) -> bool { s.waits.any({ w => w.job is .Enter || w.job is .Change || w.job is .Discarded || w.job is .Invite || w.job is .Second || w.job is .Recovery || w.job is .Short || w.job is .FindDevice || w.job is .Invited || w.job is .StartPasskey { .. } || w.job is .Chosen { .. } || w.job is .Kept || w.job is .Dropped || w.job is .TvChange || w.job is .GotWords { .. } }) }
 
 pub fn State.is_loading(s: State, job: Job) -> bool { s.waits.any({ w => w.job == job }) }
 

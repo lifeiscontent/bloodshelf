@@ -71,7 +71,7 @@ priv fn page(req: http.Request, state: str) -> http.Response needs { WebApp } {
     let query = std.text.from_utf8_lossy(req.query())
     let place = std.text.from_utf8_lossy(req.path())
     let path = if query.is_empty() { place } else { "$place?$query" }
-    let props = bloodshelf_web.Props { path, state: state.clone(), device: device_name(req.header("user-agent") ?? "") }
+    let props = bloodshelf_web.Props { path, state: state.clone(), device: device_name(req.header("user-agent") ?? ""), language: bloodshelf_web.first_language(req.header("accept-language") ?? "") }
     let head = web.Head {
         title: "Bloodshelf", icon: "/assets/icon.svg", color_scheme: "dark", theme_color: "#111012", noindex: true
         styles: ["/assets/${style_name()}"], preload: app_url
@@ -105,7 +105,7 @@ priv fn add_web_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/assets/{name}", ASSET_ROUTE)?
     b.add(.Get, "/", PAGE_ROUTE)?
     let next = ASSET_ROUTE
-    for path in ["/library", "/films", "/shows", "/search", "/account", "/join", "/photos", "/albums", "/album/{id}", "/photo/{album}/{id}", "/music", "/record/{id}", "/film/{id}", "/show/{id}", "/watch/{id}", "/fix/{id}", "/genre/{name}", "/collection/{name}", "/actor/{name}"] {
+    for path in ["/library", "/films", "/shows", "/search", "/account", "/join", "/photos", "/albums", "/album/{id}", "/photo/{album}/{id}", "/music", "/record/{id}", "/playlist/{id}", "/tv", "/guide", "/recordings", "/channel/{id}", "/film/{id}", "/show/{id}", "/watch/{id}", "/fix/{id}", "/genre/{name}", "/collection/{name}", "/actor/{name}"] {
         next += 1
         b.add(.Get, path, next)?
     }

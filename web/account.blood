@@ -131,7 +131,7 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-        if owner { draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v) }
+        if owner { draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v); draw_tv_sources(s, mut v); draw_services(s, mut v) }
         if s.props.state == "in" { draw_safety(s, mut v) }
     }
 }
@@ -206,6 +206,31 @@ priv fn draw_removed(s: State, mut v: web.View<Msg>) {
             }
         }
     }
+}
+
+/// The services that give pictures, descriptions and subtitles.
+priv fn draw_services(s: State, mut v: web.View<Msg>) {
+    let .Some(k) = s.keys else { return }
+    v.h2 { v => v.text("Other services") }
+    v.ul(class: "list") { v =>
+        v.li(key: "tmdb") { v =>
+            v.div { v =>
+                v.span(class: "name") { v => v.text("TMDB") }
+                v.span(class: "facts") { v => v.text(if k.tmdb { "On. It gives posters, descriptions and actors." } else { "Off. It gives posters, descriptions and actors. You need a free account there." }) }
+            }
+            v.button("key", if k.tmdb { "Change" } else { "Add" }, .Open(.TmdbKey), class: "small", label: "The token for TMDB")
+        }
+        v.li(key: "words") { v =>
+            v.div { v =>
+                v.span(class: "name") { v => v.text("OpenSubtitles") }
+                v.span(class: "facts") { v => v.text(if !k.subtitles { "Off. It gives subtitles in many languages. You need a free account there." } else if k.user.is_empty() { "On, without an account. It gives only a few subtitles in a day." } else { "On, with the account ${k.user}." }) }
+            }
+            if k.subtitles && k.user.is_empty() { v.button("user", "Add account", .Open(.WordsUser), class: "small") }
+            if k.user.len() > 0 { v.button("user", "Remove account", .NoWordsUser, class: "small", disabled: s.is_busy()) }
+            v.button("key", if k.subtitles { "Change" } else { "Add" }, .Open(.WordsKey), class: "small", label: "The key for OpenSubtitles")
+        }
+    }
+    v.p(class: "hint") { v => v.text("This product uses the TMDB API but is not endorsed or certified by TMDB.") }
 }
 
 priv fn left_words(seconds: i64) -> str {
@@ -288,7 +313,7 @@ priv fn draw_passkeys(s: State, mut v: web.View<Msg>) {
 
 /// The dialog stays in the page, thus the browser can give the focus back when it closes.
 pub fn draw_ask(s: State, mut v: web.View<Msg>) {
-    v.el("dialog", key: "ask", class: "ask", label: "Account") { v =>
+    v.el("dialog", key: "ask", class: "ask", label: "Question") { v =>
         v.on_close(.Shut)
         let .Some(ask) = s.ask else { return }
         v.form("ask-form", "/", { move f => .Reply(move f) }) { v =>
@@ -425,11 +450,65 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.ul(class: "codes") { v => for code in codes { v.li(key: code) { v => v.text(code) } } }
                     "I have them"
                 },
+                .Program(p) => draw_program(s, p, mut v),
+                .Follow(p) => {
+                    draw_follow(s, p, mut v)
+                    "Record"
+                },
+                .AddTv => {
+                    v.h2 { v => v.text("Add channels") }
+                    v.p { v => v.text("Give the address of an HDHomeRun tuner, or of a list of channels (M3U). The server looks for the guide, and you can also give its address (XMLTV).") }
+                    v.input("address", "Address", placeholder: "192.168.1.20", autocomplete: "off", required: true, autofocus: true)
+                    v.input("guide", "Address of the guide, if you have one", autocomplete: "off")
+                    "Add"
+                },
+                .DropTv { name, .. } => {
+                    v.h2 { v => v.text("Remove $name?") }
+                    v.p { v => v.text("Its channels and its guide go away. Your recordings stay in the library.") }
+                    "Remove"
+                },
+                .TmdbKey => {
+                    v.h2 { v => v.text("Token for TMDB") }
+                    v.p { v => v.text("Make a free account at themoviedb.org. Then open Settings, API, and copy the “API Read Access Token”.") }
+                    v.input("key", "Token", autocomplete: "off", required: true, autofocus: true)
+                    "Save"
+                },
+                .WordsKey => {
+                    v.h2 { v => v.text("Key for OpenSubtitles") }
+                    v.p { v => v.text("Make a free account at opensubtitles.com. Then open “API consumers” in your profile, make a consumer, and copy its key.") }
+                    v.input("key", "Key", autocomplete: "off", required: true, autofocus: true)
+                    "Save"
+                },
+                .WordsUser => {
+                    v.h2 { v => v.text("Your OpenSubtitles account") }
+                    v.p { v => v.text("With your account, the server can get more subtitles in a day.") }
+                    v.input("name", "Name", autocomplete: "off", required: true, autofocus: true)
+                    v.input("password", "Password", kind: .Password, autocomplete: "off", required: true)
+                    "Save"
+                },
+                .Keep { name, kind, .. } => {
+                    draw_keep(s, name, kind, mut v)
+                    "Add"
+                },
+                .RenameList { name, .. } => {
+                    v.h2 { v => v.text("Rename the playlist") }
+                    v.input("name", "Name", value: name, autocomplete: "off", required: true, autofocus: true, maxlength: .Some(100))
+                    "Rename"
+                },
+                .DropList { name, .. } => {
+                    v.h2 { v => v.text("Delete $name?") }
+                    v.p { v => v.text("The songs and the videos stay in the library.") }
+                    "Delete"
+                },
+                .Words { item, name } => {
+                    draw_finds(s, item, name, mut v)
+                    "Done"
+                },
             }
             draw_problem(s, mut v)
             v.div(class: "actions") { v =>
                 v.submit(go, class: "solid", disabled: s.is_busy())
-                if !(ask is .Invite { .. } || ask is .Recovery { .. }) { v.button("cancel", "Cancel", .Shut, class: "plain") }
+                if !(ask is .Invite { .. } || ask is .Recovery { .. } || ask is .Words { .. } || go == "Close") { v.button("cancel", "Cancel", .Shut, class: "plain") }
             }
         }
     }

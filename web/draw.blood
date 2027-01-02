@@ -15,6 +15,11 @@ pub fn title_of(s: State) -> str {
         .Music => "Music",
         .Album(id) | .Photo(id, _) => if s.albums.find({ a => a.id == id }) is .Some(a) { a.name.clone() } else { "Photos" },
         .Record(id) => if find_record(s, id) is .Some(r) { r.title.clone() } else { "Music" },
+        .Tv => "TV",
+        .Guide => "Guide",
+        .Recordings => "Recordings",
+        .Channel(id) => if find_channel(s, id) is .Some(x) { x.name.clone() } else { "TV" },
+        .Playlist(id) => if find_playlist(s, id) is .Some(l) { l.name.clone() } else { "Playlist" },
         .Show(_) => if item is .Some(i) { i.title.clone() } else { "" },
         .Film(_) | .Watch(_) | .Fix(_) => if item is .Some(i) { name_of(i) } else { "" },
         _ => "",
@@ -24,7 +29,8 @@ pub fn title_of(s: State) -> str {
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
     if !is_in(s) || s.route is .Join { draw_door(s, mut v); return }
-    if s.route is .Watch(id) { draw_watch(s, id, mut v); return }
+    if s.route is .Watch(id) { draw_watch(s, id, mut v); draw_ask(s, mut v); return }
+    if s.route is .Channel(id) { draw_channel(s, id, mut v); draw_ask(s, mut v); return }
     if s.route is .Photo(set, id) { draw_photo(s, set, id, mut v); draw_strip(s, mut v); return }
     draw_bar(s, mut v)
     v.main(key: "main") { v =>
@@ -42,9 +48,12 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             .Albums => draw_albums(s, mut v),
             .Music => draw_music(s, mut v),
             .Record(id) => draw_record(s, id, mut v),
+            .Playlist(id) => draw_playlist(s, id, mut v),
+            .Tv | .Guide | .Recordings => draw_tv(s, mut v),
             _ => if s.home is .Some(h) { draw_places(s, h, mut v) } else if s.problem.is_empty() { draw_waiting(mut v) },
         }
     }
+    if s.told.len() > 0 { v.p(key: "told", class: "problem told", role: "status") { v => v.text(s.told) } }
     draw_strip(s, mut v)
     draw_ask(s, mut v)
 }
@@ -87,21 +96,22 @@ priv fn draw_find(s: State, key: str, mut v: web.View<Msg>) {
 }
 
 priv fn draw_bar(s: State, mut v: web.View<Msg>) {
-    let over = s.route is .Home || s.route is .Film(_) || s.route is .Show(_) || s.route is .Record(_)
+    let over = s.route is .Home || s.route is .Film(_) || s.route is .Show(_) || s.route is .Record(_) || s.route is .Playlist(_)
     v.header(key: "bar", class: if over { "bar over" } else { "bar" }) { v =>
         draw_brand(mut v)
-        let library = s.route is .Library || s.route is .Films || s.route is .Shows || s.route is .Genre(_) || s.route is .Search(_)
+        let list = if s.route is .Playlist(id) && find_playlist(s, id) is .Some(l) { l.kind.clone() } else { "" }
+        let library = list == "video" || s.route is .Library || s.route is .Films || s.route is .Shows || s.route is .Genre(_) || s.route is .Search(_)
         v.nav(class: "places", label: "Bloodshelf") { v =>
-            let music = s.route is .Music || s.route is .Record(_)
+            let music = list == "music" || s.route is .Music || s.route is .Record(_)
             let photos = s.route is .Photos || s.route is .Albums || s.route is .Album(_)
-            for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library), ("/music", "Music", music), ("/photos", "Photos", photos)] {
-                if p.0 == "/music" && s.music.len() == 0 && !music || p.0 == "/photos" && s.albums.len() == 0 && !photos { continue }
+            for p in [("/", "Tonight", s.route is .Home), ("/library", "Library", library), ("/music", "Music", music), ("/photos", "Photos", photos), ("/tv", "TV", is_tv(s.route))] {
+                if p.0 == "/music" && s.music.len() == 0 && !music || p.0 == "/photos" && s.albums.len() == 0 && !photos || p.0 == "/tv" && (!s.tv.allowed || s.tv.channels.len() == 0) && !is_tv(s.route) { continue }
                 v.link(p.0) { v => if p.2 { v.aria(.Current("page")) }; v.text(p.1) }
             }
         }
         draw_find(s, "find", mut v)
         // The library has its own field on a phone.
-        if !library { v.link("/search?q=", class: "seek", label: "Search") { v => draw_icon(mut v, GLASS) } }
+        if !library || s.route is .Playlist(_) { v.link("/search?q=", class: "seek", label: "Search") { v => draw_icon(mut v, GLASS) } }
         let name = if s.people.find({ p => p.id == s.me.person }) is .Some(p) { p.name.clone() } else { "" }
         let label = if name.is_empty() { "You" } else { "You, $name" }; v.link("/account", class: "face who", label: label) { v =>
             if s.route is .Account { v.aria(.Current("page")) }
@@ -182,9 +192,12 @@ priv fn draw_places(s: State, h: Home, mut v: web.View<Msg>) {
             let wanted = std.text.ascii_lower_str(text.trim())
             let records: Vec<Record> = if wanted.is_empty() { [] } else { [r.clone() for r in s.music if is_record_match(r, wanted)] }
             let albums: Vec<PhotoAlbum> = if wanted.is_empty() { [] } else { [a.clone() for a in s.albums if has_text(a.name, wanted)] }
-            let empty = if records.len() + albums.len() > 0 { "No film or show has that name." } else { "Nothing here has that name." }
+            let lists = !wanted.is_empty() && s.playlists.any({ l => has_text(l.name, wanted) })
+            let empty = if lists || s.tv_found.len() + records.len() + albums.len() > 0 { "No film or show has that name." } else { "Nothing here has that name." }
             draw_wall(s, h, if wanted.is_empty() { "Library" } else { "Results" }, empty, [w.clone() for w in works if is_match(h, w, wanted)], mut v)
+            if lists { for kind in ["video", "music"] { v.div(key: kind, class: "wall more") { v => draw_playlists(s, kind, wanted, mut v) } } }
             if records.len() > 0 { v.section(key: "found-music", class: "wall more") { v => v.h2 { v => v.text("Music") }; v.ul(class: "grid square") { v => for r in records { let key = "r${r.id}"; v.li(key: key) { v => draw_record_card(r, mut v) } } } } }
+            if wanted.len() > 1 { draw_tv_found(s, wanted, mut v) }
             if albums.len() > 0 { v.section(key: "found-photos", class: "wall more") { v => v.h2 { v => v.text("Photos") }; v.ul(class: "grid wide") { v => for a in albums { let key = "a${a.id}"; v.li(key: key) { v => draw_album_card(a, mut v) } } } } }
         },
         .Film(id) | .Show(id) | .Fix(id) => if find_item(h, id) is .Some(i) { draw_sheet(s, h, i, mut v) } else { draw_lost(mut v) },
@@ -224,6 +237,7 @@ priv fn draw_wall(s: State, h: Home, title: str, empty: str, move works: Vec<Wor
                 for o in ORDERS { v.option(o.1, o.1, s.order == o.0) }
             }
         }
+        if s.route is .Library { draw_playlists(s, "video", "", mut v) }
         if works.len() == 0 { v.p(class: "note", role: "status") { v => v.text(empty) } }
         v.ul(class: "grid") { v => for w in works { let key = "w${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w) } } }
     }

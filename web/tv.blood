@@ -1,0 +1,408 @@
+/// Live TV: what is on now, the guide, the recordings and the player of a channel.
+namespace bloodshelf_web
+
+/// See `TvProgram` in `tv.blood` of the server. The times are seconds.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct TvProgram {
+    pub id: i64, pub channel: i64, pub from_at: i64, pub to_at: i64, pub title: str, pub part: str = "", pub plot: str = "", pub season: Option<i64> = .None, pub episode: Option<i64> = .None,
+    pub year: Option<i64> = .None, pub has_picture: bool = false, pub genre: str = "", pub is_new: bool = true, pub film: bool = false,
+}
+
+/// `programs` has the program of now and the next one.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct TvChannel {
+    pub id: i64, pub number: str, pub name: str, pub has_logo: bool = false, pub group: str = "", pub hd: bool = false, pub hidden: bool = false, pub loved: bool = false, pub programs: Vec<TvProgram> = [],
+}
+
+/// `state` is `waiting`, `now`, `stop`, `done` or `failed`. With `clash`, other recordings need all tuners at that time.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Recording {
+    pub id: i64, pub channel: i64, pub channel_name: str = "", pub from_at: i64, pub to_at: i64, pub title: str, pub part: str = "", pub season: Option<i64> = .None, pub episode: Option<i64> = .None,
+    pub state: str, pub trouble: str = "", pub rule: i64 = 0, pub clash: bool = false, pub item: Option<i64> = .None,
+}
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct TvRule { pub id: i64, pub title: str, pub channel: i64 = 0, pub only_new: bool = true }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct TvSource { pub id: i64, pub name: str, pub channels: i64 = 0, pub programs: i64 = 0, pub trouble: str = "", pub guide_trouble: str = "" }
+
+@derive(std.Json, Eq, Show, Default, web.Wire)
+pub struct TvHome { pub allowed: bool = false, pub channels: Vec<TvChannel> = [], pub recordings: Vec<Recording> = [], pub rules: Vec<TvRule> = [], pub sources: Vec<TvSource> = [] }
+
+/// The answer about a channel that opens. `busy` has the channels that use all tuners.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Tuning { pub ready: bool, pub trouble: str = "", pub busy: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct NewSource { pub address: str, pub guide: str }
+@derive(std.Json, Copy)
+pub struct Loved { pub loved: bool }
+@derive(std.Json, Copy)
+pub struct Hidden { pub hidden: bool }
+@derive(std.Json, Copy)
+pub struct NewRecording { pub program: i64, pub channel: i64, pub minutes: i64 }
+@derive(std.Json, Copy)
+pub struct NewRule { pub program: i64, pub everywhere: bool, pub only_new: bool }
+
+/// The name of the group with the channels that the owner hid.
+const HIDDEN: str = "Hidden channels"
+/// The guide shows this many seconds at a time, and moves by half of them.
+pub const GUIDE_SPAN: i64 = 6 * 3600
+
+pub fn is_tv(r: Route) -> bool { r is .Tv || r is .Guide || r is .Recordings || r is .Channel(_) }
+
+pub fn find_channel(s: State, id: i64) -> Option<TvChannel> { for x in s.tv.channels { if x.id == id { return .Some(x.clone()) } }; .None }
+
+/// The time at the left edge of the guide: a full or a half hour.
+pub fn guide_start(s: State) -> i64 {
+    let least = (s.now - 900) / 1800 * 1800
+    if s.guide_from < least { least } else { s.guide_from }
+}
+
+/// The channels on the page, the favourites first.
+pub fn channels_shown(s: State) -> Vec<TvChannel> {
+    let out: Vec<TvChannel> = []
+    for loved in [true, false] {
+        for x in s.tv.channels {
+            if x.loved != loved || x.hidden != (s.tv_group == HIDDEN) { continue }
+            if s.tv_group.len() > 0 && s.tv_group != HIDDEN && x.group != s.tv_group { continue }
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+priv fn program_now(s: State, x: TvChannel) -> Option<TvProgram> { x.programs.find({ p => p.from_at <= s.now && p.to_at > s.now }) }
+
+priv fn recording_of(s: State, p: TvProgram) -> Option<Recording> { s.tv.recordings.find({ r => r.channel == p.channel && r.from_at == p.from_at && r.state != "failed" }) }
+
+priv fn is_marked(s: State, p: TvProgram) -> bool { if recording_of(s, p) is .Some(r) { r.state != "done" } else { false } }
+
+priv fn rule_of(s: State, title: str) -> Option<TvRule> { s.tv.rules.find({ r => std.text.ascii_lower_str(r.title) == std.text.ascii_lower_str(title) }) }
+
+/// The recording that runs now on a channel.
+priv fn records_now(s: State, channel: i64) -> Option<Recording> { s.tv.recordings.find({ r => r.channel == channel && (r.state == "now" || r.state == "waiting" && r.from_at <= s.now) }) }
+
+priv fn local_day(s: State, at: i64) -> i64 { (at + s.zone) / 86_400 }
+
+priv fn hour_at(s: State, at: i64) -> str { hour_of(at + s.zone) }
+
+/// The name of the day in the next days, and then its date.
+priv fn day_at(s: State, at: i64) -> str {
+    let day = local_day(s, at)
+    let apart = day - local_day(s, s.now)
+    let names = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+    if apart == 0 { return "Today" }
+    if apart == 1 { return "Tomorrow" }
+    if apart == -1 { return "Yesterday" }
+    if apart > 1 && apart < 7 { return names[(day % 7).to_u64()].clone() }
+    let d = std.time.civil_from_days(day)
+    "${d.day.to_i64()} ${std.time.month_long(d.month)}"
+}
+
+priv fn time_of(s: State, from: i64, to: i64) -> str {
+    let day = day_at(s, from)
+    let hours = "${hour_at(s, from)} to ${hour_at(s, to)}"
+    if day == "Today" { hours } else { "$day, $hours" }
+}
+
+priv fn episode_of(season: Option<i64>, episode: Option<i64>, part: str) -> str {
+    let out: Vec<str> = []
+    if episode is .Some(e) { out.push(if season is .Some(n) { "Season $n, episode $e" } else { "Episode $e" }) }
+    if part.len() > 0 { out.push(part.clone()) }
+    std.text.join(out, ", ")
+}
+
+priv fn channel_name(s: State, id: i64) -> str { if find_channel(s, id) is .Some(x) { x.name.clone() } else { "" } }
+
+priv fn draw_logo(x: TvChannel, mut v: web.View<Msg>) {
+    v.span(class: "logo") { v =>
+        if x.has_logo { v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/tv/logo/${x.id}") } } else { v.text(if x.number.is_empty() { initial_of(x.name) } else { x.number.clone() }) }
+    }
+}
+
+/// The line that tells how much of a program is over.
+priv fn draw_level(s: State, p: TvProgram, mut v: web.View<Msg>) {
+    v.span(class: "level", decorative: true) { v => v.attr("style", "--seen: ${std.num.clamp((s.now - p.from_at) * 100 / std.num.max(p.to_at - p.from_at, 1), 0, 100)}%") }
+}
+
+pub fn draw_tv(s: State, mut v: web.View<Msg>) {
+    v.section(key: "tv", class: "wall") { v =>
+        v.div(class: "head") { v =>
+            v.h1 { v => v.text("TV") }
+            v.nav(class: "kinds", label: "TV") { v =>
+                for k in [("/tv", "On now", s.route is .Tv), ("/guide", "Guide", s.route is .Guide), ("/recordings", "Recordings", s.route is .Recordings)] {
+                    v.link(k.0) { v => if k.2 { v.aria(.Current("page")) }; v.text(k.1) }
+                }
+            }
+            let groups: Vec<str> = []
+            for x in s.tv.channels { if !x.hidden && x.group.len() > 0 && !groups.contains(x.group) { groups.push(x.group.clone()) } }
+            if s.tv.channels.any({ x => x.hidden }) { groups.push(HIDDEN.clone()) }
+            if groups.len() > 0 && !(s.route is .Recordings) {
+                v.select(key: "group", label: "Channels") { v =>
+                    v.on_change { move g => .TvGroup(move g) }
+                    v.option("", "All channels", s.tv_group.is_empty())
+                    for g in groups { v.option(g, g, g == s.tv_group) }
+                }
+            }
+        }
+        if s.tv.channels.len() == 0 {
+            v.p(class: "note", role: "status") { v => v.text(if s.is_loading(.Tv) { "Loading." } else if s.me.role == "owner" { "There are no channels. Open You, then “Live TV”, to add a tuner or a list of channels." } else { "There are no channels here." }) }
+            return
+        }
+        match s.route { .Guide => draw_guide(s, mut v), .Recordings => draw_recordings(s, mut v), _ => draw_air(s, mut v) }
+    }
+}
+
+/// The channels with what they send now.
+priv fn draw_air(s: State, mut v: web.View<Msg>) {
+    v.ul(class: "airs") { v =>
+        for x in channels_shown(s) {
+            let now = program_now(s, x)
+            let key = "c${x.id}"; v.li(key: key) { v =>
+                let label = if now is .Some(p) { "Watch ${x.name}, ${p.title}" } else { "Watch ${x.name}" }
+                v.link(address_of(.Channel(x.id)), class: "air", label: label) { v =>
+                    draw_logo(x, mut v)
+                    v.div { v =>
+                        v.span(class: "facts") { v => v.span { v => v.text(x.name) }; if x.number.len() > 0 { v.span { v => v.text(x.number) } }; if records_now(s, x.id).is_some() { v.span(class: "dot") { v => v.text("Records") } } }
+                        v.span(class: "name") { v => v.text(if now is .Some(p) { p.title.clone() } else { "No guide" }) }
+                        if now is .Some(p) { draw_level(s, p, mut v) }
+                        let next: Option<TvProgram> = x.programs.find({ p => p.from_at > s.now })
+                        if next is .Some(p) { v.span(class: "facts after") { v => v.text("${hour_at(s, p.from_at)}  ${p.title}") } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One row for each channel. The lengths are minutes, and the style gives the width of a minute.
+priv fn draw_guide(s: State, mut v: web.View<Msg>) {
+    let from = guide_start(s)
+    let to = from + GUIDE_SPAN
+    v.div(class: "pages") { v =>
+        v.h2 { v => v.text(day_at(s, from)) }
+        v.button("before", "Earlier", .Guide(from - GUIDE_SPAN / 2), class: "small", disabled: from - 1800 < s.now)
+        v.button("now", "Now", .Guide(0), class: "small", disabled: s.guide_from == 0)
+        v.button("after", "Later", .Guide(from + GUIDE_SPAN / 2), class: "small")
+        v.button("evening", "Tonight at 20:00", .Guide(evening(s)), class: "small")
+        v.button("day", "Next day", .Guide(from + 86_400), class: "small")
+    }
+    let key = "guide$from"; v.div(key: key, class: "guide", label: "Guide") { v =>
+        v.attr("role", "region")
+        v.attr("tabindex", "0")
+        v.attr("style", "--span: ${GUIDE_SPAN / 60}")
+        v.div(class: "hours", decorative: true) { v => for n in 0..(GUIDE_SPAN / 1800) { v.span { v => v.attr("style", "--at: ${n * 30}"); v.text(hour_at(s, from + n * 1800)) } } }
+        if s.now > from && s.now < to { v.span(class: "line", decorative: true) { v => v.attr("style", "--at: ${(s.now - from) / 60}") } }
+        for x in channels_shown(s) {
+            let key = "g${x.id}"; v.div(key: key, class: "lane") { v =>
+                v.link(address_of(.Channel(x.id)), class: "who-sends", label: x.name) { v => draw_logo(x, mut v); v.span(class: "name") { v => v.text(x.name) } }
+                v.div(class: "cells") { v =>
+                    for p in s.guide {
+                        if p.channel != x.id || p.to_at <= from || p.from_at >= to { continue }
+                        let (a, b) = (std.num.max(p.from_at, from), std.num.min(p.to_at, to))
+                        let on = p.from_at <= s.now && p.to_at > s.now
+                        let label = "${p.title}, ${time_of(s, p.from_at, p.to_at)}, ${x.name}"
+                        let key = "p${p.id}"; v.el("button", key: key, class: if on { "cell on" } else { "cell" }, label: label) { v =>
+                            v.attr("type", "button")
+                            v.attr("style", "--at: ${(a - from) / 60}; --for: ${(b - a) / 60}")
+                            v.on_click(.Open(.Program(p.clone())))
+                            v.span { v => v.span(class: if is_marked(s, p) { "name dot" } else { "name" }) { v => v.text(p.title) }; v.span(class: "facts") { v => v.text(hour_at(s, p.from_at)) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if s.guide.len() == 0 && !s.is_loading(.Guide) { v.p(class: "note", role: "status") { v => v.text("The guide has no programs at this time.") } }
+}
+
+/// The next evening at 20:00.
+priv fn evening(s: State) -> i64 {
+    let at = local_day(s, s.now) * 86_400 + 20 * 3600 - s.zone
+    if at + 3600 < s.now { at + 86_400 } else { at }
+}
+
+priv fn draw_recordings(s: State, mut v: web.View<Msg>) {
+    let all = s.tv.recordings
+    if all.len() + s.tv.rules.len() == 0 { v.p(class: "note") { v => v.text("Nothing is recorded yet. Choose a program in the guide to record it. It goes in your library.") }; return }
+    let now: Vec<Recording> = [r.clone() for r in all if r.state == "now" || r.state == "stop"]
+    let coming: Vec<Recording> = [r.clone() for r in all if r.state == "waiting"]
+    let done: Vec<Recording> = [r.clone() for r in all if r.state == "done" || r.state == "failed"]
+    done.reverse()
+    for part in [("Recording now", now), ("Coming", coming), ("Recorded", done)] {
+        if part.1.len() == 0 { continue }
+        v.section(key: part.0, class: "taken") { v =>
+            v.h2 { v => v.text(part.0) }
+            v.ul(class: "list") { v => for r in part.1 { let key = "r${r.id}"; v.li(key: key) { v => draw_recording(s, r, mut v) } } }
+        }
+    }
+    if s.tv.rules.len() == 0 { return }
+    v.section(key: "rules", class: "taken") { v =>
+        v.h2 { v => v.text("Series") }
+        v.ul(class: "list") { v =>
+            for r in s.tv.rules {
+                let key = "u${r.id}"; v.li(key: key) { v =>
+                    v.div { v =>
+                        v.span(class: "name") { v => v.text(r.title) }
+                        v.span(class: "facts") { v => v.text("${if r.only_new { "New episodes" } else { "All episodes" }}, ${if r.channel == 0 { "each channel" } else { channel_name(s, r.channel) }}") }
+                    }
+                    let label = "Stop recording the series ${r.title}"; v.button("stop", "Stop", .NoFollow(r.id), class: "small", label: label, disabled: s.is_busy())
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_recording(s: State, r: Recording, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.span(class: "name") { v => v.text(r.title) }
+        v.span(class: "facts") { v =>
+            let part = episode_of(r.season, r.episode, r.part)
+            if part.len() > 0 { v.span { v => v.text(part) } }
+            v.span { v => v.text(time_of(s, r.from_at, r.to_at)) }
+            if r.channel_name.len() > 0 { v.span { v => v.text(r.channel_name) } }
+        }
+        if r.trouble.len() > 0 { v.span(class: "bad") { v => v.text(r.trouble) } }
+        else if r.clash { v.span(class: "bad") { v => v.text("Other recordings need all tuners at this time. Stop one of them.") } }
+    }
+    if r.state == "now" { v.link(address_of(.Channel(r.channel)), class: "small") { v => v.text("Watch") } }
+    if r.state is "now" | "waiting" {
+        let label = "${if r.state == "now" { "Stop recording" } else { "Do not record" }} ${r.title}"
+        v.button("stop", if r.state == "now" { "Stop" } else { "Do not record" }, .NoRecord(r.id), class: "small", label: label, disabled: s.is_busy())
+    }
+    if r.item is .Some(id) && s.home is .Some(h) && find_item(h, id) is .Some(i) { v.link(address_of(if i.season is .Some(_) { .Show(id) } else { .Film(id) }), class: "small") { v => v.text("Open") } }
+}
+
+/// What the main button of a program does.
+@derive(Copy, Eq, Show)
+pub enum Act { Watch, Record, Close }
+
+pub fn act_of(s: State, p: TvProgram) -> Act { if p.to_at <= s.now { .Close } else if p.from_at <= s.now { .Watch } else if is_marked(s, p) { .Close } else { .Record } }
+
+pub fn draw_program(s: State, p: TvProgram, mut v: web.View<Msg>) -> str {
+    if p.has_picture { v.el("img", class: "scene") { v => v.attr("alt", ""); v.attr("src", "/tv/picture/${p.id}") } }
+    v.h2 { v => v.text(p.title) }
+    v.p(class: "facts") { v =>
+        v.span { v => v.text(time_of(s, p.from_at, p.to_at)) }
+        v.span { v => v.text(channel_name(s, p.channel)) }
+        let part = episode_of(p.season, p.episode, p.part)
+        if part.len() > 0 { v.span { v => v.text(part) } }
+        if p.year is .Some(y) { v.span { v => v.text("$y") } }
+        if p.genre.len() > 0 { v.span { v => v.text(p.genre) } }
+        if !p.is_new { v.span { v => v.text("Repeat") } }
+    }
+    if p.plot.len() > 0 { v.p { v => v.text(p.plot) } }
+    let act = act_of(s, p)
+    v.div(class: "actions more-acts") { v =>
+        if recording_of(s, p) is .Some(r) {
+            if r.state is "now" | "waiting" { v.button("no", if r.state == "now" { "Stop recording" } else { "Do not record" }, .NoRecord(r.id), class: "plain", disabled: s.is_busy()) }
+        } else if act == .Watch { v.button("record", "Record", .Record(NewRecording { program: p.id, channel: p.channel, minutes: 0 }), class: "plain", disabled: s.is_busy()) }
+        if !p.film && p.to_at > s.now {
+            if rule_of(s, p.title) is .Some(r) { v.button("no-series", "Stop recording the series", .NoFollow(r.id), class: "plain", disabled: s.is_busy()) }
+            else { v.button("series", "Record the series", .Open(.Follow(p.clone())), class: "plain") }
+        }
+    }
+    match act { .Watch => "Watch", .Record => "Record", .Close => "Close" }
+}
+
+pub fn draw_follow(s: State, p: TvProgram, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Record ${p.title}") }
+    v.label { v => v.text("Which episodes"); v.select { v => v.attr("name", "which"); v.option("new", "Only new ones", true); v.option("all", "Repeats too") } }
+    v.label { v => v.text("Where"); v.select { v => v.attr("name", "where"); v.option("one", channel_name(s, p.channel), true); v.option("each", "Each channel") } }
+}
+
+/// The browser shows its own controls, as for a film.
+pub fn draw_channel(s: State, id: i64, mut v: web.View<Msg>) {
+    let .Some(x) = find_channel(s, id) else {
+        v.main(class: "watch") { v => if s.is_loading(.Tv) { v.p(class: "note", role: "status") { v => v.text("Loading.") } } else { draw_lost(mut v) } }
+        return
+    }
+    let now = program_now(s, x)
+    v.main(key: "air", class: "watch channel") { v =>
+        v.header { v =>
+            v.link("/tv", class: "small") { v => draw_icon(mut v, LEFT); v.text("TV") }
+            v.h1 { v => v.text(x.name) }
+            if records_now(s, id) is .Some(r) { v.button("record", "Stop recording", .NoRecord(r.id), class: "small", disabled: s.is_busy()) }
+            else {
+                let wish = if now is .Some(p) { NewRecording { program: p.id, channel: id, minutes: 0 } } else { NewRecording { program: 0, channel: id, minutes: 60 } }
+                v.button("record", "Record", .Record(wish), class: "small", disabled: s.is_busy())
+            }
+            v.button("love", if x.loved { "Remove from favourites" } else { "Add to favourites" }, .Love { id, yes: !x.loved }, class: "small", disabled: s.is_busy())
+            if s.me.role == "owner" { v.button("hide", if x.hidden { "Show the channel" } else { "Hide the channel" }, .Hide { id, yes: !x.hidden }, class: "small", disabled: s.is_busy()) }
+            let all = channels_shown(s)
+            if all.len() > 1 && all.find_index({ o => o.id == id }) is .Some(at) {
+                let (before, after) = (all[(at + all.len() - 1) % all.len()].clone(), all[(at + 1) % all.len()].clone())
+                let back = "Channel before, ${before.name}"; v.link(address_of(.Channel(before.id)), class: "step", label: back) { v => draw_icon(mut v, HIGHER) }
+                let next = "Next channel, ${after.name}"; v.link(address_of(.Channel(after.id)), class: "step", label: next) { v => draw_icon(mut v, LOWER) }
+            }
+        }
+        let air = s.air
+        if air is .Some(t) && t.ready {
+            let key = "a$id"; v.el("video", key: key, label: x.name) { v =>
+                v.attr("controls", "")
+                v.attr("autoplay", "")
+                v.attr("playsinline", "")
+                v.el("source") { v => v.attr("src", "/live/$id/film.m3u8"); v.attr("type", "application/vnd.apple.mpegurl") }
+                v.el("source") { v => v.attr("src", "/live/$id/film.m3u8?screen=sdr"); v.attr("type", "application/vnd.apple.mpegurl") }
+            }
+        } else {
+            v.div(key: "wait", class: "tuning", role: "status") { v =>
+                draw_logo(x, mut v)
+                v.p { v => v.text(if air is .Some(t) { if t.busy.len() > 0 { "All tuners are in use: ${std.text.join(t.busy, ", ")}." } else if t.trouble.len() > 0 { "This channel does not play: ${t.trouble}." } else { "Tuning in." } } else { "Tuning in." }) }
+                if air is .Some(t) { if t.busy.len() + t.trouble.len() > 0 { v.button("again", "Try again", .Air, class: "plain") } }
+            }
+        }
+        v.div(class: "about-air") { v =>
+            if now is .Some(p) {
+                v.div { v =>
+                    v.h2 { v => v.text(p.title) }
+                    v.p(class: "facts") { v => v.span { v => v.text(time_of(s, p.from_at, p.to_at)) }; let part = episode_of(p.season, p.episode, p.part); if part.len() > 0 { v.span { v => v.text(part) } } }
+                    draw_level(s, p, mut v)
+                }
+                if p.plot.len() > 0 { v.p(class: "plot") { v => v.text(p.plot) } }
+            }
+            if air is .Some(t) && t.ready { v.p(class: "hint") { v => v.text("If it does not start, this browser cannot play live TV. Use Chrome, Safari or the Bloodshelf app.") } }
+        }
+    }
+}
+
+/// The channels and the programs that a search finds.
+pub fn draw_tv_found(s: State, wanted: str, mut v: web.View<Msg>) {
+    let channels: Vec<TvChannel> = [x.clone() for x in s.tv.channels if !x.hidden && has_text(x.name, wanted)]
+    if channels.len() + s.tv_found.len() == 0 { return }
+    v.section(key: "found-tv", class: "wall more") { v =>
+        v.h2 { v => v.text("On TV") }
+        v.ul(class: "list times") { v =>
+            for x in channels { let key = "c${x.id}"; v.li(key: key) { v => v.div { v => v.span(class: "name") { v => v.text(x.name) }; if program_now(s, x) is .Some(p) { v.span(class: "facts") { v => v.text(p.title) } } }; v.link(address_of(.Channel(x.id)), class: "small") { v => v.text("Watch") } } }
+            for p in s.tv_found {
+                let key = "p${p.id}"; v.li(key: key) { v =>
+                    v.div { v =>
+                        v.span(class: if is_marked(s, p) { "name dot" } else { "name" }) { v => v.text(p.title) }
+                        v.span(class: "facts") { v => v.span { v => v.text(time_of(s, p.from_at, p.to_at)) }; v.span { v => v.text(channel_name(s, p.channel)) } }
+                    }
+                    let label = "Details of ${p.title}"; v.button("more", "Details", .Open(.Program(p.clone())), class: "small", label: label)
+                }
+            }
+        }
+    }
+}
+
+/// The sources of the channels, on the account page of the owner.
+pub fn draw_tv_sources(s: State, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Live TV") }
+    v.ul(class: "list") { v =>
+        if s.tv.sources.len() == 0 { v.li(key: "none") { v => v.div { v => v.span(class: "name") { v => v.text("No channels") }; v.span(class: "facts") { v => v.text("Watch and record TV from a tuner in your home, or from the list of a provider.") } } } }
+        for x in s.tv.sources {
+            let key = "s${x.id}"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(x.name) }
+                    v.span(class: "facts") { v => v.text(if x.trouble.len() > 0 { "It does not answer: ${x.trouble}." } else if x.guide_trouble.len() > 0 { "The guide does not come: ${x.guide_trouble}." } else if x.programs > 0 { "${x.channels} channels, with a guide" } else { "${x.channels} channels, without a guide" }) }
+                }
+                let label = "Remove ${x.name}"; v.button("remove", "Remove", .Open(.DropTv { id: x.id, name: x.name.clone() }), class: "small", label: label)
+            }
+        }
+    }
+    v.div(class: "actions") { v => v.button("add-tv", if s.tv.sources.len() == 0 { "Add channels" } else { "Add more channels" }, .Open(.AddTv), class: "plain") }
+}

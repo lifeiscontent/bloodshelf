@@ -8,9 +8,9 @@ pub struct Song { pub id: i64, pub title: str, pub artist: str, pub disc: i64, p
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Record { pub id: i64, pub title: str, pub artist: str, pub year: Option<i64>, pub genres: Vec<str> = [], pub heard_at: i64 = 0, pub songs: Vec<Song> }
 
-/// The song that plays: its album, and its place on it.
+/// The song that plays: its album, and its place on it. With `list`, `record` is a playlist.
 @derive(Copy, Eq, Show, web.Wire)
-pub struct Tune { pub record: i64, pub n: u64 }
+pub struct Tune { pub record: i64, pub n: u64, pub list: bool = false }
 
 /// A song counts as heard after this time.
 pub const HEARD_SECONDS: i64 = 30
@@ -26,14 +26,15 @@ pub fn clock_of(ms: i64) -> str {
 
 pub fn find_record(s: State, id: i64) -> Option<Record> { for r in s.music { if r.id == id { return .Some(r.clone()) } }; .None }
 
-priv fn artist_of(r: Record) -> str { if r.artist.is_empty() { "Different artists" } else { r.artist.clone() } }
+pub fn artist_of(r: Record) -> str { if r.artist.is_empty() { "Different artists" } else { r.artist.clone() } }
 
-/// The song that is `by` places after the song that plays. `None` is the end of the album.
+/// The song that is `by` places after the song that plays. `None` is the end of the album or the playlist.
 pub fn tune_beside(s: State, by: i64) -> Option<Tune> {
     let .Some(t) = s.tune else { return .None }
-    let .Some(r) = find_record(s, t.record) else { return .None }
-    let to = t.n.to_i64() + by
-    if to < 0 || to >= r.songs.len().to_i64() { .None } else { .Some(Tune { record: t.record, n: to.to_u64() }) }
+    let .Some(r) = reel_of(s, t) else { return .None }
+    let .Some(at) = r.tracks.find_index({ x => x.at == t.n }) else { return .None }
+    let to = at.to_i64() + by
+    if to < 0 || to >= r.tracks.len().to_i64() { .None } else { .Some(Tune { n: r.tracks[to.to_u64()].at, ..t }) }
 }
 
 /// A search finds the album, its artists and its songs.
@@ -74,6 +75,7 @@ pub fn draw_music(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
+        draw_playlists(s, "music", "", mut v)
         if shown.len() == 0 { v.p(class: "note", role: "status") { v => v.text(if s.is_loading(.Music) { "Loading." } else { "There is no music in the library." }) } }
         v.ul(class: "grid square") { v => for r in shown { let key = "r${r.id}"; v.li(key: key) { v => draw_record_card(r, mut v) } } }
     }
@@ -98,7 +100,9 @@ pub fn draw_record(s: State, id: i64, mut v: web.View<Msg>) {
                     v.span { v => v.text(if r.songs.len() == 1 { "1 song" } else { "${r.songs.len()} songs" }) }
                     v.span { v => v.text(length_of(length)) }
                 }
-                v.div(class: "actions") { v => v.el("button", class: "solid") { v => v.attr("type", "button"); v.on_click(.Tune(Tune { record: id, n: 0 })); draw_icon(mut v, PLAY); v.text("Play") } }
+                v.div(class: "actions") { v => v.el("button", class: "solid") { v => v.attr("type", "button"); v.on_click(.Tune(Tune { record: id, n: 0 })); draw_icon(mut v, PLAY); v.text("Play") }
+                    v.button("keep", "Add to playlist", .Open(.Keep { name: r.title.clone(), kind: "music", parts: [x.id for x in r.songs] }), class: "plain")
+                }
             }
         }
         let discs = r.songs.any({ x => x.disc != r.songs[0].disc })
@@ -107,38 +111,46 @@ pub fn draw_record(s: State, id: i64, mut v: web.View<Msg>) {
                 let x = r.songs[n].clone()
                 if discs && (n == 0 || x.disc != r.songs[n - 1].disc) { let key = "d${x.disc}"; v.li(key: key) { v => v.h2 { v => v.text("Disc ${x.disc}") } } }
                 let key = "x${x.id}"; v.li(key: key) { v =>
-                    let label = "Play ${x.title}"; v.el("button", class: "song", label: label) { v =>
-                        v.attr("type", "button")
-                        if s.tune == .Some(Tune { record: id, n }) { v.aria(.Current("true")) }
-                        v.on_click(.Tune(Tune { record: id, n }))
-                        v.span(class: "number") { v => v.text(if x.track > 0 { "${x.track}" } else { "${n + 1}" }) }
-                        v.span(class: "name") { v => v.text(x.title) }
-                        if x.artist != r.artist { v.span(class: "who") { v => v.text(x.artist) } }
-                        v.span(class: "time") { v => v.text(clock_of(x.duration_ms)) }
-                    }
+                    let t = track_of(r, n, n)
+                    draw_song(s, t, Tune { record: id, n }, if x.track > 0 { "${x.track}" } else { "${n + 1}" }, if x.artist != r.artist { x.artist } else { "" }, mut v)
+                    let add = "Add ${x.title} to a playlist"; draw_step("keep", add, PLUS, .Open(.Keep { name: x.title.clone(), kind: "music", parts: [x.id] }), mut v)
                 }
             }
         }
     }
 }
 
+/// The button that plays one song of an album or of a playlist.
+pub fn draw_song(s: State, x: Track, t: Tune, number: str, who: str, mut v: web.View<Msg>) {
+    let label = "Play ${x.song.title}"; v.el("button", key: "play", class: "song", label: label) { v =>
+        v.attr("type", "button")
+        if s.tune == .Some(t) { v.aria(.Current("true")) }
+        v.on_click(.Tune(t))
+        v.span(class: "number") { v => v.text(number) }
+        v.span(class: "name") { v => v.text(x.song.title) }
+        if who.len() > 0 { v.span(class: "who") { v => v.text(who) } }
+        v.span(class: "time") { v => v.text(clock_of(x.song.duration_ms)) }
+    }
+}
+
 /// A button with only an icon.
-pub fn draw_step(key: str, label: str, icon: str, msg: fn() -> Msg, mut v: web.View<Msg>) {
-    v.el("button", key: key, class: "step", label: label) { v => v.attr("type", "button"); v.attr("title", label); v.on_click(msg()); draw_icon(mut v, icon) }
+pub fn draw_step(key: str, label: str, icon: str, move msg: Msg, mut v: web.View<Msg>) {
+    v.el("button", key: key, class: "step", label: label) { v => v.attr("type", "button"); v.attr("title", label); v.on_click(msg.clone()); draw_icon(mut v, icon) }
 }
 
 /// The strip stays when the page changes, thus the music goes on. Issue 21 of the project tells why it does not go to
 /// the next song by itself.
 pub fn draw_strip(s: State, mut v: web.View<Msg>) {
     let .Some(t) = s.tune else { return }
-    let .Some(r) = find_record(s, t.record) else { return }
-    let x = r.songs[t.n].clone()
+    let .Some(r) = reel_of(s, t) else { return }
+    let .Some(now) = track_now(s) else { return }
+    let x = now.song.clone()
     v.section(key: "strip", class: "strip", label: "Music") { v =>
-        v.link(address_of(.Record(r.id)), class: "what") { v =>
-            draw_cover(r.id, r.title, mut v)
+        v.link(r.address, class: "what") { v =>
+            draw_cover(now.record, r.title, mut v)
             v.span { v =>
                 v.span(class: "name") { v => v.text(x.title) }
-                v.span(class: "facts") { v => v.text(if x.artist.is_empty() { artist_of(r) } else { x.artist.clone() }) }
+                v.span(class: "facts") { v => v.text(now.by) }
             }
         }
         for side in [(-1i64, "Previous song", BEFORE), (1, "Next song", NEXT)] {
@@ -154,6 +166,6 @@ pub fn draw_strip(s: State, mut v: web.View<Msg>) {
             v.attr("autoplay", "")
             v.attr("src", "/music/${x.id}")
         }
-        draw_step("quiet", "Close the music", CROSS, { => .Quiet }, mut v)
+        draw_step("quiet", "Close the music", CROSS, .Quiet, mut v)
     }
 }

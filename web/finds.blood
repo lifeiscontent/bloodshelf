@@ -1,0 +1,76 @@
+/// Finds subtitles for a video at OpenSubtitles.
+namespace bloodshelf_web
+
+/// See `FoundWords` in `words.blood` of the server.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct FoundWords { pub id: i64, pub name: str, pub language: str, pub downloads: i64, pub exact: bool, pub sounds: bool, pub machine: bool }
+
+@derive(std.Json)
+pub struct WantedWords { pub id: i64, pub sounds: bool }
+
+@derive(std.Json)
+pub struct GotWords { pub left: i64 }
+
+/// What the dialog shows. `taken` has the numbers of those that the person got.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Finds { pub language: str = "", pub found: Vec<FoundWords> = [], pub taken: Vec<i64> = [], pub note: str = "" }
+
+/// The languages that OpenSubtitles has the most subtitles in, in the order of their names.
+const SPOKEN: [(str, str); 43] = [
+    ("sq", "Albanian"), ("ar", "Arabic"), ("bn", "Bengali"), ("bs", "Bosnian"), ("bg", "Bulgarian"), ("ca", "Catalan"), ("zh-cn", "Chinese"),
+    ("zh-tw", "Chinese (Taiwan)"), ("hr", "Croatian"), ("cs", "Czech"), ("da", "Danish"), ("nl", "Dutch"), ("en", "English"), ("et", "Estonian"),
+    ("fi", "Finnish"), ("fr", "French"), ("de", "German"), ("el", "Greek"), ("he", "Hebrew"), ("hi", "Hindi"), ("hu", "Hungarian"),
+    ("id", "Indonesian"), ("it", "Italian"), ("ja", "Japanese"), ("ko", "Korean"), ("ms", "Malay"), ("no", "Norwegian"), ("fa", "Persian"),
+    ("pl", "Polish"), ("pt-pt", "Portuguese"), ("pt-br", "Portuguese (Brazil)"), ("ro", "Romanian"), ("ru", "Russian"), ("sr", "Serbian"), ("sk", "Slovak"),
+    ("sl", "Slovenian"), ("es", "Spanish"), ("sv", "Swedish"), ("ta", "Tamil"), ("th", "Thai"), ("tr", "Turkish"), ("uk", "Ukrainian"),
+    ("vi", "Vietnamese"),
+]
+
+/// The language for the first search, from the languages that the browser asks for, such as `de-AT,de;q=0.9`.
+pub fn first_language(wanted: str) -> str {
+    for part in wanted.split(",") {
+        let code = std.text.ascii_lower_str(part.split(";")[0].trim())
+        let short = code.split("-")[0].clone()
+        for l in SPOKEN { if l.0 == code { return l.0.clone() } }
+        if code.starts_with("zh") { return if code.contains("tw") || code.contains("hant") { "zh-tw" } else { "zh-cn" } }
+        if short == "pt" { return "pt-pt" }
+        if short == "nb" || short == "nn" { return "no" }
+        for l in SPOKEN { if l.0 == short { return l.0.clone() } }
+    }
+    "en"
+}
+
+/// Writes a number such as `48,213`.
+priv fn with_commas(n: i64) -> str { if n < 1000 { "$n" } else { let end = "${1000 + n % 1000}"; "${with_commas(n / 1000)},${end[1..4]}" } }
+
+pub fn draw_finds(s: State, item: i64, name: str, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Subtitles for $name") }
+    v.label { v =>
+        v.text("Language")
+        v.select { v =>
+            v.on_change { move l => .FindWords(move l) }
+            for l in SPOKEN { v.option(l.0, l.1, l.0 == s.finds.language) }
+        }
+    }
+    if s.is_loading(.Words { item }) { v.p(role: "status") { v => v.text("Searching.") } }
+    else if s.finds.note.len() > 0 { v.p(role: "status") { v => v.text(s.finds.note) } }
+    if s.finds.found.len() == 0 { return }
+    v.ul(class: "finds") { v =>
+        for w in s.finds.found {
+            let key = "w${w.id}"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(w.name) }
+                    v.span(class: "facts") { v =>
+                        if w.exact { v.span { v => v.text("For this file") } }
+                        if w.sounds { v.span { v => v.text("Tells the sounds") } }
+                        if w.machine { v.span { v => v.text("Translated by a machine") } }
+                        v.span { v => v.text(if w.downloads == 1 { "1 download" } else { "${with_commas(w.downloads)} downloads" }) }
+                    }
+                }
+                let has = s.finds.taken.contains(w.id)
+                let label = if has { "Added: ${w.name}" } else { "Add ${w.name}" }
+                v.button("take", if has { "Added" } else { "Add" }, .TakeWords { item, id: w.id, sounds: w.sounds }, class: "small", label: label, disabled: has || s.is_busy())
+            }
+        }
+    }
+}

@@ -1,0 +1,227 @@
+/// The playlists of the person: their page, and what a playlist plays.
+namespace bloodshelf_web
+
+/// `kind` is `music` or `video`. `parts` has the ids of the songs or of the videos.
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Playlist { pub id: i64, pub kind: str, pub name: str, pub parts: Vec<i64> }
+
+@derive(std.Json)
+pub struct NewPlaylist { pub kind: str, pub name: str, pub parts: Vec<i64> }
+
+@derive(std.Json)
+pub struct Parts { pub parts: Vec<i64> }
+
+/// A song with its album. `at` is its place in the playlist or on the album.
+pub struct Track { pub song: Song, pub record: i64, pub by: str, pub at: u64 }
+
+/// An album or a playlist, as the strip plays it.
+pub struct Reel { pub title: str, pub address: str, pub tracks: Vec<Track> }
+
+const HIGHER: str = "M7 2.6 12.4 8l-1.2 1.2L7 5 2.8 9.2 1.6 8z"
+const LOWER: str = "M7 11.4 1.6 6l1.2-1.2L7 9l4.2-4.2L12.4 6z"
+pub const PLUS: str = "M6.1 1.8h1.8v4.3h4.3v1.8H7.9v4.3H6.1V7.9H1.8V6.1h4.3z"
+
+pub fn find_playlist(s: State, id: i64) -> Option<Playlist> { for l in s.playlists { if l.id == id { return .Some(l.clone()) } }; .None }
+
+/// The songs of a playlist. A song that the library does not have now is not there.
+pub fn tracks_of(s: State, l: Playlist) -> Vec<Track> {
+    let places: std.Map<i64, (u64, u64)> = std.Map.new()
+    for r in 0..s.music.len() { for n in 0..s.music[r].songs.len() { let _ = places.insert(s.music[r].songs[n].id, (r, n)) } }
+    let out: Vec<Track> = []
+    for at in 0..l.parts.len() {
+        let .Some((r, n)) = places.get_cloned(l.parts[at]) else { continue }
+        out.push(track_of(s.music[r], n, at))
+    }
+    out
+}
+
+priv fn track_of(r: Record, n: u64, at: u64) -> Track {
+    let x = r.songs[n].clone()
+    Track { by: if x.artist.is_empty() { artist_of(r) } else { x.artist.clone() }, song: x, record: r.id, at }
+}
+
+/// The album or the playlist that `t` is in.
+pub fn reel_of(s: State, t: Tune) -> Option<Reel> {
+    if t.list {
+        let .Some(l) = find_playlist(s, t.record) else { return .None }
+        return .Some(Reel { title: l.name.clone(), address: address_of(.Playlist(l.id)), tracks: tracks_of(s, l) })
+    }
+    let .Some(r) = find_record(s, t.record) else { return .None }
+    .Some(Reel { title: r.title.clone(), address: address_of(.Record(r.id)), tracks: [track_of(r, n, n) for n in 0..r.songs.len()] })
+}
+
+/// The song that plays.
+pub fn track_now(s: State) -> Option<Track> {
+    let .Some(t) = s.tune else { return .None }
+    let .Some(r) = reel_of(s, t) else { return .None }
+    for x in r.tracks { if x.at == t.n { return .Some(x.clone()) } }
+    .None
+}
+
+/// The videos of a playlist, each with its place.
+priv fn videos_of(h: Home, l: Playlist) -> Vec<(u64, Item)> {
+    let out: Vec<(u64, Item)> = []
+    for at in 0..l.parts.len() { if find_item(h, l.parts[at]) is .Some(i) { out.push((at, i.clone())) } }
+    out
+}
+
+/// The video that comes after `id` in the playlist that plays.
+pub fn next_in_list(s: State, h: Home, id: i64) -> Option<Item> {
+    let .Some(l) = find_playlist(s, s.list) else { return .None }
+    let all = videos_of(h, l)
+    let .Some(at) = all.find_index({ x => x.1.id == id }) else { return .None }
+    if at + 1 < all.len() { .Some(all[at + 1].1.clone()) } else { .None }
+}
+
+/// The pictures that stand for a playlist: four different ones, or only the first one.
+priv fn pictures_of(s: State, l: Playlist) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.kind == "music" {
+        for t in tracks_of(s, l) { let one = "/music/${t.record}/cover"; if out.len() < 4 && !out.contains(one) { out.push(one) } }
+    } else if s.home is .Some(h) {
+        for x in videos_of(h, l) {
+            // All episodes of a show have the same poster.
+            let first = if find_show(h, x.1.id) is .Some(w) { w.episodes[0].id } else { x.1.id }
+            let one = "/media/$first/card"; if out.len() < 4 && !out.contains(one) { out.push(one) }
+        }
+    }
+    if out.len() < 4 { out.truncate(1) }
+    out
+}
+
+priv fn length_in(l: Playlist) -> str {
+    let n = l.parts.len()
+    if l.kind == "music" { if n == 1 { "1 song" } else { "$n songs" } } else if n == 1 { "1 video" } else { "$n videos" }
+}
+
+priv fn draw_mosaic(s: State, l: Playlist, mut v: web.View<Msg>) {
+    let pictures = pictures_of(s, l)
+    v.span(class: if pictures.len() == 4 { "poster four" } else { "poster" }) { v =>
+        v.attr("style", "--tint: ${tint_of(l.name)}")
+        for p in pictures { v.el("img", key: p) { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", p) } }
+    }
+}
+
+/// The playlists of one kind, in one row.
+pub fn draw_playlists(s: State, kind: str, wanted: str, mut v: web.View<Msg>) {
+    let shown: Vec<Playlist> = [l.clone() for l in s.playlists if l.kind == kind && has_text(l.name, wanted)]
+    if shown.len() == 0 { return }
+    let key = "lists-$kind"; v.section(key: key, class: "lists") { v =>
+        v.h2 { v => v.text("Playlists") }
+        v.ul(class: if kind == "music" { "row square" } else { "row" }) { v =>
+            for l in shown {
+                let key = "l${l.id}"; v.li(key: key) { v =>
+                    let label = "${l.name}, ${length_in(l)}"; v.link(address_of(.Playlist(l.id)), class: "card", label: label) { v =>
+                        draw_mosaic(s, l, mut v)
+                        v.span(class: "name") { v => v.text(l.name) }
+                        v.span(class: "facts") { v => v.text(length_in(l)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_playlist(s: State, id: i64, mut v: web.View<Msg>) {
+    let .Some(l) = find_playlist(s, id) else {
+        if s.is_loading(.Playlists) { v.p(class: "note wall", role: "status") { v => v.text("Loading.") } } else { draw_lost(mut v) }
+        return
+    }
+    let music = l.kind == "music"
+    let tracks: Vec<Track> = if music { tracks_of(s, l) } else { [] }
+    let videos: Vec<(u64, Item)> = if s.home is .Some(h) && !music { videos_of(h, l) } else { [] }
+    let length: i64 = 0
+    for t in tracks { length += t.song.duration_ms }
+    for x in videos { length += x.1.duration_ms }
+    let pictures = pictures_of(s, l)
+    let key = "list$id"; v.section(key: key, class: if music { "record" } else { "record films" }) { v =>
+        if pictures.len() > 0 { v.el("img", class: "glow") { v => v.attr("alt", ""); v.attr("src", pictures[0]) } }
+        v.div(class: "lid") { v =>
+            draw_mosaic(s, l, mut v)
+            v.div { v =>
+                draw_title(l.name, mut v)
+                v.p(class: "facts") { v => v.span { v => v.text(length_in(l)) }; if length > 0 { v.span { v => v.text(length_of(length)) } } }
+                v.div(class: "actions") { v =>
+                    if tracks.len() > 0 { let first = tracks[0].at; v.el("button", class: "solid") { v => v.attr("type", "button"); v.on_click(.Tune(Tune { record: id, n: first, list: true })); draw_icon(mut v, PLAY); v.text("Play") } }
+                    if videos.len() > 0 { let at = videos.find_index({ x => !x.1.finished }) ?? 0; draw_play(videos[at].1, mut v) }
+                    if l.parts.len() > 0 { v.button("arrange", if s.arranging { "Done" } else { "Change the order" }, .Arrange, class: "plain") }
+                    v.button("rename", "Rename", .Open(.RenameList { id, name: l.name.clone() }), class: "plain")
+                    v.button("drop", "Delete", .Open(.DropList { id, name: l.name.clone() }), class: "plain")
+                }
+            }
+        }
+        if l.parts.len() == 0 { v.p(class: "note bare") { v => v.text(if music { "Nothing is here. Open an album, and choose “Add to playlist”." } else { "Nothing is here. Open a film or a show, and choose “Add to playlist”." }) } }
+        v.el("ol", class: "songs") { v =>
+            for n in 0..tracks.len() {
+                let t = tracks[n].clone()
+                let key = "p${t.at}"; v.li(key: key) { v =>
+                    draw_song(s, t, Tune { record: id, n: t.at, list: true }, "${n + 1}", t.by, mut v)
+                    if s.arranging { draw_moves(t.song.title, t.at, l.parts.len(), mut v) }
+                }
+            }
+            for x in videos {
+                let i = x.1.clone()
+                let key = "p${x.0}"; v.li(key: key) { v =>
+                    let label = "Play ${name_of(i)}"; v.link(address_of(.Watch(i.id)), class: "episode", label: label) { v =>
+                        v.span(class: "still") { v =>
+                            v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/media/${i.id}/still") }
+                            draw_seen(mut v, seen_of(i))
+                        }
+                        v.div { v =>
+                            v.span(class: "name") { v => v.text(name_of(i)) }
+                            v.span(class: "facts") { v => v.text(if i.episode_name.is_empty() { length_of(i.duration_ms) } else { "${i.episode_name}, ${length_of(i.duration_ms)}" }) }
+                        }
+                    }
+                    if s.arranging { draw_moves(name_of(i), x.0, l.parts.len(), mut v) }
+                }
+            }
+        }
+    }
+}
+
+/// The buttons that move one part, or remove it.
+priv fn draw_moves(name: str, at: u64, count: u64, mut v: web.View<Msg>) {
+    v.div(class: "moves") { v =>
+        for m in [("up", "Move $name up", HIGHER, -1i64), ("down", "Move $name down", LOWER, 1), ("out", "Remove $name", CROSS, 0)] {
+            v.el("button", key: m.0, class: "step", label: m.1) { v =>
+                v.attr("type", "button")
+                if m.3 == -1 && at == 0 || m.3 == 1 && at + 1 == count { v.attr("disabled", "") }
+                v.on_click(.MovePart { at, by: m.3 })
+                draw_icon(mut v, m.2)
+            }
+        }
+    }
+}
+
+/// Moves one part of a playlist, or removes it when `by` is 0. The song that plays stays the same.
+pub fn move_part(mut s: State, id: i64, at: u64, by: i64) {
+    let .Some(n) = s.playlists.find_index({ l => l.id == id }) else { return }
+    let count = s.playlists[n].parts.len()
+    if at >= count { return }
+    let to = std.num.clamp(at.to_i64() + by, 0, count.to_i64() - 1).to_u64()
+    let parts: Vec<i64> = [s.playlists[n].parts[k] for k in 0..count if by != 0 || k != at]
+    if by != 0 { parts.swap(at, to) }
+    s.playlists[n].parts = move parts
+    let .Some(t) = s.tune else { return }
+    if !t.list || t.record != id { return }
+    if by == 0 {
+        if t.n == at { s.tune = .None } else if t.n > at { s.tune = .Some(Tune { n: t.n - 1, ..t }) }
+    } else if t.n == at { s.tune = .Some(Tune { n: to, ..t }) } else if t.n == to { s.tune = .Some(Tune { n: at, ..t }) }
+}
+
+/// The form that puts songs or videos into a playlist. The value 0 is a new playlist.
+pub fn draw_keep(s: State, name: str, kind: str, mut v: web.View<Msg>) {
+    let lists: Vec<Playlist> = [l.clone() for l in s.playlists if l.kind == kind]
+    v.h2 { v => v.text("Add $name to a playlist") }
+    if lists.len() > 0 {
+        v.label { v =>
+            v.text("Playlist")
+            v.select { v =>
+                v.attr("name", "list")
+                for n in 0..lists.len() { v.option("${lists[n].id}", lists[n].name, n == 0) }
+                v.option("0", "New playlist")
+            }
+        }
+    }
+    v.div(class: if lists.len() > 0 { "fresh" } else { "" }) { v => v.input("name", "Name of the new playlist", value: name, autocomplete: "off", maxlength: .Some(100)) }
+}

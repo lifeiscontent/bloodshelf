@@ -27,7 +27,7 @@ test "a card opens the details, and then the player with the stream of that vide
         page.locator(".lead .plot").wait_for_text("Bars & tones.")?
         page.screenshot()?.save("shots/details.png")?
         page.locator(".lead .solid").click()?
-        page.locator("video source").wait_for_count(2)?
+        page.locator("video source").wait_for_count(3)?
         assert page.eval<str>("document.querySelector('video source').getAttribute('src')")?.starts_with("/media/")
         assert page.eval<str>("location.pathname")?.starts_with("/watch/")
         page.locator(".watch header .small:first-child").click()?
@@ -71,7 +71,7 @@ test "a new person starts with an empty history" {
         page.goto(HOME)?
         page.locator(".tabs button").first().wait_for_text("Keep watching")?
         page.locator(".who").click()?
-        page.locator(".sheet .actions .plain").click()?
+        page.locator(".sheet .actions .plain").first().click()?
         page.locator("dialog input").fill("Ada")?
         page.locator("dialog .solid").click()?
         page.locator(".faces li:nth-child(2) .face").click()?
