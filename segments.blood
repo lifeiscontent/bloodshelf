@@ -53,7 +53,7 @@ pub struct StreamInfo {
 pub enum StreamPart { Header, Segment { index: u64 } }
 
 @derive(Copy, Eq, Show)
-pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64 } }
+pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64, wide: bool = false } }
 
 priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, range: str, zero: i64, as_is: bool, turn: u64 }
 
@@ -194,12 +194,12 @@ priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>
             if !p.sounds.any({ s => s.id == track && s.mime.len() > 0 }) { return .None }
             track
         },
-        .Aac { track } => {
-            if !p.sounds.any({ s => s.id == track && s.converts }) { return .None }
+        .Aac { track, wide } => {
+            if !p.sounds.any({ s => s.id == track && s.converts && (!wide || s.channels > 2) }) { return .None }
             let media = remux.open()?
             return .Some(match part {
-                .Header => aac_init(media, track)?,
-                .Segment { index } => aac_segment(media, track, p.zero, segments[index], index)?,
+                .Header => aac_init(media, track, wide)?,
+                .Segment { index } => aac_segment(media, track, p.zero, segments[index], index, wide)?,
             })
         },
     }

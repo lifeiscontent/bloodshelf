@@ -33,11 +33,31 @@ priv fn quoted(name: str) -> str { name.replace("\"", "'").replace("\n", " ").re
 /// Dolby and FLAC sound, which only some players can play. It is the best sound, thus those players must get it.
 priv fn is_best(s: SoundTrack) -> bool { s.codec == "ac3" || s.codec == "eac3" || s.codec == "flac" }
 
-priv fn sound_line(s: SoundTrack, name: str, group: str, first: bool, as_aac: bool) -> str {
+/// How a player gets a sound: as the file has it, or as AAC.
+@derive(Copy, Eq)
+priv enum SoundForm { Own, Surround, Stereo }
+
+priv fn sound_line(s: SoundTrack, name: str, group: str, first: bool, form: SoundForm) -> str {
     let tongue = if s.language.len() > 0 { ",LANGUAGE=\"${quoted(s.language)}\"" } else { "" }
-    let channels = if as_aac { 2 } else { s.channels }
+    let channels = match form { .Own => s.channels, .Surround => 6, .Stereo => 2 }
     let size = if channels > 0 { ",CHANNELS=\"$channels\"" } else { "" }
-    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"$group\",NAME=\"${quoted(name)}\"$tongue,DEFAULT=${if first { "YES" } else { "NO" }},AUTOSELECT=YES$size,URI=\"${if as_aac { "aac" } else { "sound" }}/${s.id}/list.m3u8\"\n"
+    let place = match form { .Own => "sound", .Surround => "surround", .Stereo => "aac" }
+    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"$group\",NAME=\"${quoted(name)}\"$tongue,DEFAULT=${if first { "YES" } else { "NO" }},AUTOSELECT=YES$size,URI=\"$place/${s.id}/list.m3u8\"\n"
+}
+
+/// About how many bits one second of the sound has.
+priv fn sound_bits(s: SoundTrack, form: SoundForm) -> u64 {
+    match form {
+        .Stereo => 192_000,
+        .Surround => 384_000,
+        .Own => match s.codec { "flac" => 450_000 * std.num.max(s.channels, 1), "ac3" | "eac3" => 640_000, _ => 192_000 },
+    }
+}
+
+/// The form that a sound has in a group. In the group `Own`, each sound is as good as possible.
+priv fn form_of(s: SoundTrack, group: SoundForm, surround: bool) -> SoundForm {
+    if s.mime.len() > 0 && (!s.converts || group is .Own && is_best(s)) { return .Own }
+    if surround && s.channels > 2 && !(group is .Stereo) { .Surround } else { .Stereo }
 }
 
 priv fn subtitle_line(s: Subtitle, name: str) -> str {
@@ -45,20 +65,25 @@ priv fn subtitle_line(s: Subtitle, name: str) -> str {
     "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"SUBTITLES\",NAME=\"${quoted(name)}\"$tongue,DEFAULT=NO,AUTOSELECT=YES,URI=\"subtitles/${s.id}/list.m3u8\"\n"
 }
 
-priv const SOUND_BITRATE: u64 = 192_000
+/// A set of the sounds of a film, and their codecs. `bits` is the size of one second of the largest sound.
+priv struct SoundGroup { id: str, codecs: Vec<str>, bits: u64 = 0 }
 
-/// A set of the sounds of a film, and their codecs.
-priv struct SoundGroup { id: str, codecs: Vec<str> }
+/// What a player asks for. With `only_usual`, an HDR film has only the pictures for a usual screen. With `all_words`, the
+/// list also names the subtitles that are pictures. They have no text there: an app that asks for them draws them itself.
+/// With `surround`, the list also has AAC sound with six channels, which a Chromecast cannot play.
+pub struct ListWish { pub only_usual: bool = false, pub all_words: bool = false, pub surround: bool = false }
 
-/// The names of the pictures in each quality, with one set of the sounds.
-priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: bool, only_usual: bool) -> str {
+/// The names of the pictures in each quality, with one set of the sounds. `less` is how much smaller these sounds are
+/// than those of the file.
+priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, less: u64, has_text: bool, only_usual: bool) -> str {
     let out = ""
     let sounds = if group is .Some(g) { ",${std.text.join(g.codecs, ",")}" } else { "" }
+    let bits = if group is .Some(g) { g.bits } else { 0 }
     let groups = "${if group is .Some(g) { ",AUDIO=\"${g.id}\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
-    if info.mime.len() > 0 { out.push("#EXT-X-STREAM-INF:BANDWIDTH=${info.bitrate},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n") }
+    if info.mime.len() > 0 { out.push("#EXT-X-STREAM-INF:BANDWIDTH=${std.num.max(info.bitrate.saturating_sub(less), info.bitrate / 2)},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n") }
     if only_usual && info.range != "SDR" && info.qualities.len() > 0 { out.clear() }
     for q in info.qualities {
-        out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + SOUND_BITRATE},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height},VIDEO-RANGE=SDR$groups\nconverted/${q.lines}/list.m3u8\n")
+        out.push("#EXT-X-STREAM-INF:BANDWIDTH=${q.bitrate + bits},CODECS=\"${codecs_of(q.mime)}$sounds\",RESOLUTION=${q.width}x${q.height},VIDEO-RANGE=SDR$groups\nconverted/${q.lines}/list.m3u8\n")
     }
     out
 }
@@ -66,38 +91,41 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, has_text: boo
 /// The first list that a player reads. It names the pictures, each sound and each subtitle track.
 /// Then it names the smaller qualities, and the player takes one that the network is fast enough for.
 ///
-/// A film with Dolby or FLAC sound has each sound two times: as the file has it, and as AAC. The player ignores
-/// what it cannot play, thus each one gets the best sound that it can play.
-///
-/// With `only_usual`, an HDR film has only the pictures for a usual screen. With `all_words`, the list also names the
-/// subtitles that are pictures. They have no text there: an app that asks for them draws them itself.
-pub fn film_list(info: StreamInfo, subtitles: [Subtitle], only_usual: bool, all_words: bool = false) -> str {
-    let has_words = subtitles.any({ s => all_words || !s.pictures })
+/// Each sound can be there three times: as the file has it, as AAC with six channels, and as stereo AAC. The player
+/// ignores what it cannot play, and a slow network gets the small one.
+pub fn film_list(info: StreamInfo, subtitles: [Subtitle], wish: ListWish) -> str {
+    let has_words = subtitles.any({ s => wish.all_words || !s.pictures })
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
     let groups: Vec<SoundGroup> = []
-    for everywhere in [false, true] {
-        if everywhere && !info.sounds.any({ s => is_best(s) && s.mime.len() > 0 && s.converts }) { continue }
-        let group = SoundGroup { id: if everywhere { "AAC" } else { "AUDIO" }, codecs: [] }
+    let before: Vec<SoundForm> = []
+    for kind in [SoundForm.Own, SoundForm.Surround, SoundForm.Stereo] {
+        let forms: Vec<SoundForm> = [form_of(s, kind, wish.surround) for s in info.sounds if s.mime.len() > 0 || s.converts]
+        if forms.is_empty() || forms == before { continue }
+        if kind is .Surround && !forms.contains(.Surround) { continue }
+        let group = SoundGroup { id: match kind { .Own => "AUDIO", .Surround => "SURROUND", .Stereo => "AAC" }, codecs: [] }
         let count: u64 = 0
         for s in info.sounds {
             if s.mime.len() == 0 && !s.converts { continue }
+            let form = forms[count]
             count += 1
             // Two tracks can have the same language and title, but each name must be different.
             let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { s.codec.clone() }
-            let as_aac = s.mime.len() == 0 || s.converts && (everywhere || !is_best(s))
-            out.push(sound_line(s, "$count. $title", group.id, count == 1, as_aac))
-            let codec = if as_aac { "mp4a.40.2" } else { codecs_of(s.mime) }
+            out.push(sound_line(s, "$count. $title", group.id, count == 1, form))
+            let codec = if form is .Own { codecs_of(s.mime) } else { "mp4a.40.2" }
             if !group.codecs.contains(codec) { group.codecs.push(codec) }
+            group.bits = std.num.max(group.bits, sound_bits(s, form))
         }
-        if count > 0 { groups.push(move group) }
+        groups.push(move group)
+        before = move forms
     }
     for n in 0..subtitles.len() {
-        if subtitles[n].pictures && !all_words { continue }
+        if subtitles[n].pictures && !wish.all_words { continue }
         let s = subtitles[n]
         let title = if s.title.len() > 0 { s.title.clone() } else if s.language.len() > 0 { s.language.clone() } else { "Subtitles" }
         out.push(subtitle_line(s, "${n + 1}. $title"))
     }
-    if groups.is_empty() { out.push(picture_lines(info, .None, has_words, only_usual)) }
-    for g in move groups { out.push(picture_lines(info, .Some(move g), has_words, only_usual)) }
+    if groups.is_empty() { out.push(picture_lines(info, .None, 0, has_words, wish.only_usual)) }
+    let most = if groups.is_empty() { 0 } else { groups[0].bits }
+    for g in move groups { let less = most.saturating_sub(g.bits); out.push(picture_lines(info, .Some(move g), less, has_words, wish.only_usual)) }
     out
 }

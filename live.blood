@@ -170,7 +170,7 @@ priv fn make_live_part(kind: StreamKind, header: bool, p: AirPiece, paces: std.s
             if track >= media.tracks.len() || !media.tracks[track].can_mux() { return .None }
             if header { .Some(remux.Muxer.new([remux.MuxTrack.of(media.tracks[track])], 0.0)?.init()) } else { .Some(copied_part(media, track, p)?) }
         },
-        .Aac { track } => {
+        .Aac { track, .. } => {
             if track >= media.tracks.len() || !can_convert(media.tracks[track]) { return .None }
             .Some(if header { aac_init(media, track)? } else { aac_segment(media, track, 0, remux.Segment { start: from, duration: length }, p.n)? })
         },
@@ -334,7 +334,7 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
             let info = i.clone()
             let load = Load { codec: .Avc, pixels: info.width * info.height, rate: 30.0, needed: info.mime.is_empty() }
             info.qualities = useful_qualities(info.qualities, load, known)
-            .Some(film_list(info, [], only_usual))
+            .Some(film_list(info, [], ListWish { only_usual }))
         })
     }
 

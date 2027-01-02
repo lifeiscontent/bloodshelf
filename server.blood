@@ -126,7 +126,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
             let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
             http.Response.bytes(200, move picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=3600")
         },
-        14 | 15 | 16 | 25 => {
+        14 | 15 | 16 | 25 | SURROUND_ROUTE => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let last = if req.route_id() == 14 { req.param(1) } else { req.param(2) }
@@ -140,7 +140,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
                 14 => .Picture,
                 15 => .Sound { track: track ?? std.u64.MAX },
                 25 => .Converted { lines: track ?? 0 },
-                _ => .Aac { track: track ?? std.u64.MAX },
+                n => .Aac { track: track ?? std.u64.MAX, wide: n == SURROUND_ROUTE },
             }
             let .Some(bytes) = Segments.stream_part(path, kind, part)? else { return not_found() }
             segment_response(move bytes)
@@ -153,7 +153,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
             let wish = std.text.from_utf8_lossy(req.query())
             // An app gives the subtitles to a TV itself, thus the list must not have them a second time.
             if wish == "screen=tv" { subtitles.clear() }
-            if req.route_id() == 20 { return playlist(film_list(info, subtitles, wish == "screen=sdr", wish == "words=pictures")) }
+            if req.route_id() == 20 { return playlist(film_list(info, subtitles, ListWish { only_usual: wish == "screen=sdr", all_words: wish == "words=pictures", surround: wish != "screen=tv" })) }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
@@ -198,6 +198,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
 }
 
 priv const MARKS_ROUTE: u32 = 116
+priv const SURROUND_ROUTE: u32 = 120
 
 /// A GIF file with one clear point. A browser shows a broken picture when there is no file.
 priv const CLEAR_PICTURE: [u8; 43] = [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 33, 249, 4, 1, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59]
@@ -265,6 +266,7 @@ pub layer MediaServer: http.App needs { Copies, Live, http.Client, Reels, Files,
         b.add(.Get, "/media/{id}/converted/{lines}/{part}", 25)?
         b.add(.Get, "/media/{id}/sound/{track}/{part}", 15)?
         b.add(.Get, "/media/{id}/aac/{track}/{part}", 16)?
+        b.add(.Get, "/media/{id}/surround/{track}/{part}", SURROUND_ROUTE)?
         b.add(.Get, "/api/items/{id}/next", 13)?
     }
 

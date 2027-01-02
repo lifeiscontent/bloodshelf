@@ -9,7 +9,9 @@ priv const AAC_FRAME: i64 = 1024
 /// The packets that the encoder needs before the first packet that the server sends.
 priv const AAC_EARLY: i64 = 2
 /// The bits of one second. A packet has room for 12288 bits, thus slow sound gets fewer.
-priv fn aac_bitrate(rate: u64) -> u64 { std.num.min(192_000, rate * 12) }
+priv fn aac_bitrate(rate: u64, wide: bool) -> u64 { if wide { std.num.min(384_000, rate * 24) } else { std.num.min(192_000, rate * 12) } }
+/// 5.1 sound has six channels.
+priv fn speakers(wide: bool) -> u64 { if wide { 6 } else { 2 } }
 const NANOSECOND: remux.TimeBase = remux.TimeBase { num: 1, den: 1_000_000_000 }
 
 /// AAC and ALAC go to the player as they are.
@@ -34,11 +36,11 @@ pub fn time_zero(media: remux.Media, tracks: [u64]) -> i64 needs { remux.Source 
     std.num.max(least ?? 0, 0)
 }
 
-priv fn aac_muxer(rate: u64) -> remux.Muxer fails { BadMedia } {
-    let silence: Vec<u8> = Vec.filled(4 * AAC_FRAME.to_u64(), 0)
-    let made = aacenc.encode(silence, rate, 2, aac_bitrate(rate)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
+priv fn aac_muxer(rate: u64, wide: bool) -> remux.Muxer fails { BadMedia } {
+    let silence: Vec<u8> = Vec.filled(2 * speakers(wide) * AAC_FRAME.to_u64(), 0)
+    let made = aacenc.encode(silence, rate, speakers(wide), aac_bitrate(rate, wide)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
     let track = remux.MuxTrack {
-        kind: .Audio, codec: .Aac, codec_private: made.config, timescale: rate.to_u32(), sample_rate: rate.to_u32(), channels: 2,
+        kind: .Audio, codec: .Aac, codec_private: made.config, timescale: rate.to_u32(), sample_rate: rate.to_u32(), channels: speakers(wide).to_u32(),
     }
     remux.Muxer.new([track], 0.0) catch { e => fail bad(e) }
 }
@@ -50,8 +52,8 @@ priv fn sound_rate(media: remux.Media, track: u64) -> u64 needs { remux.Source }
     rate
 }
 
-pub fn aac_init(media: remux.Media, track: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
-    aac_muxer(sound_rate(media, track)?)?.init()
+pub fn aac_init(media: remux.Media, track: u64, wide: bool = false) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
+    aac_muxer(sound_rate(media, track)?, wide)?.init()
 }
 
 /// Finds the places of packets that are shorter than the error of their times. The middle of many errors is near zero.
@@ -67,12 +69,14 @@ fn TinyPackets.place(mut r: TinyPackets, since: i64, length: i64, rate: u64) -> 
     (r.sum * 2 + length * r.count).div_floor(length * r.count * 2) * length + passed
 }
 
-/// Decodes `track` between two sample numbers, counted from time zero, and mixes it to stereo.
+/// Decodes `track` between two sample numbers, counted from time zero, and mixes it to stereo, or to 5.1
+/// sound when it is `wide`.
 /// Where the file has no sound the result is silent.
-priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from: i64, to: i64) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
+priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from: i64, to: i64, wide: bool = false) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
     let base = media.tracks[track].time_base
     let samples = remux.TimeBase { num: 1, den: rate.to_u32() }
-    let out: Vec<u8> = Vec.filled((to - from).to_u64() * 4, 0)
+    let sides = speakers(wide)
+    let out: Vec<u8> = Vec.filled((to - from).to_u64() * sides * 2, 0)
     let begin = first_time(media, track)? ?? 0
     let packets = media.packets_of([track])?
     let .Some(codec) = sound_codec(media.tracks[track]) else { fail bad_sound("the server does not know this codec") }
@@ -100,16 +104,16 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
         let at = NANOSECOND.convert(begin - zero, samples) + place_of_packet
         if at >= to { break }
         // One damaged packet is silent. The decoder must start again after it.
-        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data)
+        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data, wide)
         let .Some((next, sound)) = heard else { ear = open_ear(media.tracks[track], codec)?; continue }
         ear = move next
-        for n in 0..sound.len() / 2 {
+        for n in 0..sound.len() / sides {
             let place = at + n.to_i64() - from
             if place < 0 || place >= to - from { continue }
-            for side in 0..2u64 {
-                let level = std.f64.clamp(sound[n * 2 + side].to_f64() * 32767.0, -32768.0, 32767.0)
+            for side in 0..sides {
+                let level = std.f64.clamp(sound[n * sides + side].to_f64() * 32767.0, -32768.0, 32767.0)
                 let bits = (level.to_i64() & 0xFFFF).to_u64()
-                let spot = place.to_u64() * 4 + side * 2
+                let spot = (place.to_u64() * sides + side) * 2
                 out[spot] = (bits & 0xFF).to_u8()
                 out[spot + 1] = (bits >> 8).to_u8()
             }
@@ -119,13 +123,13 @@ priv fn decode_stereo(media: remux.Media, track: u64, zero: i64, rate: u64, from
 }
 
 /// Makes the AAC sound of the segment `index`, which is at `part`.
-pub fn aac_segment(media: remux.Media, track: u64, zero: i64, part: remux.Segment, index: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
+pub fn aac_segment(media: remux.Media, track: u64, zero: i64, part: remux.Segment, index: u64, wide: bool = false) -> Vec<u8> needs { remux.Source } fails { BadMedia, remux.Error } {
     let rate = sound_rate(media, track)?
     let first = first_aac_frame(part.start, rate)
     let end = std.num.max(first_aac_frame(part.start + part.duration, rate), first + 1)
     let from = (first - AAC_EARLY) * AAC_FRAME
-    let pcm = decode_stereo(media, track, zero, rate, from, (end + 2) * AAC_FRAME)?
-    let made = aacenc.encode(pcm, rate, 2, aac_bitrate(rate)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
+    let pcm = decode_sound(media, track, zero, rate, from, (end + 2) * AAC_FRAME, wide)?
+    let made = aacenc.encode(pcm, rate, speakers(wide), aac_bitrate(rate, wide)) catch { aacenc.Error { reason } => fail bad_sound(reason) }
     // The packet n gives the 1024 samples before the sample n * 1024.
     let packets: Vec<remux.Packet> = []
     for frame in first..end {
@@ -134,7 +138,7 @@ pub fn aac_segment(media: remux.Media, track: u64, zero: i64, part: remux.Segmen
             track: 0, pts: frame * AAC_FRAME, dts: .Some(frame * AAC_FRAME), duration: .Some(AAC_FRAME.to_u64()), key: true, data: made.packets[n].clone(),
         })
     }
-    aac_muxer(rate)?.fragment(index.to_u32() + 1, packets)?
+    aac_muxer(rate, wide)?.fragment(index.to_u32() + 1, packets)?
 }
 
 /// The first packet that starts at `seconds` or later. Two adjacent parts give the same answer, thus

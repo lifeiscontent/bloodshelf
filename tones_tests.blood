@@ -25,11 +25,11 @@ test "a usual screen gets a list without the HDR pictures" {
         mime: "video/mp4; codecs=\"hvc1.2.4.L150.B0\"", bitrate: 9, width: 3840, height: 2160, range: "PQ", duration: 4.0, segments: [], sounds: [], pieces: [],
         qualities: [Quality { lines: 1080, width: 1920, height: 1080, bitrate: 8, mime: "video/mp4; codecs=\"avc1.640028\"" }],
     }
-    assert film_list(info, [], false).contains("VIDEO-RANGE=PQ") && film_list(info, [], false).contains("VIDEO-RANGE=SDR")
-    assert !film_list(info, [], true).contains("PQ") && film_list(info, [], true).contains("converted/1080")
+    assert film_list(info, [], ListWish {}).contains("VIDEO-RANGE=PQ") && film_list(info, [], ListWish {}).contains("VIDEO-RANGE=SDR")
+    assert !film_list(info, [], ListWish { only_usual: true }).contains("PQ") && film_list(info, [], ListWish { only_usual: true }).contains("converted/1080")
     // A slow server has only the HDR pictures.
     info.qualities = []
-    assert film_list(info, [], true).contains("PQ")
+    assert film_list(info, [], ListWish { only_usual: true }).contains("PQ")
 }
 
 /// An `hvcC` record with one sequence parameter set.
@@ -53,6 +53,20 @@ test "a player that cannot play FLAC gets the sound as AAC" {
         mime: "video/mp4; codecs=\"avc1.640028\"", bitrate: 9, width: 1920, height: 1080, range: "SDR", duration: 4.0, segments: [], pieces: [], qualities: [],
         sounds: [SoundTrack { id: 1, language: "", title: "", codec: "flac", channels: 6, mime: "audio/mp4; codecs=\"fLaC\"", converts: true }],
     }
-    let list = film_list(info, [], false)
+    let list = film_list(info, [], ListWish {})
     assert list.contains("CODECS=\"avc1.640028,fLaC\"") && list.contains("CODECS=\"avc1.640028,mp4a.40.2\"")
+}
+
+test "a player can choose sound with six channels or stereo sound, and a slow network gets stereo" {
+    let info = StreamInfo {
+        mime: "video/mp4; codecs=\"avc1.640028\"", bitrate: 9_000_000, width: 1920, height: 1080, range: "SDR", duration: 4.0, segments: [], pieces: [], qualities: [],
+        sounds: [SoundTrack { id: 1, language: "", title: "", codec: "ac3", channels: 6, mime: "audio/mp4; codecs=\"ac-3\"", converts: true }, SoundTrack { id: 2, language: "", title: "", codec: "dts", channels: 2, mime: "", converts: true }],
+    }
+    let list = film_list(info, [], ListWish { surround: true })
+    for line in ["CHANNELS=\"6\",URI=\"sound/1/list.m3u8\"", "CHANNELS=\"6\",URI=\"surround/1/list.m3u8\"", "CHANNELS=\"2\",URI=\"aac/1/list.m3u8\"", "BANDWIDTH=9000000,CODECS=\"avc1.640028,ac-3,mp4a.40.2\"", "BANDWIDTH=8552000,CODECS=\"avc1.640028,mp4a.40.2\""] { assert list.contains(line) }
+    assert !list.contains("surround/2") && !film_list(info, [], ListWish {}).contains("surround/")
+}
+
+test "the channels of 7.1 sound go to their places in 5.1 sound" {
+    assert to_six([1.0, 2.0, 3.0, 4.0, 10.0, 20.0, 100.0, 200.0], 0x63F, 8).map({ v => (v.to_f64() * 10.0).round().to_i64() }) == [10, 20, 30, 40, 778, 1555]
 }

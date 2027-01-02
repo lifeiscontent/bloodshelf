@@ -195,11 +195,12 @@ priv fn number_moofs(mut part: Vec<u8>, track: u32, mut count: u32) {
     }
 }
 
-/// The sound goes into the copy as it is when each device of Apple can play it. MP4 files have AAC for all others.
-priv fn copy_sound(info: StreamInfo, sound: i64) -> Option<StreamKind> {
+/// The sound goes into the copy as it is when each device of Apple can play it. MP4 files have AAC for all others. A
+/// small copy has stereo sound.
+priv fn copy_sound(info: StreamInfo, sound: i64, small: bool) -> Option<StreamKind> {
     let t = info.sounds[info.sounds.find_index({ t => t.id.to_i64() == sound })?]
     for codec in ["mp4a.40", "alac", "ac-3", "ec-3", "flac"] { if t.mime.contains(codec) { return .Some(.Sound { track: t.id }) } }
-    if t.converts { .Some(.Aac { track: t.id }) } else { .None }
+    if t.converts { .Some(.Aac { track: t.id, wide: !small && t.channels > 2 }) } else { .None }
 }
 
 /// Writes the copy to `to`. The result is false when nobody wants it any more.
@@ -207,7 +208,7 @@ priv fn write_copy(file: str, path: str, kind: CopyKind, to: str) -> bool needs 
     let info = Segments.info(path)?
     let picture: StreamKind = if kind.lines == 0 { .Picture } else { .Converted { lines: kind.lines } }
     let times = if kind.lines == 0 { info.segments.clone() } else { info.pieces.clone() }
-    let sound = copy_sound(info, kind.sound)
+    let sound = copy_sound(info, kind.sound, kind.lines > 0)
     if kind.lines == 0 && info.mime.is_empty() || kind.sound >= 0 && sound.is_none() { fail BadMedia { reason: "the server cannot make this copy" } }
     let .Some(head) = Segments.stream_part(path, picture, .Header)? else { fail BadMedia { reason: "the server cannot make these pictures" } }
     let (traks, defaults, count): (Vec<u8>, Vec<u8>, u32) = ([], [], 0)

@@ -75,8 +75,9 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
-- A device gets Dolby Digital and FLAC sound as the file has it, when it can play that. Other devices get stereo sound.
-- It makes stereo sound from WMA (versions 1 and 2), DTS and Dolby TrueHD, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
+- A device gets Dolby Digital and FLAC sound as the file has it, when it can play that. Other devices get AAC.
+- It makes 5.1 sound from a track with more than two channels, also from one with 7.1. A slow network and a Chromecast get stereo sound.
+- It changes WMA (versions 1 and 2), DTS and Dolby TrueHD to AAC, with or without Atmos. From DTS-HD it uses the core, which has all the channels in normal DTS quality. A file with DTS-HD sound that has no core plays without sound. In an M2TS file, it uses the Dolby Digital sound that each disc has beside TrueHD.
 - It continues where you stopped, and plays the next episode.
 - The apps can download a film, an episode or a season, and play it without the server. Choose the original or a smaller size, and the language of the sound. The iPhone gets the file while the app sleeps. Your position goes to the server when it answers again. Subtitles that are text come with the file. Subtitles that are pictures need the server.
 - In the apps, one button skips the intro or the credits, and one starts the next episode. The server uses the chapters of the file. Without chapters, it finds the music that the episodes of a season share. A season needs two episodes for this.

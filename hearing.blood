@@ -1,6 +1,6 @@
 /// Opens the sounds that the server can change to AAC: AC-3, E-AC-3, DTS, TrueHD, FLAC, WMA, MP3, MP2, Opus, Vorbis and
 /// sound without compression. It also opens AAC and ALAC, which the players get as they are. Each packet becomes
-/// stereo sound.
+/// stereo or 5.1 sound.
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
@@ -267,6 +267,47 @@ priv fn to_pair(sound: [f32], mask: u64, channels: u64) -> Vec<f32> {
     out
 }
 
+/// Mixes the channels to the six of 5.1 sound: left, right, centre, low, back left and back right. Loudspeakers at the
+/// side and behind the person share the two at the back.
+priv fn to_six(sound: [f32], mask: u64, channels: u64) -> Vec<f32> {
+    if mask == 0x3F && channels == 6 { return sound.to_vec() }
+    // Both pairs together must not be louder than one pair.
+    let pair: f32 = if mask & 0x630 == 0x630 { 0.707 } else { 1.0 }
+    // For each channel: where it goes, a second place, and how loud it is there.
+    let ways: Vec<(u64, u64, f32)> = []
+    for bit in 0..18u64 {
+        if mask >> bit & 1 == 0 || ways.len() >= channels { continue }
+        ways.push(match bit {
+            0 | 1 | 2 | 3 => (bit, bit, 1.0),
+            4 | 9 => (4, 4, pair),
+            5 | 10 => (5, 5, pair),
+            6 => (0, 2, 0.707),
+            7 => (1, 2, 0.707),
+            8 => (4, 5, 0.707),
+            12 => (0, 0, 0.707),
+            13 => (2, 2, 0.707),
+            14 => (1, 1, 0.707),
+            15 => (4, 4, 0.707),
+            17 => (5, 5, 0.707),
+            _ => (4, 5, 0.5),
+        })
+    }
+    let count = sound.len() / channels
+    let out: Vec<f32> = Vec.filled(count * 6, 0.0)
+    for c in 0..ways.len() {
+        let (a, b, gain) = ways[c]
+        for n in 0..count {
+            let level = sound[n * channels + c] * gain
+            out[n * 6 + a] += level
+            if b != a { out[n * 6 + b] += level }
+        }
+    }
+    out
+}
+
+/// Gives 5.1 sound when it is `wide`, and stereo sound when it is not.
+priv fn to_speakers(wide: bool, sound: [f32], mask: u64, channels: u64) -> Vec<f32> { if wide { to_six(sound, mask, channels) } else { to_pair(sound, mask, channels) } }
+
 /// The sound of a DVD with 20 or 24 bits. First come the high 16 bits of two samples of each channel, then the low
 /// bits of all of them.
 priv fn dvd_samples(d: [u8], k: PcmKind, channels: u64) -> Vec<f32> {
@@ -301,40 +342,40 @@ priv fn pcm_samples(d: [u8], k: PcmKind) -> Vec<f32> {
     out
 }
 
-/// Decodes one packet to stereo. The decoder goes in and comes back.
-fn Ear.hear(move e: Ear, d: [u8]) -> (Ear, Vec<f32>) fails { BadMedia } {
+/// Decodes one packet to stereo, or to 5.1 sound when it is `wide`. The decoder goes in and comes back.
+fn Ear.hear(move e: Ear, d: [u8], wide: bool = false) -> (Ear, Vec<f32>) fails { BadMedia } {
     match move e {
         .Ac3(mine) => {
             let x = move mine
             let head = ac3.read_head(d) catch { ac3.Error { reason } => fail bad_sound(reason) }
             let sound = x.decode(d) catch { ac3.Error { reason } => fail bad_sound(reason) }
-            let pair = if head.channels == 2 { sound } else { x.levels.mix(sound, head.mask, head.channels, 2, true) }
+            let pair = if wide { to_six(sound, head.mask, head.channels) } else if head.channels == 2 { sound } else { x.levels.mix(sound, head.mask, head.channels, 2, true) }
             (.Ac3(move x), pair)
         },
         .Dts(mine) => {
             let x = move mine
             let .Some(head) = dts.read_head(d) else { fail bad_sound("the packet has no header") }
             let sound = x.decode(d) catch { dts.Error { reason } => fail bad_sound(reason) }
-            (.Dts(move x), to_pair(sound, head.mask, head.channels))
+            (.Dts(move x), to_speakers(wide, sound, head.mask, head.channels))
         },
         .TrueHd(mine) => {
             let x = move mine
             let sound = x.decode(d) catch { truehd.Error { reason } => fail bad_sound(reason) }
-            (.TrueHd(move x), to_pair(sound.samples, sound.mask, sound.channels))
+            (.TrueHd(move x), to_speakers(wide, sound.samples, sound.mask, sound.channels))
         },
         .Mp3(mine) => {
             let x = move mine
             let .Some(head) = mp3dec.read_head(d, 0) else { fail bad_sound("the packet has no header") }
             let out: Vec<u8> = []
             x.frame(d, mut out)
-            (.Mp3(move x), to_pair(from_16(out), 4, head.channels))
+            (.Mp3(move x), to_speakers(wide, from_16(out), 4, head.channels))
         },
         .Mp2(mine) => {
             let x = move mine
             let .Some(head) = mp2dec.read_head(d, 0) else { fail bad_sound("the packet has no header") }
             let out: Vec<f32> = []
             let _ = x.frame(head, d, mut out)
-            (.Mp2(move x), to_pair(out, 4, head.channels))
+            (.Mp2(move x), to_speakers(wide, out, 4, head.channels))
         },
         .Opus { decoder: mine, channels } => {
             let x = move mine
@@ -346,19 +387,19 @@ fn Ear.hear(move e: Ear, d: [u8]) -> (Ear, Vec<f32>) fails { BadMedia } {
                 let sorted: Vec<f32> = [sound[n / channels * channels + order[n % channels]] for n in 0..sound.len()]
                 sound = move sorted
             }
-            (.Opus { decoder: move x, channels }, to_pair(sound, vorbis.channel_mask(channels), channels))
+            (.Opus { decoder: move x, channels }, to_speakers(wide, sound, vorbis.channel_mask(channels), channels))
         },
         .Vorbis { decoder: mine, channels } => {
             let x = move mine
             let sound = x.decode(d) catch { vorbis.Error { reason } => fail bad_sound(reason) }
-            (.Vorbis { decoder: move x, channels }, to_pair(sound, vorbis.channel_mask(channels), channels))
+            (.Vorbis { decoder: move x, channels }, to_speakers(wide, sound, vorbis.channel_mask(channels), channels))
         },
         .Wma { decoder: mine, channels } => {
             let x = move mine
             let sound = x.decode(d) catch { wma.Error { reason } => fail bad_sound(reason) }
-            (.Wma { decoder: move x, channels }, to_pair(sound, 4, channels))
+            (.Wma { decoder: move x, channels }, to_speakers(wide, sound, 4, channels))
         },
-        .Pcm { kind, channels } => (.Pcm { kind, channels }, to_pair(if kind.pairs { dvd_samples(d, kind, channels) } else { pcm_samples(d, kind) }, if channels <= 8 { vorbis.channel_mask(channels) } else { 0 }, channels)),
+        .Pcm { kind, channels } => (.Pcm { kind, channels }, to_speakers(wide, if kind.pairs { dvd_samples(d, kind, channels) } else { pcm_samples(d, kind) }, if channels <= 8 { vorbis.channel_mask(channels) } else { 0 }, channels)),
         .Flac(mine) => {
             let x = move mine
             let out: Vec<u8> = []
@@ -370,19 +411,19 @@ fn Ear.hear(move e: Ear, d: [u8]) -> (Ear, Vec<f32>) fails { BadMedia } {
             // A sample of 12 bits is in two bytes, and its sound is then too low.
             let gain = (1u64 << ((bits + 7) / 8 * 8 - bits)).to_f64().to_f32()
             if gain > 1.0 { for n in 0..sound.len() { sound[n] = sound[n] * gain } }
-            (.Flac(move x), to_pair(sound, vorbis.channel_mask(channels), channels))
+            (.Flac(move x), to_speakers(wide, sound, vorbis.channel_mask(channels), channels))
         },
         .Aac { core, config, decoder } => {
             let x = (move decoder) ?? (aac.Decoder.open(core.0, core.1, config, d) catch { aac.Error { reason } => fail bad_sound(reason) })
             let sound = x.decode(d) catch { aac.Error { reason } => fail bad_sound(reason) }
             let channels = x.channels()
-            (.Aac { core, config, decoder: .Some(move x) }, to_pair([(v.to_f64() / 32768.0).to_f32() for v in sound], aac.channel_mask(channels), channels))
+            (.Aac { core, config, decoder: .Some(move x) }, to_speakers(wide, [(v.to_f64() / 32768.0).to_f32() for v in sound], aac.channel_mask(channels), channels))
         },
         .Alac(mine) => {
             let x = move mine
             let sound = x.decode(d) catch { alac.Error { reason } => fail bad_sound(reason) }
             let (channels, whole) = (x.format.channels, (1i64 << (x.format.bits - 1).to_i64()).to_f64())
-            (.Alac(move x), to_pair([(v.to_f64() / whole).to_f32() for v in sound], alac.channel_mask(channels), channels))
+            (.Alac(move x), to_speakers(wide, [(v.to_f64() / whole).to_f32() for v in sound], alac.channel_mask(channels), channels))
         },
     }
 }
