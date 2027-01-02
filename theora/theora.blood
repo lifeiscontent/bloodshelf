@@ -9,6 +9,8 @@ priv struct Area { across: u64, down: u64, first: u64 }
 
 pub struct Decoder {
     head: Head, tables: Tables
+    /// VP3 has a different start of each picture, and a small rule of its own for long runs.
+    is_vp3: bool
     areas: Vec<Area>
     /// The order of the blocks in the file, and the place of each group of 16 blocks in this order.
     order: Vec<u32>, groups: Vec<u64>
@@ -61,8 +63,10 @@ priv fn short(v: i64) -> i64 { (v + 32_768 & 0xFFFF) - 32_768 }
 
 /// Opens a film. `first` and `third` are the first packet and the third one.
 pub fn Decoder.new(first: [u8], third: [u8]) -> Decoder fails { Error } {
-    let head = read_head(first)?
-    let tables = read_tables(third)?
+    Decoder.with(read_head(first)?, read_tables(third)?, false)
+}
+
+fn Decoder.with(head: Head, move tables: Tables, is_vp3: bool) -> Decoder {
     let (half_x, half_y): (u64, u64) = (if head.form == 3 { 1 } else { 2 }, if head.form == 0 { 2 } else { 1 })
     let (w, h) = (head.across / 8, head.down / 8)
     let (cw, ch) = (w / half_x, h / half_y)
@@ -86,7 +90,7 @@ pub fn Decoder.new(first: [u8], third: [u8]) -> Decoder fails { Error } {
     } } }
     let count = order.len()
     Decoder {
-        head, tables, areas, order, groups, squares, last: empty_frame(areas), golden: empty_frame(areas), has_picture: false,
+        head, tables, is_vp3, areas, order, groups, squares, last: empty_frame(areas), golden: empty_frame(areas), has_picture: false,
         froms: Vec.filled(count, WHOLE), moves: Vec.filled(count, (0, 0)), levels: Vec.filled(count, 0), steps: Vec.filled(count, 0), places: Vec.filled(count, 0),
         counts: Vec.filled(count, 0), averages: Vec.filled(count, 0), numbers: Vec.filled(count * 64, 0),
     }
@@ -117,13 +121,17 @@ pub fn Decoder.open(d: [u8]) -> Decoder fails { Error } {
 /// to the bottom. A packet without data shows the last picture again.
 pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
     if d.is_empty() && x.has_picture { return x.show() }
-    if d.is_empty() || d[0] & 0x80 != 0 { fail bad("the packet has no picture") }
-    let b = Bits { d: d.to_vec(), at: 1 }
+    if d.is_empty() || !x.is_vp3 && d[0] & 0x80 != 0 { fail bad("the packet has no picture") }
+    // The first bit of Theora tells that the packet has a picture. VP3 does not have this bit.
+    let b = Bits { d: d.to_vec(), at: if x.is_vp3 { 0 } else { 1 } }
     let whole = !b.flag()
     if !whole && !x.has_picture { fail bad("the first picture is absent") }
-    let levels: Vec<u64> = [b.read(6)]
-    while levels.len() < 3 && b.flag() { levels.push(b.read(6)) }
-    if whole && b.read(3) != 0 { fail bad("the server does not know this kind of picture") }
+    let levels: Vec<u64> = []
+    if x.is_vp3 { levels.push(read_vp3_start(whole, mut b)?) } else {
+        levels.push(b.read(6))
+        while levels.len() < 3 && b.flag() { levels.push(b.read(6)) }
+        if whole && b.read(3) != 0 { fail bad("the server does not know this kind of picture") }
+    }
     x.pick_blocks(whole, mut b)
     if whole { for n in 0..x.froms.len() { x.froms[n] = WHOLE } } else { x.read_kinds(mut b) }
     let coded: Vec<u32> = [n for n in x.order if x.froms[n.to_u64()] != SAME]
@@ -146,9 +154,9 @@ pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
 priv fn Decoder.pick_blocks(mut x: Decoder, whole: bool, mut b: Bits) {
     if whole { return }
     let count = x.groups.len() - 1
-    let parts = Runs.new(true)
+    let parts = Runs.of_blocks(x.is_vp3)
     let partly: Vec<bool> = [parts.next(mut b) for _ in 0..count]
-    let all = Runs.new(true)
+    let all = Runs.of_blocks(x.is_vp3)
     let full: Vec<bool> = [!p && all.next(mut b) for p in partly]
     let some = Runs.new(false)
     for g in 0..count {

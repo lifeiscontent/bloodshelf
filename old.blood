@@ -1,10 +1,10 @@
 /// Opens the pictures that Apple devices and browsers cannot play, or that only new ones can: MPEG-1, MPEG-2,
-/// MPEG-4 (DivX and Xvid), Theora, the MPEG-4 of Microsoft (DivX 3), Windows Media 7 to 9, VC-1, Motion JPEG, VP8, VP9 and AV1.
+/// MPEG-4 (DivX and Xvid), Theora, VP3, the MPEG-4 of Microsoft (DivX 3), Windows Media 7 to 9, VC-1, Motion JPEG, VP8, VP9 and AV1.
 /// `convert.blood` makes H.264 from them.
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-pub enum PictureCodec { Avc, Hevc, Mpeg2, Mpeg4, Microsoft, Vc1, Vp6, Theora, Dv, Mjpeg, Vp8, Vp9, Av1 }
+pub enum PictureCodec { Avc, Hevc, Mpeg2, Mpeg4, Microsoft, Vc1, Vp6, Theora, Vp3, Dv, Mjpeg, Vp8, Vp9, Av1 }
 
 /// The version of the MPEG-4 of Microsoft. Windows Media Video 7 and 8 are versions of it too.
 priv fn microsoft_version(tag: str) -> wmv.Old {
@@ -18,7 +18,7 @@ priv struct OldConfig { tag: str, data: Vec<u8> }
 priv fn old_picture_entry(codec: str, tag: str, config: [u8], width: u64, height: u64, extra: [Vec<u8>] = []) -> Vec<u8> {
     let boxes: Vec<Vec<u8>> = [mp4_box("bcfg", [std.bytes.of_str(tag), config.to_vec()])]
     for e in extra { boxes.push(e.clone()) }
-    picture_entry(match codec { "mpeg2" => "m2v1", "mjpeg" => "jpeg", "msmpeg4" => "MP43", "vp6" => "VP6F", "theora" => "theo", "dv" => "dvc ", "wmv3" => "WMV3", "vc1" => "WVC1", _ => "mp4v" }, width, height, boxes)
+    picture_entry(match codec { "mpeg2" => "m2v1", "mjpeg" => "jpeg", "msmpeg4" => "MP43", "vp6" => "VP6F", "theora" => "theo", "vp3" => "VP31", "dv" => "dvc ", "wmv3" => "WMV3", "vc1" => "WVC1", _ => "mp4v" }, width, height, boxes)
 }
 
 /// An MKV file can have the description of an AVI file.
@@ -42,6 +42,7 @@ pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
             "V_MPEG4/MS/V3" | "MP43" | "s263" | "h263" => "msmpeg4",
             "VP6F" => "vp6",
             "V_THEORA" | "theo" => "theora",
+            "VP31" => "vp3",
             "WMV3" => "wmv3",
             "WVC1" | "vc-1" => "vc1",
             "dvc " | "dvcp" | "dvpp" | "dv5n" | "dv5p" | "dvh2" | "dvh3" | "dvh4" | "dvh5" | "dvh6" | "dvhp" | "dvhq" => "dv",
@@ -56,6 +57,7 @@ pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
         "wmv3" | "vc1" => .Some(.Vc1),
         "vp6" => .Some(.Vp6),
         "theora" => .Some(.Theora),
+        "vp3" => .Some(.Vp3),
         "dv" => .Some(.Dv),
         "mjpeg" => .Some(.Mjpeg),
         _ => .None,
@@ -64,7 +66,7 @@ pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
 
 /// The name of the codec for the catalogue.
 pub fn picture_codec_name(t: remux.Track) -> str {
-    match picture_codec(t) { .Some(.Mpeg2) => "mpeg2", .Some(.Mpeg4) => "mpeg4", .Some(.Microsoft) => if microsoft_version(old_config(t).tag) is .H263 | .Spark { "h263" } else { "msmpeg4" }, .Some(.Vp6) => "vp6", .Some(.Theora) => "theora", .Some(.Dv) => "dv", .Some(.Vc1) => "vc1", .Some(.Mjpeg) => "mjpeg", _ => codec_label(t) }
+    match picture_codec(t) { .Some(.Mpeg2) => "mpeg2", .Some(.Mpeg4) => "mpeg4", .Some(.Microsoft) => if microsoft_version(old_config(t).tag) is .H263 | .Spark { "h263" } else { "msmpeg4" }, .Some(.Vp6) => "vp6", .Some(.Theora) => "theora", .Some(.Vp3) => "vp3", .Some(.Dv) => "dv", .Some(.Vc1) => "vc1", .Some(.Mjpeg) => "mjpeg", _ => codec_label(t) }
 }
 
 /// Tells if a player can get the pictures as they are. The names of the other ones mean nothing to a player.
@@ -121,6 +123,7 @@ priv fn open_old(t: remux.Track, codec: PictureCodec) -> OldDecoder needs { std.
         },
         .Vp6 => .Vp6 { decoder: vp6.Decoder.new(), turns: c.tag != "VP6F" && c.tag != "FLV4" },
         .Theora => .Theora(theora.Decoder.open(c.data) catch { theora.Error { reason } => fail avc.Error { reason: reason.clone() } }),
+        .Vp3 => .Theora(theora.Decoder.of_vp3(t.width.to_u64(), t.height.to_u64()) catch { theora.Error { reason } => fail avc.Error { reason: reason.clone() } }),
         .Dv => .Dv(dv.Decoder.new(is_first_dv(c.tag))),
         .Vp8 => .Vp8(vp8dec.Decoder.new()),
         .Vp9 => .Vp9(vp9dec.Decoder.new()),

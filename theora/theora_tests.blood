@@ -83,3 +83,38 @@ test "an empty packet shows the last picture again, and damaged headers are refu
     let short: Option<Decoder> = try Decoder.open([2, 255])
     assert short.is_none()
 }
+
+/// Makes five pictures of VP3 from numbers in a fixed order. ffmpeg accepts only runs of blocks that fit, thus these are exact.
+priv fn vp3_film(first: u64) -> Vec<Vec<u8>> {
+    let seed = first
+    let out: Vec<Vec<u8>> = []
+    for k in 0..5u64 {
+        let p = Pen {}
+        p.put((if k == 0 { 0u64 } else { 128 }) | next(mut seed) & 63, 8)
+        if k == 0 { p.put(8, 16) } else {
+            // All six groups change in parts. The runs of their 72 blocks have the length 1 or 2.
+            p.put(0b1111000, 7)
+            p.put(next(mut seed) & 1, 1)
+            let left: u64 = 72
+            while left > 0 { let n = std.num.min(left, 1 + (next(mut seed) & 1)); p.put(n - 1, 2); left -= n }
+        }
+        while p.all.len() < 700 || p.free > 0 { p.put(next(mut seed) & 1, 1) }
+        out.push(p.all.clone())
+    }
+    out
+}
+
+test "the pictures of VP3 are the same as those of ffmpeg" {
+    for (seed, sum) in [(2u64, 2372124854u64), (7, 400005065), (19, 648434604)] {
+        let d = Decoder.of_vp3(64, 48)?
+        let all: Vec<u8> = []
+        for p in vp3_film(seed) { all.push_bytes(d.decode(p)?) }
+        assert sum_of(all) == sum
+    }
+}
+
+test "a different version of VP3 is refused" {
+    let d = Decoder.of_vp3(64, 48)?
+    let shown: Option<Vec<u8>> = try d.decode([36, 0, 0, 1, 2, 3])
+    assert shown.is_none()
+}

@@ -143,6 +143,7 @@ priv fn starts_picture_group(format: [u8], d: [u8]) -> bool {
     match avi_picture_codec(name) {
         "msmpeg4" => return wmv.is_whole(microsoft_version(name), d),
         "vp6" => return vp6.is_whole(d),
+        "vp3" => return theora.is_whole_vp3(d),
         "wmv3" => return wmv.vc_is_whole(format[40..], false, d),
         "vc1" => return wmv.vc_is_whole(format[40..], true, d),
         _ => {},
@@ -160,6 +161,7 @@ priv fn avi_picture_codec(name: str) -> str {
         "MPG2" | "MPEG" | "MPG1" | "MMES" | "DVR." | "M2V1" | "M1V1" => "mpeg2",
         "MP43" | "DIV3" | "DIV4" | "DIV5" | "DIV6" | "MPG3" | "DVX3" | "AP41" | "COL1" | "MP42" | "DIV2" | "MPG4" | "MP41" | "DIV1" | "WMV1" | "WMV2" | "FLV1" | "H263" | "S263" | "U263" | "X263" => "msmpeg4",
         "VP60" | "VP61" | "VP62" | "VP6F" | "FLV4" => "vp6",
+        "VP31" => "vp3",
         "WMV3" => "wmv3",
         "WVC1" | "WMVA" => "vc1",
         "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",

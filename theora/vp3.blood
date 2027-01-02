@@ -1,0 +1,32 @@
+/// The pictures of VP3, from which Theora comes. A file with VP3 has no tables, because they are always the same.
+/// See "Theora Specification", appendix B.
+namespace theora
+
+/// The limits, the levels, the matrices and the codes of appendix B, in the form of the third packet of Theora.
+priv const VP3_TABLES: str = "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"
+
+/// Tells if a picture of VP3 needs no other picture.
+pub fn is_whole_vp3(d: [u8]) -> bool { !d.is_empty() && d[0] & 0x80 == 0 }
+
+/// Opens a film with the pictures of VP3.
+pub fn Decoder.of_vp3(width: u64, height: u64) -> Decoder fails { Error } {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 { fail bad("the pictures have a size that is not possible") }
+    let (across, down) = ((width + 15) / 16 * 16, (height + 15) / 16 * 16)
+    // The first line of the picture is the first line of the frame, which has its lines from the bottom to the top.
+    let head = Head { across, down, width, height, left: 0, low: down - height, rate: 1, scale: 1, shape: (0, 0), shift: 0, form: 0, is_old: false }
+    let tables = std.enc.base64_decode_vec(std.bytes.of_str(VP3_TABLES), .Standard) catch { _ => fail bad("the tables of VP3 are damaged") }
+    Decoder.with(head, read_tables(tables)?, true)
+}
+
+/// Reads the start of a picture after the bit with its kind. The result is its level.
+fn read_vp3_start(whole: bool, mut b: Bits) -> u64 fails { Error } {
+    b.at += 1
+    let level = b.read(6)
+    if whole {
+        // The sides come in units that the container tells better.
+        b.at += 8
+        // Version 3.1 has the number 1. The one before it has other rules, and no free description of them exists.
+        if b.read(5) != 1 || b.read(3) != 0 { fail bad("the server does not know this version of VP3") }
+    }
+    level
+}
