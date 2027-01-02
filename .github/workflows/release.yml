@@ -266,6 +266,8 @@ jobs:
           sparse-checkout: |
             /.github/release/
             /changelog/
+            /packaging/homebrew/
+            /Casks/
           sparse-checkout-cone-mode: false
       - uses: ./.github/release/download
         with:
@@ -286,3 +288,6 @@ jobs:
           mkdir "$RUNNER_TEMP/dist"
           find "$RUNNER_TEMP/in" -type f ! -name SHA256SUMS -exec cp {} "$RUNNER_TEMP/dist/" \;
           bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist"
+      - name: Homebrew cask
+        if: inputs.channel == 'stable'
+        run: bash .github/release/publish-cask.sh "$RUNNER_TEMP/dist"
