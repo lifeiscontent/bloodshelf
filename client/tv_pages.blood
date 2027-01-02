@@ -35,7 +35,7 @@ priv fn draw_tv(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.col("tv-top", ui.Box { h: .Fixed { pt: top }, gap: 12.0, pad: insets(side, s.over + BAR + (if is_phone(size) { 6.0 } else { 14.0 }), side, 0.0), style: st }) { mut v =>
         if is_phone(size) { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
         v.row("head", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 12.0 }) { mut v =>
-            if !is_phone(size) { write(mut v, "title", "TV", face(BOLD, 28.0), INK); v.spacer("space", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
+            if !is_phone(size) { write(mut v, "title", "TV", face(BOLD, T_PAGE), INK); v.spacer("space", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
             tv_parts(mut v, s, size)
             v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
             if guide {
@@ -55,14 +55,14 @@ priv fn group_name(s: State) -> str { if s.tv.group.is_empty() { "All channels" 
 
 priv fn tv_parts(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let high: f32 = if is_phone(size) || s.touch { 38.0 } else { 32.0 }
-    v.row("parts", ui.Box { w: .Hug, h: .Fixed { pt: high }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: 9.0 }) }) { mut v =>
+    v.row("parts", ui.Box { w: .Hug, h: .Fixed { pt: high }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: R_CONTROL }) }) { mut v =>
         for k in [(TvPart.Now, "On now"), (TvPart.Guide, "Guide"), (TvPart.Recordings, "Recordings")] {
             let on = s.tv.part == k.0
-            let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
+            let st = v.style(ui.Style { radius: R_TINY, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
             v.row(k.1, ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
                 v.on_click(.TvPart { part: k.0 })
                 v.describe_label(k.1)
-                write(mut v, "text", k.1, face(MEDIUM, 14.0), if on { INK } else { QUIET })
+                write(mut v, "text", k.1, face(MEDIUM, T_LABEL), if on { INK } else { QUIET })
             }
         }
     }
@@ -94,7 +94,7 @@ priv fn channel_cards(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let g = tv_grid(s, size)
     let text = s.tv.text.trim()
     if s.tv.shown.is_empty() && (text.is_empty() || s.tv.found.is_empty()) {
-        v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", if text.is_empty() { "There are no channels here." } else { "No channel and no program has that name." }, face(REGULAR, 15.0), QUIET) }
+        v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", if text.is_empty() { "There are no channels here." } else { "No channel and no program has that name." }, face(REGULAR, T_BODY), QUIET) }
     }
     v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: TILE_ROW * g.first.to_f32() })
     for y in g.first..g.end {
@@ -104,7 +104,7 @@ priv fn channel_cards(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     }
     v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: TILE_ROW * (g.rows - g.end).to_f32() })
     if text.len() > 0 && s.tv.found.len() > 0 {
-        v.row("found-name", ui.Box { pad: insets(side, 14.0, side, 6.0) }) { mut v => write(mut v, "text", "In the guide", face(BOLD, 16.0), INK) }
+        v.row("found-name", ui.Box { pad: insets(side, 14.0, side, 6.0) }) { mut v => write(mut v, "text", "In the guide", face(BOLD, T_GROUP), INK) }
         for n in 0..s.tv.found.len() { program_row(mut v, s, n, s.tv.found[n], size, true) }
     }
 }
@@ -112,7 +112,7 @@ priv fn channel_cards(mut v: ui.View<Msg>, s: State, size: ui.Size) {
 priv fn channel_card(mut v: ui.View<Msg>, s: State, n: u64, c: TvChannel, w: f32) {
     let now = wall_now(s)
     let p = program_at(s, c.id, now)
-    let st = v.style(ui.Style { radius: 14.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    let st = v.style(ui.Style { radius: R_CARD, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
     v.row_at("channel", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TILE_ROW - 10.0 }, align: .Center, gap: 14.0, pad: insets(13.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
         v.on_click(.Watching { channel: c.id })
         v.describe_label("Watch ${c.name}${if p is .Some(x) { ", ${x.title}" } else { "" }}")
@@ -121,19 +121,19 @@ priv fn channel_card(mut v: ui.View<Msg>, s: State, n: u64, c: TvChannel, w: f32
         v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 2.0 }) { mut v =>
             match p {
                 .Some(x) => {
-                    line_of(mut v, "title", x.title, wide, face(BOLD, 15.0), INK)
-                    line_of(mut v, "name", c.name, wide, face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "title", x.title, wide, face(BOLD, T_BODY), INK)
+                    line_of(mut v, "name", c.name, wide, face(REGULAR, T_NOTE), QUIET)
                     v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
                     v.row("time", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
                         let records = records_now(s, c.id).is_some()
                         program_line(mut v, std.f32.min(wide - 64.0 - (if records { 21.0 } else { 0.0 }), 120.0), level_of(x, now))
                         if records { icon(mut v, "record.circle.fill", 12.0, PINK) }
-                        write(mut v, "end", clock_of(s, x.to_at), face(MEDIUM, 12.5), QUIET)
+                        write(mut v, "end", clock_of(s, x.to_at), face(MEDIUM, T_NOTE), QUIET)
                     }
                 },
                 .None => {
-                    line_of(mut v, "title", c.name, wide, face(BOLD, 15.0), INK)
-                    line_of(mut v, "name", if c.number.is_empty() { "No guide" } else { "Channel ${c.number}" }, wide, face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "title", c.name, wide, face(BOLD, T_BODY), INK)
+                    line_of(mut v, "name", if c.number.is_empty() { "No guide" } else { "Channel ${c.number}" }, wide, face(REGULAR, T_NOTE), QUIET)
                 },
             }
         }
@@ -148,20 +148,20 @@ priv fn program_row(mut v: ui.View<Msg>, s: State, n: u64, p: TvProgram, size: u
     let w = std.f32.min(size.w - side * 2.0, 760.0) + 24.0
     let now = wall_now(s)
     v.col_at("program", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
-        let st = v.style(ui.Style { radius: 12.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+        let st = v.style(ui.Style { radius: R_CARD, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
         v.row("line", ui.Box { w: .Fixed { pt: w }, min_h: 56.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 8.0), style: st }) { mut v =>
             v.on_click(.Program { id: p.id })
             v.describe_label("${p.title}, ${when_text(s, p.from_at)}")
             let first: f32 = if channel { 118.0 } else { 54.0 }
-            v.col("when", ui.Box { w: .Fixed { pt: first } }) { mut v => write(mut v, "time", if p.from_at <= now && p.to_at > now { "Now" } else if channel { when_text(s, p.from_at) } else { clock_of(s, p.from_at) }, face(MEDIUM, 13.5), if p.from_at <= now && p.to_at > now { PINK } else { QUIET }) }
+            v.col("when", ui.Box { w: .Fixed { pt: first } }) { mut v => write(mut v, "time", if p.from_at <= now && p.to_at > now { "Now" } else if channel { when_text(s, p.from_at) } else { clock_of(s, p.from_at) }, face(MEDIUM, T_NOTE), if p.from_at <= now && p.to_at > now { PINK } else { QUIET }) }
             let wide = w - first - 24.0 - 14.0 * 2.0 - 16.0
             v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 1.0 }) { mut v =>
-                line_of(mut v, "title", p.title, wide, face(BOLD, 15.0), INK)
+                line_of(mut v, "title", p.title, wide, face(BOLD, T_BODY), INK)
                 let under: Vec<str> = []
                 if channel && find_channel(s, p.channel) is .Some(c) { under.push(c.name.clone()) }
                 let part = episode_text(p.season, p.episode, p.part)
                 if part.len() > 0 { under.push(part) }
-                if under.len() > 0 { line_of(mut v, "under", std.text.join(under, ", "), wide, face(REGULAR, 13.0), QUIET) }
+                if under.len() > 0 { line_of(mut v, "under", std.text.join(under, ", "), wide, face(REGULAR, T_NOTE), QUIET) }
             }
             if is_marked(s, p) { icon(mut v, "record.circle.fill", 14.0, PINK) }
         }
@@ -183,7 +183,7 @@ priv fn guide_rows(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                     v.on_click(.Watching { channel: c.id })
                     v.describe_label("Watch ${c.name}")
                     logo(mut v, s, "logo", c.id, c.name, 60.0, 6.0)
-                    if !is_phone(size) { line_of(mut v, "text", c.name, names - side_of(size) - 76.0, face(MEDIUM, 13.0), TEXT) }
+                    if !is_phone(size) { line_of(mut v, "text", c.name, names - side_of(size) - 76.0, face(MEDIUM, T_NOTE), TEXT) }
                 }
                 let clip = v.style(ui.Style { clip_children: true })
                 v.row("line", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
@@ -215,7 +215,7 @@ priv fn guide_cell(mut v: ui.View<Msg>, s: State, p: TvProgram, w: f32, now: i64
     let on = p.from_at <= now && p.to_at > now
     let key = "cell-${p.id}"
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: insets(0.0, 0.0, std.f32.min(3.0, w * 0.5), 0.0) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(if on { LIFT2 } else { LIFT }), hover_bg: .Some(LIFT3), pressed_bg: .Some(LIFT3), radius: 8.0, clip_children: true })
+        let st = v.style(ui.Style { bg: .Some(if on { LIFT2 } else { LIFT }), hover_bg: .Some(LIFT3), pressed_bg: .Some(LIFT3), radius: R_SMALL, clip_children: true })
         v.col("box", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 1.0, pad: ui.Insets.xy(if w > 40.0 { 11.0 } else { 2.0 }, 0.0), style: st }) { mut v =>
             v.on_click(.Program { id: p.id })
             v.describe_label("${p.title}, ${when_text(s, p.from_at)}")
@@ -224,10 +224,10 @@ priv fn guide_cell(mut v: ui.View<Msg>, s: State, p: TvProgram, w: f32, now: i64
             v.row("name", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 let marked = is_marked(s, p) && wide > 60.0
                 if marked { icon(mut v, "record.circle.fill", 11.0, PINK) }
-                line_of(mut v, "title", p.title, if marked { wide - 24.0 } else { wide }, face(BOLD, 13.5), if p.to_at > now { INK } else { QUIET })
+                line_of(mut v, "title", p.title, if marked { wide - 24.0 } else { wide }, face(BOLD, T_NOTE), if p.to_at > now { INK } else { QUIET })
             }
             let under = if p.part.len() > 0 { p.part.clone() } else { clock_of(s, p.from_at) }
-            line_of(mut v, "under", under, wide, face(REGULAR, 12.0), QUIET)
+            line_of(mut v, "under", under, wide, face(REGULAR, T_FINE), QUIET)
         }
     }
 }
@@ -244,7 +244,7 @@ priv fn guide_over(mut v: ui.View<Msg>, s: State, size: ui.Size, top: f32) {
             let next = (from.to_i64() + 1799) / 1800 * 1800
             v.spacer("space", .Fixed { pt: ((next.to_f64() - from) / 3600.0).to_f32() * hour }, .Fixed { pt: 1.0 })
             let count = ((size.w - names) / hour * 2.0).to_i64() + 2
-            for n in 0..count { v.row_ix(n.to_u64(), ui.Box { w: .Fixed { pt: hour / 2.0 }, pad: insets(2.0, 0.0, 0.0, 0.0) }) { mut v => write(mut v, "time", clock_of(s, next + n * 1800), face(MEDIUM, 12.5), QUIET) } }
+            for n in 0..count { v.row_ix(n.to_u64(), ui.Box { w: .Fixed { pt: hour / 2.0 }, pad: insets(2.0, 0.0, 0.0, 0.0) }) { mut v => write(mut v, "time", clock_of(s, next + n * 1800), face(MEDIUM, T_NOTE), QUIET) } }
         }
     } }
     let x = ((wall - from) / 3600.0).to_f32() * hour
@@ -275,7 +275,7 @@ priv fn recording_rows(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let all = s.tv.home.recordings
     v.col("recordings", ui.Box { w: .Fill, gap: 8.0, pad: insets(side_of(size), 0.0, side_of(size), 0.0) }) { mut v =>
         if all.is_empty() && s.tv.home.rules.is_empty() {
-            prose(mut v, "none", "Nothing is recorded yet. Choose a program in the guide to record it. It goes in your library.", 15.0, QUIET)
+            prose(mut v, "none", "Nothing is recorded yet. Choose a program in the guide to record it. It goes in your library.", T_BODY, QUIET)
             return
         }
         let running: Vec<Row> = [Row { name: r.title.clone(), facts: facts_of_recording(s, r), part: std.f32.clamp((now - r.from_at).to_f32() / std.num.max(r.to_at - r.from_at, 1).to_f32(), 0.0, 1.0), all: if r.state == "stop" { [] } else { [Button { text: "Watch", msg: .Watching { channel: r.channel } }, Button { text: "Stop", msg: .Change1 { deed: .NoRecord { id: r.id, now: true } } }] } } for r in all if r.state is "now" | "stop" || r.state == "waiting" && r.from_at <= now]
@@ -322,15 +322,15 @@ priv fn draw_program(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             v.col("more", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v =>
                 program_buttons(mut v, s, p, size)
                 v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 18.0 })
-                if p.plot.len() > 0 { prose(mut v, "plot", one_line(p.plot), 15.5, TEXT) }
+                if p.plot.len() > 0 { prose(mut v, "plot", one_line(p.plot), T_BODY, TEXT) }
             }
         }
         if recording_of(s, p) is .Some(r) && (r.clash || r.trouble.len() > 0) {
-            v.row("trouble", ui.Box { pad: insets(side, 16.0, side, 0.0) }) { mut v => prose(mut v, "text", if r.trouble.len() > 0 { r.trouble.clone() } else { "Other recordings need all tuners at this time. Stop one of them." }, 14.5, INK) }
+            v.row("trouble", ui.Box { pad: insets(side, 16.0, side, 0.0) }) { mut v => prose(mut v, "text", if r.trouble.len() > 0 { r.trouble.clone() } else { "Other recordings need all tuners at this time. Stop one of them." }, T_LABEL, INK) }
         }
         let others: Vec<TvProgram> = [o.clone() for o in s.tv.others if o.to_at > now]
         if others.len() > 0 {
-            v.row("others-name", ui.Box { pad: insets(side, 32.0, side, 4.0) }) { mut v => write(mut v, "text", "More times", face(BOLD, 16.0), INK) }
+            v.row("others-name", ui.Box { pad: insets(side, 32.0, side, 4.0) }) { mut v => write(mut v, "text", "More times", face(BOLD, T_GROUP), INK) }
             for n in 0..std.num.min(others.len(), 20) { program_row(mut v, s, n, others[n], size, true) }
         }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
@@ -398,7 +398,7 @@ priv fn draw_channel(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             v.row("head", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
                 logo(mut v, s, "logo", c.id, c.name, if phone { 104.0 } else { 136.0 }, 12.0)
                 v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                    write(mut v, "name", shorten(c.name, if phone { 22 } else { 50 }), face(BOLD, if phone { 21.0 } else { 28.0 }), INK)
+                    write(mut v, "name", shorten(c.name, if phone { 22 } else { 50 }), face(BOLD, if phone { T_SHEET } else { T_PAGE }), INK)
                     let facts: Vec<str> = []
                     if c.number.len() > 0 { facts.push("Channel ${c.number}") }
                     if c.group.len() > 0 { facts.push(shorten(c.group, 24)) }
@@ -420,12 +420,12 @@ priv fn draw_channel(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             let own = day_name(s, std.num.max(p.from_at, now))
             if own != day {
                 day = own
-                v.row_at("day", n, ui.Box { pad: insets(side, 16.0, side, 4.0) }) { mut v => write(mut v, "text", day, face(BOLD, 16.0), INK) }
+                v.row_at("day", n, ui.Box { pad: insets(side, 16.0, side, 4.0) }) { mut v => write(mut v, "text", day, face(BOLD, T_GROUP), INK) }
             }
             program_row(mut v, s, n, p, size, false)
             n += 1
         }
-        if n == 0 { v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", "The guide does not have this channel.", face(REGULAR, 15.0), QUIET) } }
+        if n == 0 { v.row("none", ui.Box { pad: ui.Insets.xy(side, 8.0) }) { mut v => write(mut v, "text", "The guide does not have this channel.", face(REGULAR, T_BODY), QUIET) } }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
     }
 }
@@ -458,10 +458,10 @@ priv fn draw_tuning(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         logo(mut v, s, "logo", f.channel, f.item.title, 148.0, 14.0)
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
         let now = program_at(s, f.channel, wall_now(s))
-        write(mut v, "name", shorten(if now is .Some(p) { p.title.clone() } else { f.item.title.clone() }, if is_phone(size) { 30 } else { 60 }), face(BOLD, 20.0), INK)
-        if f.trouble.is_empty() { write(mut v, "wait", "Tuning in", face(MEDIUM, 15.0), QUIET); return }
-        v.col("trouble", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 48.0, 420.0) }, align: .Center }) { mut v => prose(mut v, "text", "${f.trouble}.", 15.0, TEXT) }
-        for n in 0..std.num.min(f.busy.len(), 4) { let key = "busy-$n"; write(mut v, key, f.busy[n], face(MEDIUM, 14.0), QUIET) }
+        write(mut v, "name", shorten(if now is .Some(p) { p.title.clone() } else { f.item.title.clone() }, if is_phone(size) { 30 } else { 60 }), face(BOLD, T_SHEET), INK)
+        if f.trouble.is_empty() { write(mut v, "wait", "Tuning in", face(MEDIUM, T_BODY), QUIET); return }
+        v.col("trouble", ui.Box { w: .Fixed { pt: std.f32.min(size.w - 48.0, 420.0) }, align: .Center }) { mut v => prose(mut v, "text", "${f.trouble}.", T_BODY, TEXT) }
+        for n in 0..std.num.min(f.busy.len(), 4) { let key = "busy-$n"; write(mut v, key, f.busy[n], face(MEDIUM, T_LABEL), QUIET) }
         v.row("actions", ui.Box { w: .Hug, gap: 8.0, pad: insets(0.0, 12.0, 0.0, 0.0) }) { mut v =>
             button(mut v, "again", "Try again", .Main, .Watching { channel: f.channel })
             button(mut v, "close", "Close", .Other, .Back)
@@ -501,8 +501,8 @@ priv fn air_controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         key_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", .Jump { by: -10.0 })
         key_button(mut v, "skip", "Skip 30 seconds", "goforward.30", .Jump { by: 30.0 })
         key_button(mut v, "mute", if f.muted { "Sound on" } else { "Sound off" }, if f.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Mute)
-        if is_live(f) { write(mut v, "clock", "Live", face(BOLD, 14.0), INK) } else {
-            write(mut v, "clock", "${clock_text(behind(f))} behind", face(BOLD, 14.0), INK)
+        if is_live(f) { write(mut v, "clock", "Live", face(BOLD, T_LABEL), INK) } else {
+            write(mut v, "clock", "${clock_text(behind(f))} behind", face(BOLD, T_LABEL), INK)
             button(mut v, "live", "Go to live", .Small, .GoLive)
         }
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })

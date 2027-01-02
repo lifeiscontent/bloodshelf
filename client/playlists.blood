@@ -187,7 +187,7 @@ priv fn draw_lists(mut v: ui.View<Msg>, s: State, lists: [u64], size: ui.Size) {
     if lists.is_empty() { return }
     let (columns, wide) = list_columns(size)
     let side = side_of(size)
-    v.row("lists-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Playlists", face(BOLD, 16.0), INK) }
+    v.row("lists-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Playlists", face(BOLD, T_GROUP), INK) }
     for y in 0..(lists.len() + columns - 1) / columns {
         v.row_at("lists", y, ui.Box { h: .Fixed { pt: LIST_CARD + gap_of(size.w) }, gap: gap_of(size.w), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
             for x in 0..columns { let at = y * columns + x; if at < lists.len() { list_card(mut v, s, x, s.lists[lists[at]], wide) } }
@@ -292,15 +292,15 @@ priv fn list_count(l: List) -> str {
 }
 
 priv fn list_card(mut v: ui.View<Msg>, s: State, n: u64, l: List, w: f32) {
-    let st = v.style(ui.Style { radius: 12.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    let st = v.style(ui.Style { radius: R_CARD, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
     v.row_at("list", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LIST_CARD }, align: .Center, gap: 14.0, pad: ui.Insets.all((LIST_CARD - LIST_COVER) / 2.0), style: st }) { mut v =>
         v.on_click(.Playlist { id: l.id })
         v.describe_label("Playlist ${l.name}")
         let wide = if l.video { LIST_COVER / 1.5 } else { LIST_COVER }
         list_cover(mut v, s, "cover", l, wide)
         v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            line_of(mut v, "name", l.name, w - wide - 38.0, face(BOLD, 15.0), INK)
-            line_of(mut v, "under", list_count(l), w - wide - 38.0, face(REGULAR, 13.5), QUIET)
+            line_of(mut v, "name", l.name, w - wide - 38.0, face(BOLD, T_BODY), INK)
+            line_of(mut v, "under", list_count(l), w - wide - 38.0, face(REGULAR, T_NOTE), QUIET)
         }
     }
 }
@@ -327,7 +327,7 @@ priv fn draw_list(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 18.0 } else { 30.0 } })
         if l.tunes.is_empty() && l.items.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => prose(mut v, "text", if l.video { "Nothing is here yet. Open a film or a show, and choose “Add to playlist”." } else { "Nothing is here yet. Choose the plus sign of a song, or “Add to playlist” on an album." }, 15.0, QUIET) }
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => prose(mut v, "text", if l.video { "Nothing is here yet. Open a film or a show, and choose “Add to playlist”." } else { "Nothing is here yet. Choose the plus sign of a song, or “Add to playlist” on an album." }, T_BODY, QUIET) }
         }
         let now: i64 = if tune_now(s) is .Some(t) { t.song.id } else { 0 }
         let wide = std.f32.min(size.w - side * 2.0 + 24.0, 940.0)
@@ -353,21 +353,21 @@ priv fn draw_list(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
 }
 
 priv fn video_row(mut v: ui.View<Msg>, s: State, list: i64, n: u64, i: Item, w: f32, tall: f32, edits: bool) {
-    let st = v.style(ui.Style { radius: 12.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { radius: R_CARD, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
     let high = tall - 20.0
     let shot = high * 16.0 / 9.0
     v.row("row", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
         v.on_click(.PlayList { id: list, n, mix: false })
         v.describe_label("Play ${name_of(i)}")
-        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_SMALL, clip_children: true }) }) { mut v =>
             let picture = picture_of(s, still_key(i.id))
-            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: R_SMALL, fade_enter: true })) }
             progress(mut v, shot, seen_of(i))
         }
         let room = w - 52.0 - shot - (if edits { 130.0 } else { 0.0 })
         v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            line_of(mut v, "name", if i.season.is_some() { "${i.title}: ${title_of(i)}" } else { i.title }, room, face(BOLD, 15.0), INK)
-            line_of(mut v, "facts", if i.finished { "Watched" } else if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { length_text(i.duration_ms) }, room, face(MEDIUM, 13.5), QUIET)
+            line_of(mut v, "name", if i.season.is_some() { "${i.title}: ${title_of(i)}" } else { i.title }, room, face(BOLD, T_BODY), INK)
+            line_of(mut v, "facts", if i.finished { "Watched" } else if i.resume_ms > 0 { "${length_text(i.duration_ms - i.resume_ms)} left" } else { length_text(i.duration_ms) }, room, face(MEDIUM, T_NOTE), QUIET)
         }
         if edits { move_buttons(mut v, n, i.title) }
     }
@@ -419,13 +419,13 @@ priv fn draw_keep(mut v: ui.View<Msg>, s: State, what: Kept, wide: f32) {
     v.scroll("lists", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(all.len().to_f32(), 4.5) * high } }) { mut v =>
         for n in 0..all.len() {
             let l = s.lists[all[n]]
-            v.row_at("list", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0 }) }) { mut v =>
+            v.row_at("list", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: R_CONTROL }) }) { mut v =>
                 v.on_click(.KeepIn { id: l.id })
                 v.describe_label("Add to ${l.name}")
                 list_cover(mut v, s, "cover", l, if l.video { 28.0 } else { 40.0 })
                 v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                    line_of(mut v, "name", l.name, wide - 90.0, face(BOLD, 15.0), INK)
-                    write(mut v, "count", list_count(l), face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "name", l.name, wide - 90.0, face(BOLD, T_BODY), INK)
+                    write(mut v, "count", list_count(l), face(REGULAR, T_NOTE), QUIET)
                 }
                 icon(mut v, "plus", 13.0, QUIET)
             }
@@ -437,8 +437,8 @@ priv fn draw_keep(mut v: ui.View<Msg>, s: State, what: Kept, wide: f32) {
 priv fn draw_told(mut v: ui.View<Msg>, s: State) {
     if s.told.is_empty() { return }
     v.col("told-place", ui.Box { justify: .End, align: .Center, pad: insets(20.0, 0.0, 20.0, foot(s) + 14.0), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(INK), radius: 12.0, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.5, fade_enter: true, fade_exit: true })
-        v.row("told", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v => write(mut v, "text", shorten(s.told, 44), face(BOLD, 14.0), GROUND) }
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(INK), radius: R_CARD, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.5, fade_enter: true, fade_exit: true })
+        v.row("told", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v => write(mut v, "text", shorten(s.told, 44), face(BOLD, T_LABEL), GROUND) }
     }
 }
 

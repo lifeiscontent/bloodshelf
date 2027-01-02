@@ -1,6 +1,6 @@
 # Design
 
-Bloodshelf looks like a shelf of media at home. All apps use the same rules. The values are in `client/look.blood` for the Mac, the iPhone and the iPad, and in `web/style.blood` for the web.
+Bloodshelf looks like a shelf of media at home. All apps use the same rules. The values are in `client/tokens.blood` for the Mac, the iPhone and the iPad, and in `web/style.blood` for the web.
 
 ## Ideas
 
@@ -25,15 +25,30 @@ Bloodshelf looks like a shelf of media at home. All apps use the same rules. The
 
 Pink is never the colour of a button or of a large area. A person, and a title without a picture, get a colour from their name. It is the same in each app.
 
-The apps blend colours in linear light, and a browser does not. Thus the thin white over a picture has a smaller opacity in `client/look.blood`.
+The apps blend colours in linear light, and a browser does not. Thus the thin white over a picture has a smaller opacity in `client/tokens.blood`.
 
 ## Type
 
 The typeface is Instrument Sans. Titles use its narrow width in bold, so that they can be large. All other text uses the normal width. Text has sentence case. Facts have space between them, and no dots or lines.
 
+| Name | Points | Use |
+| --- | --- | --- |
+| Page | 28 | The name of a page |
+| Sheet | 22 | The title of a question, and of the song that plays |
+| Part | 18 | A part of a page |
+| Group | 16 | The name above a group, and a field on a phone |
+| Body | 15 | Plots, buttons and names in a list |
+| Label | 14 | Names below posters, facts and menus |
+| Note | 13 | What is below a name, and small buttons |
+| Fine | 12 | Notes of other companies, and keys |
+
+## Corners
+
+A panel has corners of 16 points, a card 12, a control 10, a poster or a small button 8, and a part inside a control 6. A part inside another part has the next smaller corner.
+
 ## Motion
 
-Motion answers a person. A case opens, the shelf rolls to it, and the picture changes with a fade. Nothing moves without a cause. When the system asks for less motion, the pages change without it.
+Motion answers a person. A case opens, the shelf rolls to it, and the picture changes with a fade. Nothing moves without a cause. When the system asks for less motion, the pages change without it. `client/motion_tests.blood` steps the shelf 120 times for each second and refuses a jump or a turn back.
 
 ## Words
 

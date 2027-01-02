@@ -151,10 +151,10 @@ priv fn draw_finds(mut v: ui.View<Msg>, s: State, size: ui.Size, wide: f32) {
                         let at = side * ((SPOKEN.len() + 1) / 2) + n
                         if at >= SPOKEN.len() { continue }
                         let (code, name) = SPOKEN[at]
-                        v.row_at("language", at, ui.Box { w: .Fixed { pt: wide / 2.0 }, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 8.0 }) }) { mut v =>
+                        v.row_at("language", at, ui.Box { w: .Fixed { pt: wide / 2.0 }, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: R_SMALL }) }) { mut v =>
                             v.on_click(.WordsIn { language: code.clone() })
                             v.describe_label(name)
-                            write(mut v, "name", name, face(MEDIUM, 15.0), if code == f.language { PINK } else { INK })
+                            write(mut v, "name", name, face(MEDIUM, T_BODY), if code == f.language { PINK } else { INK })
                         }
                     }
                 }
@@ -170,9 +170,9 @@ priv fn draw_finds(mut v: ui.View<Msg>, s: State, size: ui.Size, wide: f32) {
     }
     v.spacer("above", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
     buttons(mut v, "some", some, wide)
-    if f.note.len() > 0 { prose(mut v, "note", f.note, 14.5, INK) }
+    if f.note.len() > 0 { prose(mut v, "note", f.note, T_LABEL, INK) }
     if f.found.is_empty() {
-        if f.busy { v.row("wait", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center }) { mut v => write(mut v, "text", "Looking for subtitles...", face(MEDIUM, 15.0), QUIET) } }
+        if f.busy { v.row("wait", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center }) { mut v => write(mut v, "text", "Looking for subtitles...", face(MEDIUM, T_BODY), QUIET) } }
         return
     }
     let high = 58.0f32
@@ -180,13 +180,13 @@ priv fn draw_finds(mut v: ui.View<Msg>, s: State, size: ui.Size, wide: f32) {
         for n in 0..f.found.len() {
             let w = f.found[n]
             let has = f.taken.contains(w.id)
-            let st = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0, opacity: if f.busy { 0.5 } else { 1.0 } })
+            let st = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: R_CONTROL, opacity: if f.busy { 0.5 } else { 1.0 } })
             v.row_at("words", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
                 v.on_click(.GetWords { n })
                 v.describe_label("${if has { "Added" } else { "Add" }} ${w.name}, ${facts_of_words(w)}")
                 v.col("about", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                    write(mut v, "name", shorten(w.name.replace(".", " ").replace("_", " "), (wide / 9.0).to_u64()), face(MEDIUM, 15.0), INK)
-                    write(mut v, "facts", facts_of_words(w), face(REGULAR, 13.0), if w.exact { PINK } else { QUIET })
+                    write(mut v, "name", shorten(w.name.replace(".", " ").replace("_", " "), (wide / 9.0).to_u64()), face(MEDIUM, T_BODY), INK)
+                    write(mut v, "facts", facts_of_words(w), face(REGULAR, T_NOTE), if w.exact { PINK } else { QUIET })
                 }
                 icon(mut v, if has { "checkmark.circle.fill" } else { "plus" }, if has { 18.0 } else { 14.0 }, if has { PINK } else { QUIET })
             }

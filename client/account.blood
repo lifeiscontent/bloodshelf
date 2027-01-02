@@ -360,10 +360,10 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
     let wide = std.f32.min(size.w - 40.0, 416.0)
     let inside = if phone { 0.0f32 } else { 28.0f32 }
     v.col("form", ui.Box { justify: if phone { .Start } else { .Center }, align: .Center, pad: insets(20.0, s.over + (if phone { 76.0 } else { 40.0 }), 20.0, 20.0), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(if phone { ui.Style {} } else { ui.Style { bg: .Some(LIFT), radius: 20.0, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.5 } })
+        let st = v.style(if phone { ui.Style {} } else { ui.Style { bg: .Some(LIFT), radius: R_PANEL, shadow_blur: 60.0, shadow_dy: 20.0, shadow_alpha: 0.5 } })
         v.col("sheet", ui.Box { w: .Fixed { pt: wide }, gap: 8.0, pad: ui.Insets.all(inside), style: st }) { mut v =>
-            write(mut v, "title", a.title, ui.Font { line_height: 29.0, ..face(BOLD, 23.0) }, INK)
-            if a.lead.len() > 0 { prose(mut v, "lead", a.lead, 14.5, QUIET) }
+            write(mut v, "title", a.title, ui.Font { line_height: 29.0, ..face(BOLD, T_SHEET) }, INK)
+            if a.lead.len() > 0 { prose(mut v, "lead", a.lead, T_LABEL, QUIET) }
             if ask == .ConfirmSecond { draw_secret(mut v, s.account.second, wide - inside * 2.0) }
             if ask == .Recovery { draw_recovery(mut v, s.account.recovery) }
             if ask is .Age { .. } { label(mut v, "ages-label", "Age"); draw_ages(mut v, "As TMDB says", [0, 6, 9, 12, 14, 16, 18], s.account.limits.age, wide - inside * 2.0) }
@@ -389,7 +389,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             }
             if s.form.note.len() > 0 { notice(mut v, s.form.note) }
             if ask == .Invited {
-                v.row("code-place", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets.xy(12.0, 16.0), style: v.style(ui.Style { bg: .Some(LIFT2), radius: 14.0 }) }) { mut v => write(mut v, "code", s.account.code, face(BOLD, 24.0), INK) }
+                v.row("code-place", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets.xy(12.0, 16.0), style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_CARD }) }) { mut v => write(mut v, "code", s.account.code, face(BOLD, T_SHEET), INK) }
             }
             v.row("actions", ui.Box { gap: 8.0, justify: .End, pad: insets(0.0, 14.0, 0.0, 0.0) }) { mut v =>
                 if ask == .Invited && s.account.afar.on { button(mut v, "copy", if s.account.copied { "Copied" } else { "Copy invitation" }, .Other, .CopyInvitation) }
@@ -421,13 +421,13 @@ priv fn draw_libraries(mut v: ui.View<Msg>, all: [Library]) {
     v.scroll("libraries", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(all.len().to_f32(), 5.5) * high } }) { mut v =>
         for n in 0..all.len() {
             let l = all[n]
-            v.row_at("library", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: 8.0 }) }) { mut v =>
+            v.row_at("library", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: R_SMALL }) }) { mut v =>
                 v.on_click(.See { n })
                 let name = if l.name == "/" { "Everything else" } else { l.name.clone() }
                 v.describe_label("$name, ${if l.seen { "seen" } else { "not seen" }}")
                 icon(mut v, if l.seen { "checkmark.circle.fill" } else { "circle" }, 18.0, if l.seen { PINK } else { QUIET })
-                v.col("words", ui.Box { w: .Fill }) { mut v => write(mut v, "name", name, face(MEDIUM, 15.0), INK) }
-                write(mut v, "count", "${l.titles}", face(REGULAR, 14.0), QUIET)
+                v.col("words", ui.Box { w: .Fill }) { mut v => write(mut v, "name", name, face(MEDIUM, T_BODY), INK) }
+                write(mut v, "count", "${l.titles}", face(REGULAR, T_LABEL), QUIET)
             }
         }
     }
@@ -440,7 +440,7 @@ priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond, wide: f32) {
         // Each square has whole points, thus the picture is sharp. Four squares around it stay empty.
         let square = std.f32.floor(216.0 / (count + 8).to_f32())
         let side = square * (count + 8).to_f32()
-        v.row("middle", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.col("picture", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: ui.Insets.xy(4.0 * square, 4.0 * square), style: v.style(ui.Style { bg: .Some(INK), radius: 12.0 }) }) { mut v =>
+        v.row("middle", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.col("picture", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, pad: ui.Insets.xy(4.0 * square, 4.0 * square), style: v.style(ui.Style { bg: .Some(INK), radius: R_CARD }) }) { mut v =>
             let dark = v.style(ui.Style { bg: .Some(GROUND) })
             let light = v.style(ui.Style {})
             for y in 0..count {
@@ -456,7 +456,7 @@ priv fn draw_secret(mut v: ui.View<Msg>, new: NewSecond, wide: f32) {
             }
         } }
     }
-    write(mut v, "key", in_fours(new.secret), ui.Font { line_height: 22.0, ..face(BOLD, 15.0) }, INK)
+    write(mut v, "key", in_fours(new.secret), ui.Font { line_height: 22.0, ..face(BOLD, T_BODY) }, INK)
 }
 
 priv fn in_fours(text: str) -> str {
@@ -471,8 +471,8 @@ priv fn in_fours(text: str) -> str {
 priv fn draw_recovery(mut v: ui.View<Msg>, codes: Vec<str>) {
     for n in 0..codes.len() / 2 {
         v.row_ix(n, ui.Box { gap: 28.0 }) { mut v =>
-            write(mut v, "left", codes[2 * n], face(BOLD, 18.0), INK)
-            write(mut v, "right", codes[2 * n + 1], face(BOLD, 18.0), INK)
+            write(mut v, "left", codes[2 * n], face(BOLD, T_PART), INK)
+            write(mut v, "right", codes[2 * n + 1], face(BOLD, T_PART), INK)
         }
     }
 }
@@ -502,9 +502,9 @@ priv struct Row { name: str, facts: str = "", face: bool = false, all: Vec<Butto
 /// Rows in one panel, with a line between them.
 priv fn panel(mut v: ui.View<Msg>, name: str, rows: [Row], wide: f32, phone: bool) {
     v.spacer("space-$name", .Fixed { pt: 1.0 }, .Fixed { pt: 22.0 })
-    write(mut v, "title-$name", name, face(BOLD, 16.0), INK)
+    write(mut v, "title-$name", name, face(BOLD, T_GROUP), INK)
     v.spacer("gap-$name", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
-    v.col("panel-$name", ui.Box { w: .Fixed { pt: wide }, style: v.style(ui.Style { bg: .Some(LIFT), radius: 14.0, clip_children: true }) }) { mut v =>
+    v.col("panel-$name", ui.Box { w: .Fixed { pt: wide }, style: v.style(ui.Style { bg: .Some(LIFT), radius: R_CARD, clip_children: true }) }) { mut v =>
         for n in 0..rows.len() {
             let r = rows[n]
             if n > 0 { v.rect("line-$n", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(LIFT2) }) }) }
@@ -514,8 +514,8 @@ priv fn panel(mut v: ui.View<Msg>, name: str, rows: [Row], wide: f32, phone: boo
                 v.row("top", ui.Box { min_h: 36.0, align: .Center, gap: 12.0 }) { mut v =>
                     if r.face { avatar(mut v, "face", r.name, 32.0) }
                     v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                        write(mut v, "name", r.name, face(BOLD, 15.0), INK)
-                        if r.facts.len() > 0 { prose(mut v, "facts", r.facts, 13.5, QUIET) }
+                        write(mut v, "name", r.name, face(BOLD, T_BODY), INK)
+                        if r.facts.len() > 0 { prose(mut v, "facts", r.facts, T_NOTE, QUIET) }
                         if r.part >= 0.0 {
                             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 7.0 })
                             v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(LIFT3), radius: 2.0 }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: std.f32.max((wide - 32.0) * r.part, 4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(PINK), radius: 2.0 }) }) }
@@ -583,8 +583,8 @@ priv fn faces(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
                     let ring = v.style(ui.Style { scale: up, radius: size * 0.21 + 5.0, border_w: if p.id == me { 2.0 } else { 0.0 }, border: .Some(PINK) })
                     v.row("tile", ui.Box { w: .Fixed { pt: size + 10.0 }, h: .Fixed { pt: size + 10.0 }, align: .Center, justify: .Center, style: ring }) { mut v => avatar(mut v, "face", p.name, size) }
                     v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-                    write(mut v, "name", p.name, face(BOLD, 14.0), INK)
-                    write(mut v, "facts", if p.id == me { "Watching now" } else if p.has_pin { "PIN" } else { " " }, face(REGULAR, 13.0), QUIET)
+                    write(mut v, "name", p.name, face(BOLD, T_LABEL), INK)
+                    write(mut v, "facts", if p.id == me { "Watching now" } else if p.has_pin { "PIN" } else { " " }, face(REGULAR, T_NOTE), QUIET)
                 }
             }
         }
@@ -609,15 +609,15 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.scroll("account", ui.Box.fill()) { mut v =>
         v.col("all", ui.Box { w: .Fill, gap: 8.0, pad: insets(side, s.over + BAR + (if phone { 18.0 } else { 38.0 }), side, 60.0 + foot(s)) }) { mut v =>
             if s.away {
-                write(mut v, "title", "No server", face(BOLD, 28.0), INK)
-                prose(mut v, "lead", "${s.sign.address} does not answer. The app tries again. Your library comes back with the server.", 15.0, QUIET)
+                write(mut v, "title", "No server", face(BOLD, T_PAGE), INK)
+                prose(mut v, "lead", "${s.sign.address} does not answer. The app tries again. Your library comes back with the server.", T_BODY, QUIET)
                 panel(mut v, downloads_title(s), download_rows(s), wide, phone)
                 panel(mut v, "Server", [Row { name: s.sign.address.clone(), facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] }], wide, phone)
                 return
             }
-            write(mut v, "title", "Who is watching?", face(BOLD, 28.0), INK)
+            write(mut v, "title", "Who is watching?", face(BOLD, T_PAGE), INK)
             faces(mut v, s, wide, phone)
-            if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, 15.0), INK) }
+            if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, T_BODY), INK) }
             if s.update.next.len() > 0 { about_app(mut v, s.update, wide, phone) }
             if s.downloads.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
             if can_add(s) { panel(mut v, "Your library", send_rows(s), wide, phone) }

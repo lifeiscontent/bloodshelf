@@ -44,7 +44,7 @@ priv fn draw_chapters(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
     let w = (size.w - side * 2.0 - gap * (columns - 1).to_f32()) / columns.to_f32()
     let count = chapters_open(s, i.id, all.len(), size)
     v.col("chapters", ui.Box { gap: 8.0, pad: insets(side, 34.0, side, 0.0) }) { mut v =>
-        write(mut v, "title", "Chapters", face(BOLD, 16.0), INK)
+        write(mut v, "title", "Chapters", face(BOLD, T_GROUP), INK)
         for y in 0..(count + columns - 1) / columns {
             v.row_ix(y, ui.Box { h: .Fixed { pt: w * 9.0 / 16.0 + CHAPTER_UNDER }, gap }) { mut v =>
                 for n in y * columns..std.num.min((y + 1) * columns, count) { chapter_card(mut v, s, i, all, n, w) }
@@ -62,14 +62,14 @@ priv fn chapter_card(mut v: ui.View<Msg>, s: State, i: Item, all: [ChapterMark],
     v.col_at("chapter", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0 }) { mut v =>
         v.on_click(.PlayFrom { id: i.id, from_ms: c.from_ms })
         v.describe_label("Play from $title")
-        v.stack("shot", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+        v.stack("shot", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_SMALL, clip_children: true }) }) { mut v =>
             let picture = picture_of(s, chapter_key(i.id, c))
-            if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: R_SMALL, fade_enter: true })) }
             // The line is in the chapter where the person stopped.
             if end > c.from_ms { progress(mut v, w, (i.resume_ms - c.from_ms).to_f32() / (end - c.from_ms).to_f32()) }
         }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-        write(mut v, "name", title, face(BOLD, 14.0), INK)
-        write(mut v, "at", clock_text(c.from_ms.to_f64() / 1000.0), face(MEDIUM, 13.0), QUIET)
+        write(mut v, "name", title, face(BOLD, T_LABEL), INK)
+        write(mut v, "at", clock_text(c.from_ms.to_f64() / 1000.0), face(MEDIUM, T_NOTE), QUIET)
     }
 }

@@ -83,8 +83,8 @@ priv fn skips_over(mut v: ui.View<Msg>, s: State, f: Playing, calm: bool) {
         for n in 0..all.len() {
             let x = all[all.len() - 1 - n]
             let main = n + 1 == all.len()
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(if main { INK } else { ui.Color.from_rgb(0x111012, 0.86) }), hover_bg: .Some(if main { ui.Color.from_rgb(0xffffff, 1.0) } else { LIFT2 }), radius: 12.0, fade_enter: true, fade_exit: true })
-            let ink = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, 15.0), color: .Some(if main { GROUND } else { INK }) })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(if main { INK } else { SHADE }), hover_bg: .Some(if main { ui.Color.from_rgb(0xffffff, 1.0) } else { LIFT2 }), radius: R_CARD, fade_enter: true, fade_exit: true })
+            let ink = v.style(ui.Style { overlay: true, blocks_input: false, font: face(BOLD, T_BODY), color: .Some(if main { GROUND } else { INK }) })
             v.row_at("skip", n, ui.Box { w: .Hug, h: .Fixed { pt: 44.0 }, align: .Center, pad: ui.Insets.xy(20.0, 0.0), style: st }) { mut v =>
                 v.on_click(.LeaveOut { to: x.to })
                 v.describe_label(x.name)

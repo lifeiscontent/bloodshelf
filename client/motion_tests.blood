@@ -1,0 +1,89 @@
+/// Steps the pages without a window, 120 pictures for each second, and looks for movement that jumps or turns back.
+namespace bloodshelf_client
+
+priv const SHOT_NS: u64 = 8_333_333
+
+/// The pages in memory. No picture goes to a screen.
+priv struct Theatre { s: State, w: ui.Scene<Msg>, shell: ui.FakeShell, now: u64 }
+
+priv fn open_theatre(size: ui.Size) -> Theatre {
+    let s = State { size, loaded: true }
+    take_home(mut s, Home { films: [film_for_test(n, "Film $n", "Drama", 2000 + n) for n in 1i64..9] })
+    let t = Theatre { s: move s, w: ui.Scene.new<Msg>(size.w, size.h), shell: ui.FakeShell {}, now: 1_000_000_000 }
+    for _ in 0..120 { t.shot() }
+    t
+}
+
+priv fn Theatre.shot(mut t: Theatre) {
+    t.now += SHOT_NS
+    t.s.now = t.now.to_f64() / 1.0e9
+    t.w.input_with(mut t.s, .Tick { now_ns: t.now }, draw, on)
+    look(mut t.s, mut t.w)
+    let _ = t.w.step_outline_with(t.s, mut t.shell, ui.OutlineText {}, draw)
+}
+
+priv fn Theatre.say(mut t: Theatre, move msg: Msg) { ui.dispatch_with(mut t.w, mut t.s, move msg, draw, on) }
+
+/// The cases of the shelf on the screen.
+priv fn Theatre.cases(t: Theatre) -> Vec<ui.Rect> {
+    let key = "shelf-${t.s.shelf}"
+    let line = ui.key("root").child("front").child(key).child("line")
+    let out: Vec<ui.Rect> = []
+    loop { if t.w.rect_of(line.child("case").index(out.len())) is .Some(r) { out.push(r) } else { return out } }
+}
+
+test "a case opens without a jump, and the cases beside it stay at its sides" {
+    for size in [ui.Size { w: 1180.0, h: 760.0 }, ui.Size { w: 402.0, h: 874.0 }] {
+        let t = open_theatre(size)
+        let was = t.cases()
+        assert was.len() == 8
+        t.say(.Along { by: 1 })
+        let (last, ways) = (was.clone(), [0.0f32 for _ in 0..8u64])
+        for _ in 0..120 {
+            t.shot()
+            let now = t.cases()
+            for n in 0..8u64 {
+                if n > 0 { assert std.f32.abs(now[n].x - now[n - 1].x - now[n - 1].w - SPINE_GAP) < 0.6 }
+                let step = now[n].w - last[n].w
+                assert std.f32.abs(step) < 16.0
+                // It becomes only wider, or only narrower.
+                assert step * ways[n] >= -0.01
+                if std.f32.abs(step) > 0.01 { ways[n] = step }
+            }
+            last = now
+        }
+        assert ways[0] < 0.0 && ways[1] > 0.0 && ways[5] == 0.0
+        assert std.f32.abs(last[1].w - was[0].w) < 0.5 && std.f32.abs(last[0].w - was[1].w) < 0.5
+        // Nothing moves any more.
+        t.shot()
+        assert t.cases() == last
+        t.w.close()
+    }
+}
+
+test "a shelf rolls to the chosen case and does not turn back" {
+    let t = open_theatre(ui.Size { w: 402.0, h: 874.0 })
+    t.say(.Along { by: 7 })
+    let (last, far) = (t.cases()[7].x, 0.0f32)
+    for _ in 0..120 {
+        t.shot()
+        let x = t.cases()[7].x
+        assert x <= last + 0.1 && last - x < 40.0
+        far = std.num.max(far, last - x)
+        last = x
+    }
+    assert far > 1.0
+    let r = t.cases()[7]
+    assert r.x >= 0.0 && r.x + r.w <= 402.5
+    t.w.close()
+}
+
+test "with less motion, a case is open at once" {
+    let t = open_theatre(ui.Size { w: 1180.0, h: 760.0 })
+    let wide = t.cases()[0].w
+    t.w.prefer(.Reduced)
+    t.say(.Along { by: 1 })
+    for _ in 0..2 { t.shot() }
+    assert std.f32.abs(t.cases()[1].w - wide) < 0.5
+    t.w.close()
+}

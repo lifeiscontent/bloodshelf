@@ -1,21 +1,6 @@
 /// The look: the colours, the type and the small parts that all pages use. See `docs/DESIGN.md`.
 namespace bloodshelf_client
 
-/// The frame has no colour of its own. The colour of a page comes from the picture of the film.
-priv const GROUND: ui.Color = ui.Color.from_rgb(0x111012, 1.0)
-priv const LIFT: ui.Color = ui.Color.from_rgb(0x1B1A1D, 1.0)
-priv const LIFT2: ui.Color = ui.Color.from_rgb(0x262428, 1.0)
-priv const LIFT3: ui.Color = ui.Color.from_rgb(0x3A373C, 1.0)
-priv const INK: ui.Color = ui.Color.from_rgb(0xF5F3F4, 1.0)
-priv const TEXT: ui.Color = ui.Color.from_rgb(0xDDD9DB, 1.0)
-priv const QUIET: ui.Color = ui.Color.from_rgb(0xB8B2B6, 1.0)
-/// Only for progress, for the choice of now, and for the mark.
-priv const PINK: ui.Color = ui.Color.from_rgb(0xFF5C7F, 1.0)
-/// Thin white over a picture. The apps blend in linear light, thus the same look needs less white than in a browser.
-priv const VEIL: ui.Color = ui.Color.srgb(255, 255, 255, 0.035)
-priv const VEIL2: ui.Color = ui.Color.srgb(255, 255, 255, 0.075)
-priv const CLEAR: ui.Color = ui.Color.srgb(255, 255, 255, 0.0)
-
 /// The faces that each app loads. The titles are narrow, thus they can be large.
 pub const TITLE: u8 = 16
 pub const BOLD: u8 = 17
@@ -92,7 +77,7 @@ priv fn button_as(mut v: ui.View<Msg>, key: str, symbol: str, text: str, kind: K
     let main = kind == .Main || kind == .Chosen
     let small = kind == .Small || kind == .Chosen
     let st = v.style(ui.Style {
-        overlay: true, blocks_input: false, radius: if small { 8.0 } else { h * 0.27 }, bg: .Some(if main { INK } else { VEIL }),
+        overlay: true, blocks_input: false, radius: if small { R_SMALL } else { h * 0.27 }, bg: .Some(if main { INK } else { VEIL }),
         hover_bg: .Some(if main { ui.Color.srgb(255, 255, 255, 1.0) } else { VEIL2 }), pressed_bg: .Some(if main { TEXT } else { VEIL2 }),
     })
     let ink = if main { GROUND } else { INK }
@@ -100,7 +85,7 @@ priv fn button_as(mut v: ui.View<Msg>, key: str, symbol: str, text: str, kind: K
         v.on_click(move msg)
         v.describe_label(text)
         if symbol.len() > 0 { icon(mut v, symbol, 13.0, ink) }
-        write(mut v, "text", text, face(BOLD, if small { 13.0 } else { 15.0 }), ink)
+        write(mut v, "text", text, face(BOLD, if small { T_NOTE } else { T_BODY }), ink)
     }
 }
 
@@ -217,7 +202,7 @@ priv fn progress(mut v: ui.View<Msg>, w: f32, level: f32) {
 priv fn finished(mut v: ui.View<Msg>, w: f32) {
     let (size, edge) = if w < 130.0 { (20.0f32, 6.0f32) } else { (24.0f32, 8.0f32) }
     v.col("finished", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(edge), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x111012, 0.8)), radius: size / 2.0 })
+        let st = v.style(ui.Style { bg: .Some(SHADE), radius: size / 2.0 })
         v.row("round", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "checkmark", size * 0.45, INK) }
     }
 }
@@ -230,7 +215,7 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, c: Work, w: f32, under: str)
     v.col_at("card", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
         v.on_click(if c.series { .OpenShow { id: c.id } } else { .Open { id: c.id } })
         v.describe_label(c.name)
-        let radius: f32 = 8.0
+        let radius = R_SMALL
         let box = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(c.name), 0.6)), radius, clip_children: true, shadow_blur: 24.0 * up, shadow_dy: 10.0 * up, shadow_alpha: 0.5 * up })
         v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 1.5 }, style: box }) { mut v =>
             let picture = picture_of(s, poster_key(c.id))
@@ -238,8 +223,8 @@ priv fn card(mut v: ui.View<Msg>, s: State, n: u64, c: Work, w: f32, under: str)
             progress(mut v, w, c.level)
         }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
-        line_of(mut v, "name", c.name, w, face(BOLD, 14.0), INK)
-        if under.len() > 0 { line_of(mut v, "under", under, w, face(REGULAR, 13.0), QUIET) }
+        line_of(mut v, "name", c.name, w, face(BOLD, T_LABEL), INK)
+        if under.len() > 0 { line_of(mut v, "under", under, w, face(REGULAR, T_NOTE), QUIET) }
     }
 }
 
@@ -309,10 +294,10 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
     let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(solid)) })
     v.row("bar", ui.Box { h: .Fixed { pt: s.over + BAR }, align: .Center, gap: 4.0, pad: insets(if phone { 20.0 } else { 24.0 }, s.over, if phone { 20.0 } else { 24.0 }, 0.0), style: st }) { mut v =>
         if sub {
-            icon_button(mut v, "back", "Back", "chevron.left", if phone || s.touch { 38.0 } else { 32.0 }, if phone { ui.Color.from_rgb(0x111012, 0.85) } else { VEIL }, .Back)
+            icon_button(mut v, "back", "Back", "chevron.left", if phone || s.touch { 38.0 } else { 32.0 }, if phone { SHADE } else { VEIL }, .Back)
             if phone {
                 let id = match page { .Some(.Details { id }) => id, .Some(.Show { id }) => id, _ => 0i64 }
-                if s.low && find_item(s.home, id) is .Some(i) { v.row("place", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => write(mut v, "title", shorten(i.title, 34), face(BOLD, 16.0), INK) } }
+                if s.low && find_item(s.home, id) is .Some(i) { v.row("place", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => write(mut v, "title", shorten(i.title, 34), face(BOLD, T_GROUP), INK) } }
                 return
             }
             v.spacer("space-0", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
@@ -326,7 +311,7 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
         if !crowded { mark(mut v, if phone { 20.0 } else { 18.0 }) }
         if !phone {
             v.spacer("space-1", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
-            write(mut v, "name", "Bloodshelf", face(BOLD, 15.0), INK)
+            write(mut v, "name", "Bloodshelf", face(BOLD, T_BODY), INK)
         }
         v.spacer("space-2", .Fixed { pt: if crowded { 0.0 } else if phone { 4.0 } else { 12.0 } }, .Fixed { pt: 1.0 })
         let library = is_library(s)
@@ -349,7 +334,7 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
                 v.spacer("space-4", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
             }
         }
-        if page == .Some(.Listening) {} else if !phone { search_field(mut v, s, 240.0, if s.touch { 38.0 } else { 32.0 }, if s.touch { 15.0 } else { 13.0 }, if over { ui.Color.from_rgb(0x111012, 0.82) } else { LIFT2 }) } else if !library && !music && !photos && !at_tv(s) && !crowded { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
+        if page == .Some(.Listening) {} else if !phone { search_field(mut v, s, 240.0, if s.touch { 38.0 } else { 32.0 }, if s.touch { 15.0 } else { 13.0 }, if over { SHADE } else { LIFT2 }) } else if !library && !music && !photos && !at_tv(s) && !crowded { icon_button(mut v, "find", "Search", "magnifyingglass", 38.0, CLEAR, .Find) }
         v.spacer("space-3", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         if s.away { icon_button(mut v, "mine", "Downloads", "arrow.down.circle.fill", if phone || s.touch { 38.0 } else { 32.0 }, VEIL, .Account); return }
         v.row("you", ui.Box.hug()) { mut v =>
@@ -361,23 +346,23 @@ priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page
 }
 
 priv fn place(mut v: ui.View<Msg>, key: str, text: str, on: bool, phone: bool, tight: bool, move msg: Msg) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { radius: R_SMALL, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: if phone { 34.0 } else { 28.0 } }, align: .Center, pad: ui.Insets.xy(if tight { 6.0 } else { 11.0 }, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(text)
-        write(mut v, "text", text, face(MEDIUM, if tight { 15.0 } else if phone { 15.5 } else { 14.0 }), if on { INK } else { TEXT })
+        write(mut v, "text", text, face(MEDIUM, if tight { T_BODY } else if phone { T_BODY } else { T_LABEL }), if on { INK } else { TEXT })
     }
 }
 
 /// The field for a search. A letter in it opens the library.
 priv fn search_field(mut v: ui.View<Msg>, s: State, w: f32, h: f32, size: f32, fill: ui.Color) {
     let text = if at_music(s) { s.music_text.clone() } else if at_photos(s) { s.photo_text.clone() } else if at_tv(s) { s.tv.text.clone() } else if s.walls.len() > 0 && s.walls[s.walls.len() - 1].group is .Search { text } { text.clone() } else { "" }
-    let st = v.style(ui.Style { bg: .Some(fill), radius: 9.0, pad: insets(h, 0.0, 10.0, 0.0), color: .Some(if text.is_empty() { QUIET } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, size) })
+    let st = v.style(ui.Style { bg: .Some(fill), radius: R_CONTROL, pad: insets(h, 0.0, 10.0, 0.0), color: .Some(if text.is_empty() { QUIET } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, size) })
     v.stack("search", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         v.field("field", "Search", text, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }, { move text => .Search { text } })
         v.row("glass", ui.Box { w: .Fixed { pt: h }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => icon(mut v, "magnifyingglass", size, QUIET) }
         if text.is_empty() && w < 300.0 && !s.touch {
-            v.row("hint", ui.Box { h: .Fixed { pt: h }, align: .Center, justify: .End, pad: insets(0.0, 0.0, 10.0, 0.0) }) { mut v => write(mut v, "text", "⌘K", face(MEDIUM, 11.5), QUIET) }
+            v.row("hint", ui.Box { h: .Fixed { pt: h }, align: .Center, justify: .End, pad: insets(0.0, 0.0, 10.0, 0.0) }) { mut v => write(mut v, "text", "⌘K", face(MEDIUM, T_FINE), QUIET) }
         }
     }
 }

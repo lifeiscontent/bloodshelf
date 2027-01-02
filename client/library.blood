@@ -20,8 +20,8 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
             if phone && is_library(s) { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
             v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
                 v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
-                    write(mut v, "text", title_of_wall(wall), face(BOLD, 28.0), INK)
-                    write(mut v, "count", "${s.works.len()}", face(MEDIUM, 28.0), QUIET)
+                    write(mut v, "text", title_of_wall(wall), face(BOLD, T_PAGE), INK)
+                    write(mut v, "count", "${s.works.len()}", face(MEDIUM, T_PAGE), QUIET)
                 }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 let kinds = wall.group is .All || wall.group is .Films || wall.group is .Shows
@@ -31,13 +31,13 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
             if phone { v.row("menus", ui.Box { gap: 8.0 }) { mut v => draw_menus(mut v, s, wall, !(wall.group is .Search { .. }), .Fill) } }
         }
         if s.works.is_empty() && lists.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if wall.group is .Search { .. } { "Nothing here has that name." } else { "There is nothing here." }, face(REGULAR, 15.0), QUIET) }
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if wall.group is .Search { .. } { "Nothing here has that name." } else { "There is nothing here." }, face(REGULAR, T_BODY), QUIET) }
         }
         // Empty space has the place of the rows that are far from the screen.
         let row = g.card * 1.5 + UNDER
         let gap = gap_of(size.w)
         draw_lists(mut v, s, lists, size)
-        if lists.len() > 0 && s.works.len() > 0 { v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", "Films and shows", face(BOLD, 16.0), INK) } }
+        if lists.len() > 0 && s.works.len() > 0 { v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", "Films and shows", face(BOLD, T_GROUP), INK) } }
         v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
         for y in g.first..g.end {
             v.row_ix(y, ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
@@ -52,14 +52,14 @@ priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {
 }
 
 priv fn draw_kinds(mut v: ui.View<Msg>, wall: Wall) {
-    v.row("kinds", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: 9.0 }) }) { mut v =>
+    v.row("kinds", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: R_CONTROL }) }) { mut v =>
         for k in [(Group.All, "All"), (Group.Films, "Films"), (Group.Shows, "Shows")] {
             let on = wall.group == k.0
-            let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
+            let st = v.style(ui.Style { radius: R_TINY, bg: .Some(if on { LIFT3 } else { LIFT }), hover_bg: .Some(if on { LIFT3 } else { LIFT2 }) })
             v.row(k.1, ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
                 v.on_click(.Kind { group: k.0.clone() })
                 v.describe_label(k.1)
-                write(mut v, "text", k.1, face(MEDIUM, 14.0), if on { INK } else { QUIET })
+                write(mut v, "text", k.1, face(MEDIUM, T_LABEL), if on { INK } else { QUIET })
             }
         }
     }
@@ -71,11 +71,11 @@ priv fn draw_menus(mut v: ui.View<Msg>, s: State, wall: Wall, genres: bool, w: u
 }
 
 priv fn menu_button(mut v: ui.View<Msg>, key: str, name: str, text: str, w: ui.Sizing, menu: Menu) {
-    let st = v.style(ui.Style { radius: 9.0, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
+    let st = v.style(ui.Style { radius: R_CONTROL, bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3) })
     v.row(key, ui.Box { w, h: .Fixed { pt: if w is .Fill { 40.0 } else { 32.0 } }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
         v.on_click(.Menu { open: menu })
         v.describe_label("$name, $text")
-        write(mut v, "text", text, face(MEDIUM, 14.0), INK)
+        write(mut v, "text", text, face(MEDIUM, T_LABEL), INK)
         if w is .Fill { v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) }
         icon(mut v, "chevron.down", 9.0, QUIET)
     }
@@ -100,7 +100,7 @@ priv fn draw_menu(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.stack("menu-place", ui.Box { style: away, ..ui.Box.fill() }) { mut v =>
         v.on_click(.Menu { open: s.menu })
         v.row("place", ui.Box { justify: .End, pad: insets(side_of(size), s.over + BAR + (if phone { 158.0 } else { 52.0 }), side_of(size), 0.0) }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 12.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: R_CARD, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
             v.row("menu", ui.Box { w: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>
                 let high: f32 = if phone { 40.0 } else { 32.0 }
                 let most = std.num.max(((size.h - 220.0 - s.over) / high).to_u64(), 4)
@@ -119,7 +119,7 @@ priv fn draw_menu(mut v: ui.View<Msg>, s: State, size: ui.Size) {
 }
 
 priv fn choice(mut v: ui.View<Msg>, n: u64, name: str, on: bool, high: f32, move msg: Msg) {
-    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 7.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
     v.row_at("choice", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)

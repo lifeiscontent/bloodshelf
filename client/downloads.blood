@@ -555,7 +555,7 @@ priv fn draw_wish(mut v: ui.View<Msg>, s: State, id: i64, show: bool, wide: f32)
     if sizes.len() > 1 {
         label(mut v, "sizes-label", "Quality")
         buttons(mut v, "sizes", sizes, wide)
-        prose(mut v, "sizes-help", if s.wish.lines == 0 { "The original needs the most space." } else { "The server makes a smaller file first. This needs some time." }, 13.5, QUIET)
+        prose(mut v, "sizes-help", if s.wish.lines == 0 { "The original needs the most space." } else { "The server makes a smaller file first. This needs some time." }, T_NOTE, QUIET)
     }
     if s.wish.sounds.len() > 1 {
         label(mut v, "sounds-label", "Sound")
@@ -599,9 +599,9 @@ priv fn downloads_title(s: State) -> str {
 priv fn draw_away(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     if !s.away { return }
     v.col("away-place", ui.Box { align: .Center, pad: insets(20.0, s.over + BAR + 6.0, 20.0, 0.0), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(LIFT2), radius: 10.0, fade_enter: true })
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(LIFT2), radius: R_CONTROL, fade_enter: true })
         v.row("away", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: st }) { mut v =>
-            write(mut v, "text", if is_phone(size) { "No server. These are your downloads." } else { "The server does not answer. These are the downloads on this device." }, face(MEDIUM, 13.5), INK)
+            write(mut v, "text", if is_phone(size) { "No server. These are your downloads." } else { "The server does not answer. These are the downloads on this device." }, face(MEDIUM, T_NOTE), INK)
         }
     }
 }

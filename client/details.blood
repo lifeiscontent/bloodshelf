@@ -30,14 +30,14 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             v.col("more", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v =>
                 details_buttons(mut v, s, i, play, size)
                 v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 18.0 })
-                if plot.len() > 0 { prose(mut v, "plot", plot, 15.5, TEXT) }
+                if plot.len() > 0 { prose(mut v, "plot", plot, T_BODY, TEXT) }
             }
         }
         draw_credits(mut v, s, i, size)
         if show.is_none() { draw_chapters(mut v, s, i, size) }
         if show is .Some(x) { draw_episodes(mut v, s, x, size) } else if !i.home { draw_beside(mut v, s, i, size) }
         if about_of(s, id).from_tmdb {
-            v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", 12.0, QUIET) }
+            v.row("credit", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => prose(mut v, "text", "This product uses the TMDB API but is not endorsed or certified by TMDB.", T_FINE, QUIET) }
         }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
     }
@@ -110,14 +110,14 @@ priv fn draw_more(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     v.stack("more-place", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(CLEAR) }), ..ui.Box.fill() }) { mut v =>
         v.on_click(.Menu { open: .More })
         v.row("place", ui.Box { pad: insets(left, top, 0.0, 0.0) }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 12.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: R_CARD, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true })
             v.col("menu", ui.Box { w: .Fixed { pt: wide }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
                 for n in 0..deeds.len() {
-                    let line = v.style(ui.Style { overlay: true, blocks_input: false, radius: 7.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+                    let line = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
                     v.row_at("deed", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: line }) { mut v =>
                         v.on_click(deeds[n].1.clone())
                         v.describe_label(deeds[n].0)
-                        write(mut v, "name", deeds[n].0, face(MEDIUM, 14.0), INK)
+                        write(mut v, "name", deeds[n].0, face(MEDIUM, T_LABEL), INK)
                     }
                 }
             }
@@ -129,7 +129,7 @@ priv fn draw_more(mut v: ui.View<Msg>, s: State, size: ui.Size) {
 priv fn credit(mut v: ui.View<Msg>, label: str, names: Vec<str>, wide: f32, msg_of: |str| -> Option<Msg>) {
     if names.is_empty() { return }
     v.col(label, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
-        write(mut v, "label", label, face(MEDIUM, 14.0), QUIET)
+        write(mut v, "label", label, face(MEDIUM, T_LABEL), QUIET)
         let n: u64 = 0
         while n < names.len() {
             let end = n
@@ -142,7 +142,7 @@ priv fn credit(mut v: ui.View<Msg>, label: str, names: Vec<str>, wide: f32, msg_
                 for at in n..end {
                     v.row_ix(at, ui.Box { w: .Hug }) { mut v =>
                         let name = if at + 1 < names.len() { "${names[at]}, " } else { names[at].clone() }
-                        write(mut v, "name", name, face(REGULAR, 14.0), INK)
+                        write(mut v, "name", name, face(REGULAR, T_LABEL), INK)
                         if msg_of(names[at]) is .Some(m) { v.on_click(move m) }
                     }
                 }
@@ -178,7 +178,7 @@ priv fn draw_beside(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
     let g = grid_of(works.len(), size.w, size.h, 0.0)
     let rows: u64 = if is_phone(size) { 2 } else { 1 }
     v.col("beside", ui.Box { gap: 8.0, pad: insets(side, 34.0, side, 0.0) }) { mut v =>
-        write(mut v, "title", "More like this", face(BOLD, 16.0), INK)
+        write(mut v, "title", "More like this", face(BOLD, T_GROUP), INK)
         for y in 0..std.num.min(rows, g.rows) {
             v.row_ix(y, ui.Box { h: .Fixed { pt: g.card * 1.5 + UNDER - 8.0 }, gap: gap_of(size.w) }) { mut v =>
                 for x in 0..g.columns {
@@ -197,27 +197,27 @@ priv fn draw_episodes(mut v: ui.View<Msg>, s: State, show: Series, size: ui.Size
         let e = show.episodes[n]
         if (e.season ?? 0) != season {
             season = e.season ?? 0
-            v.col_at("season", n, ui.Box { pad: insets(side, 34.0, side, 4.0) }) { mut v => write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, 16.0), INK) }
+            v.col_at("season", n, ui.Box { pad: insets(side, 34.0, side, 4.0) }) { mut v => write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, T_GROUP), INK) }
         }
         v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v => episode(mut v, s, e, std.f32.min(size.w - side * 2.0 + 24.0, 940.0), is_phone(size)) }
     }
 }
 
 priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32, phone: bool) {
-    let st = v.style(ui.Style { radius: 14.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { radius: R_CARD, bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
     let (shot, high) = if phone { (124.0f32, 70.0f32) } else { (184.0f32, 104.0f32) }
     v.row("episode", ui.Box { w: .Fixed { pt: w }, gap: if phone { 14.0 } else { 20.0 }, align: .Center, pad: ui.Insets.all(12.0), style: st }) { mut v =>
         v.on_click(.Play { id: e.id, fresh: false })
         v.describe_label("Play episode ${e.episode ?? 0}, ${title_of(e)}")
-        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+        v.stack("shot", ui.Box { w: .Fixed { pt: shot }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_SMALL, clip_children: true }) }) { mut v =>
             let picture = picture_of(s, still_key(e.id))
-            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w: shot, h: high }, picture, v.style(ui.Style { radius: R_SMALL, fade_enter: true })) }
             progress(mut v, shot, seen_of(e))
         }
         v.col("about", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-            write(mut v, "name", "${e.episode ?? 0}. ${title_of(e)}", face(BOLD, 15.0), INK)
-            write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "${length_text(e.duration_ms - e.resume_ms)} left" } else { length_text(e.duration_ms) }, face(MEDIUM, 13.5), QUIET)
-            if e.episode_plot.len() > 0 && !phone { prose(mut v, "plot", shorten(one_line(e.episode_plot), 190), 13.5, QUIET) }
+            write(mut v, "name", "${e.episode ?? 0}. ${title_of(e)}", face(BOLD, T_BODY), INK)
+            write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "${length_text(e.duration_ms - e.resume_ms)} left" } else { length_text(e.duration_ms) }, face(MEDIUM, T_NOTE), QUIET)
+            if e.episode_plot.len() > 0 && !phone { prose(mut v, "plot", shorten(one_line(e.episode_plot), 190), T_NOTE, QUIET) }
         }
         if can_download(s) || download_of(s, e.id).is_some() { small_icon(mut v, "download", "${download_word(s, e, false)}, episode ${e.episode ?? 0}", download_symbol(s, e.id), download_msg(s, e.id, false)) }
         if s.away { return }
@@ -236,23 +236,23 @@ priv fn draw_match(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let side = (size.w - wide) / 2.0
     v.scroll("match", ui.Box.fill()) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 32.0, side, 14.0) }) { mut v =>
-            write(mut v, "title", "What is “${f.title}”?", ui.Font { line_height: 34.0, ..face(BOLD, 28.0) }, INK)
-            prose(mut v, "help", "Choose the correct title. Bloodshelf then gets its picture, plot and actors from TMDB. Your file does not change.", 15.0, QUIET)
+            write(mut v, "title", "What is “${f.title}”?", ui.Font { line_height: 34.0, ..face(BOLD, T_PAGE) }, INK)
+            prose(mut v, "help", "Choose the correct title. Bloodshelf then gets its picture, plot and actors from TMDB. Your file does not change.", T_BODY, QUIET)
             v.row("form", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.field("name", "Title", f.text, ui.FieldSpec { w: .Fixed { pt: wide - 92.0 }, h: .Fixed { pt: 44.0 }, style: v.style(field_style(f.text)) }, { move text => .FixName { text } })
                 v.on_key(.Enter, ui.Mods {}, .FindMatches)
                 button_as(mut v, "search", "", "Search", .Main, .Fixed { pt: 84.0 }, 44.0, .FindMatches)
             }
-            if f.note.len() > 0 { write(mut v, "note", f.note, face(MEDIUM, 15.0), INK) }
+            if f.note.len() > 0 { write(mut v, "note", f.note, face(MEDIUM, T_BODY), INK) }
         }
         for n in 0..f.found.len() {
             let m = f.found[n]
             v.col_at("line", n, ui.Box { pad: insets(side, 4.0, side, 4.0) }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3), radius: 14.0, opacity: if f.busy { 0.5 } else { 1.0 } })
+                let st = v.style(ui.Style { bg: .Some(LIFT), hover_bg: .Some(LIFT2), pressed_bg: .Some(LIFT3), radius: R_CARD, opacity: if f.busy { 0.5 } else { 1.0 } })
                 v.col("work", ui.Box { w: .Fixed { pt: wide }, gap: 4.0, pad: ui.Insets.xy(16.0, 14.0), style: st }) { mut v =>
                     v.on_click(.Choose { work: m.id })
-                    write(mut v, "name", if m.year.len() > 0 { "${m.name} (${m.year})" } else { m.name }, face(BOLD, 15.0), INK)
-                    if m.plot.len() > 0 { prose(mut v, "plot", shorten(one_line(m.plot), if phone { 110 } else { 190 }), 13.5, QUIET) }
+                    write(mut v, "name", if m.year.len() > 0 { "${m.name} (${m.year})" } else { m.name }, face(BOLD, T_BODY), INK)
+                    if m.plot.len() > 0 { prose(mut v, "plot", shorten(one_line(m.plot), if phone { 110 } else { 190 }), T_NOTE, QUIET) }
                 }
             }
         }

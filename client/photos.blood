@@ -278,10 +278,10 @@ priv fn album_card(mut v: ui.View<Msg>, s: State, n: u64, a: PhotoAlbum, w: f32)
     v.col_at("album", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: insets(0.0, 4.0 - 4.0 * up, 0.0, 4.0 * up) }) { mut v =>
         v.on_click(.Album { id: a.id })
         v.describe_label("${a.name}, ${count_text(a)}")
-        v.stack("cover", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * ALBUM_TALL }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 10.0, clip_children: true }) }) { mut v => filled(mut v, s, a.cover, w, w * ALBUM_TALL, shape_in(s, a.cover), 0.0) }
+        v.stack("cover", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * ALBUM_TALL }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_CONTROL, clip_children: true }) }) { mut v => filled(mut v, s, a.cover, w, w * ALBUM_TALL, shape_in(s, a.cover), 0.0) }
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
-        line_of(mut v, "name", a.name, w, face(BOLD, 14.5), INK)
-        line_of(mut v, "under", "${count_text(a)}, ${span_text(a)}", w, face(REGULAR, 13.0), QUIET)
+        line_of(mut v, "name", a.name, w, face(BOLD, T_LABEL), INK)
+        line_of(mut v, "under", "${count_text(a)}, ${span_text(a)}", w, face(REGULAR, T_NOTE), QUIET)
     }
 }
 
@@ -300,7 +300,7 @@ priv fn draw_photos(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.col("top", ui.Box { gap: 12.0, pad: insets(side, s.over + BAR + 14.0, side, if albums { 20.0 } else { 0.0 }) }) { mut v =>
             if phone { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v => write(mut v, "text", "Photos", face(BOLD, 28.0), INK) }
+                v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v => write(mut v, "text", "Photos", face(BOLD, T_PAGE), INK) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 button_as(mut v, "days", "", "By month", if albums { .Small } else { .Chosen }, .Hug, high, .ByAlbum { yes: false })
                 button_as(mut v, "albums", "", "Albums", if albums { .Chosen } else { .Small }, .Hug, high, .ByAlbum { yes: true })
@@ -308,7 +308,7 @@ priv fn draw_photos(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         }
         if !albums { photo_lines(mut v, s, 0, size); return }
         let shown = albums_shown(s)
-        if shown.is_empty() { v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.albums.is_empty() { "There are no photos here." } else { "No album has that name or month." }, face(REGULAR, 15.0), QUIET) } }
+        if shown.is_empty() { v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.albums.is_empty() { "There are no photos here." } else { "No album has that name or month." }, face(REGULAR, T_BODY), QUIET) } }
         let g = albums_grid(shown.len(), s, size)
         let row = g.card * ALBUM_TALL + UNDER
         v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
@@ -335,7 +335,7 @@ priv fn photo_lines(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
     for y in from..to {
         let l = set.lines[y]
         if l.first == l.end {
-            v.row_ix(y, ui.Box { h: .Fixed { pt: l.high }, align: .End, pad: insets(side_of(size), 0.0, side_of(size), 10.0) }) { mut v => write(mut v, "month", month_text(l.taken_at), face(BOLD, 17.0), INK) }
+            v.row_ix(y, ui.Box { h: .Fixed { pt: l.high }, align: .End, pad: insets(side_of(size), 0.0, side_of(size), 10.0) }) { mut v => write(mut v, "month", month_text(l.taken_at), face(BOLD, T_PART), INK) }
             continue
         }
         v.row_ix(y, ui.Box { h: .Fixed { pt: l.high + gap }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
@@ -357,11 +357,11 @@ priv fn photo_lines(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
 /// The length of a video, in the corner of its picture.
 priv fn length_mark(mut v: ui.View<Msg>, ms: i64, wide: f32) {
     v.row("length-place", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(5.0), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 5.0, bg: .Some(ui.Color.srgb(0, 0, 0, 0.66)) })
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_TINY, bg: .Some(SHADE) })
         v.row("length", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
             // A narrow picture has space only for the time.
             if wide > 84.0 { icon(mut v, "play.fill", 9.0, INK) }
-            write(mut v, "text", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, 12.0), INK)
+            write(mut v, "text", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, T_FINE), INK)
         }
     }
 }
@@ -394,7 +394,7 @@ priv fn draw_viewer(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let target = w.at.to_i64().to_f32() - w.base.to_i64().to_f32() - w.drag / size.w
     // A slideshow fades from one photo to the next one.
     let place = v.spring("turn", target, if w.held || slides { motion.INSTANT } else { motion.REFLOW })
-    v.stack("viewer", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) }), ..ui.Box.fill() }) { mut v =>
+    v.stack("viewer", ui.Box { style: v.style(ui.Style { bg: .Some(BLACK) }), ..ui.Box.fill() }) { mut v =>
         v.on_click(.Bare)
         let first = place.floor()
         track(mut v, "line", (first - place) * size.w, size, size.h, 0.0) { mut v =>
@@ -427,7 +427,7 @@ priv fn whole_photo(mut v: ui.View<Msg>, s: State, p: Photo, size: ui.Size, slid
         if !small.is_none() { let key = "small-${p.id}"; v.image(key, box, small) }
         if !large.is_none() { let key = "large-${p.id}"; v.image_styled(key, box, large, v.style(ui.Style { fade_enter: true })) }
         if p.id < 0 && !slides {
-            v.row("play-place", ui.Box { justify: .Center, align: .Center, ..ui.Box.fill() }) { mut v => icon_button(mut v, "play", "Play", "play.fill", 76.0, ui.Color.from_rgb(0x111012, 0.78), .Play { id: -p.id, fresh: false }) }
+            v.row("play-place", ui.Box { justify: .Center, align: .Center, ..ui.Box.fill() }) { mut v => icon_button(mut v, "play", "Play", "play.fill", 76.0, SHADE, .Play { id: -p.id, fresh: false }) }
         }
     }
 }
@@ -436,14 +436,14 @@ priv fn viewer_bar(mut v: ui.View<Msg>, s: State, p: Photo, at: u64, count: u64,
     let phone = is_phone(size)
     let side: f32 = if phone { 16.0 } else { 24.0 }
     let big: f32 = if phone || s.touch { 40.0 } else { 34.0 }
-    let fill = ui.Color.from_rgb(0x111012, 0.78)
+    let fill = SHADE
     let shade = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(0.0)), gradient: .Some(ui.Gradient { from: GROUND.with_alpha(0.88), to: GROUND.with_alpha(0.0), vertical: true }) })
     v.rect("shade", ui.Box { w: .Fill, h: .Fixed { pt: s.over + 96.0 }, style: shade })
     let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true })
     v.row("viewer-bar", ui.Box { h: .Fixed { pt: s.over + BAR + 8.0 }, align: .Center, gap: 12.0, pad: insets(side, s.over, side, 0.0), style: st }) { mut v =>
         icon_button(mut v, "back", "Back", "chevron.left", big, fill, .Back)
         v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            write(mut v, "day", "${day_text(p.taken_at)}, ${hour_text(p.taken_at)}", face(BOLD, 15.0), INK)
+            write(mut v, "day", "${day_text(p.taken_at)}, ${hour_text(p.taken_at)}", face(BOLD, T_BODY), INK)
             let facts: Vec<str> = [if count > 1 { "${at + 1} of $count" } else { cut(p.name, 30) }]
             if p.id < 0 { facts.push(clock_text(p.length_ms.to_f64() / 1000.0)) }
             if p.camera.len() > 0 { facts.push(cut(p.camera, if phone { 24 } else { 40 })) }

@@ -769,17 +769,17 @@ priv fn take_media_status(mut s: State, mut l: Line, number: i64, x: MediaStatus
 priv fn draw_receivers(mut v: ui.View<Msg>, s: State, id: i64) {
     let high = 48.0f32
     if s.cast.found.is_empty() {
-        v.row("none", ui.Box { h: .Fixed { pt: high }, align: .Center }) { mut v => write(mut v, "text", "Looking for TVs on this network...", face(MEDIUM, 15.0), QUIET) }
+        v.row("none", ui.Box { h: .Fixed { pt: high }, align: .Center }) { mut v => write(mut v, "text", "Looking for TVs on this network...", face(MEDIUM, T_BODY), QUIET) }
         return
     }
     v.scroll("receivers", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(s.cast.found.len().to_f32(), 5.5) * high } }) { mut v =>
         for n in 0..s.cast.found.len() {
             let on = is_casting(s) && s.cast.tv == s.cast.found[n]
-            v.row_at("receiver", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0 }) }) { mut v =>
+            v.row_at("receiver", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: R_CONTROL }) }) { mut v =>
                 v.on_click(.CastTo { n, id })
                 v.describe_label("Play on ${s.cast.found[n].name}")
                 icon(mut v, "tv", 20.0, if on { PINK } else { TEXT })
-                write(mut v, "name", s.cast.found[n].name, face(MEDIUM, 16.0), INK)
+                write(mut v, "name", s.cast.found[n].name, face(MEDIUM, T_GROUP), INK)
             }
         }
     }
@@ -803,7 +803,7 @@ priv fn draw_cast_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let high = strip_height(size)
     let wide = if phone { size.w - 16.0 } else { std.f32.min(size.w - 48.0, 560.0) }
     v.col("cast-place", ui.Box { justify: .End, align: .Center, pad: insets(0.0, 0.0, 0.0, if phone { std.f32.max(s.under - 2.0, 8.0) } else { 16.0 + s.under }), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 16.0, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: R_PANEL, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
         v.row("cast", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, align: .Center, gap: 10.0, pad: insets(18.0, 0.0, 10.0, 0.0), style: st }) { mut v =>
             let words = wide - 118.0
             v.row("video", ui.Box { w: .Fixed { pt: words + 36.0 }, h: .Fixed { pt: high }, align: .Center, gap: 14.0 }) { mut v =>
@@ -811,8 +811,8 @@ priv fn draw_cast_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 v.describe_label("Show the remote control")
                 icon(mut v, "tv", 22.0, PINK)
                 v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
-                    line_of(mut v, "name", name_of(f.item), words, face(BOLD, 14.5), INK)
-                    line_of(mut v, "state", cast_word(s), words, face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "name", name_of(f.item), words, face(BOLD, T_LABEL), INK)
+                    line_of(mut v, "state", cast_word(s), words, face(REGULAR, T_NOTE), QUIET)
                 }
             }
             icon_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, 44.0, CLEAR, .Toggle)
@@ -824,7 +824,7 @@ priv fn cast_line(mut v: ui.View<Msg>, key: str, name: str, part: f32, long: f32
     v.row(key, ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
         v.describe_label(name)
         v.canvas("line", ui.Size { w: long, h: 36.0 }, { mut c, _t =>
-            c.line(.{ x: 2.0, y: 18.0 }, .{ x: long - 2.0, y: 18.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.2), width: 5.0, caps: ui.CAP_ROUND })
+            c.line(.{ x: 2.0, y: 18.0 }, .{ x: long - 2.0, y: 18.0 }, ui.canvas.StrokeStyle { ink: TRACK, width: 5.0, caps: ui.CAP_ROUND })
             if part > 0.0 { c.line(.{ x: 2.0, y: 18.0 }, .{ x: 2.0 + (long - 4.0) * part, y: 18.0 }, ui.canvas.StrokeStyle { ink: PINK, width: 5.0, caps: ui.CAP_ROUND }) }
             c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 18.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 7.0 })
         })
@@ -843,8 +843,8 @@ priv fn cast_poster(mut v: ui.View<Msg>, s: State, i: Item, high: f32) {
     let wide = picture_of(s, still_key(i.id))
     // Many videos have no poster, but almost all have a picture from inside.
     let (w, picture) = if tall.is_none() && !wide.is_none() { (high * 16.0 / 9.0, wide) } else { (high / 1.5, tall) }
-    v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(i.title), 0.6)), radius: 10.0, clip_children: true, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 }) }) { mut v =>
-        if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: 10.0, fade_enter: true })) }
+    v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(i.title), 0.6)), radius: R_CONTROL, clip_children: true, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 }) }) { mut v =>
+        if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: R_CONTROL, fade_enter: true })) }
     }
 }
 
@@ -863,11 +863,11 @@ priv fn draw_remote(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                     let high = std.f32.min(std.f32.clamp(size.h * 0.32, 150.0, 320.0), wide * 9.0 / 16.0)
                     v.row("poster-place", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 0.0, 0.0, 20.0) }) { mut v => cast_poster(mut v, s, f.item, high) }
                 }
-                line_of(mut v, "name", if f.channel != 0 && program_at(s, f.channel, (s.now + s.tv.apart).to_i64()) is .Some(p) { p.title } else { f.item.title }, wide, face(BOLD, if phone { 24.0 } else { 26.0 }), INK)
-                if f.item.season.is_some() { line_of(mut v, "place", "${place_of(f.item)}${if f.item.episode_name.is_empty() { "" } else { ", ${f.item.episode_name}" }}", wide, face(MEDIUM, 16.0), TEXT) }
+                line_of(mut v, "name", if f.channel != 0 && program_at(s, f.channel, (s.now + s.tv.apart).to_i64()) is .Some(p) { p.title } else { f.item.title }, wide, face(BOLD, if phone { T_SHEET } else { T_PAGE }), INK)
+                if f.item.season.is_some() { line_of(mut v, "place", "${place_of(f.item)}${if f.item.episode_name.is_empty() { "" } else { ", ${f.item.episode_name}" }}", wide, face(MEDIUM, T_GROUP), TEXT) }
                 v.row("state", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
                     icon(mut v, "tv", 16.0, PINK)
-                    line_of(mut v, "text", cast_word(s), wide - 30.0, face(MEDIUM, 15.0), QUIET)
+                    line_of(mut v, "text", cast_word(s), wide - 30.0, face(MEDIUM, T_BODY), QUIET)
                 }
                 if f.channel == 0 {
                     let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }

@@ -35,7 +35,7 @@ pub fn typed(s: State, place: ui.Id, move text: str) -> Option<Msg> {
 
 /// The style of a field. Without text, the field shows its hint in a weaker colour.
 priv fn field_style(text: str) -> ui.Style {
-    ui.Style { bg: .Some(LIFT), radius: 11.0, border_w: 1.0, border: .Some(ui.Color.srgb(255, 255, 255, 0.4)), pressed_border: .Some(INK), pad: ui.Insets.xy(14.0, 11.0), color: .Some(if text.is_empty() { ui.Color.over_srgb(LIFT, QUIET, 0.7) } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, 16.0) }
+    ui.Style { bg: .Some(LIFT), radius: R_CONTROL, border_w: 1.0, border: .Some(ui.Color.srgb(255, 255, 255, 0.4)), pressed_border: .Some(INK), pad: ui.Insets.xy(14.0, 11.0), color: .Some(if text.is_empty() { ui.Color.over_srgb(LIFT, QUIET, 0.7) } else { INK }), caret_ink: .Some(INK), font: face(REGULAR, T_GROUP) }
 }
 
 /// What a secret field changes.
@@ -45,7 +45,7 @@ priv enum Into { Password, One, Two }
 /// A field that shows a dot for each letter. The field draws its text and its caret with no colour, and
 /// the dots are above it.
 priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: Into, move enter: Msg) {
-    let clear = ui.Color.srgb(255, 255, 255, 0.0)
+    let clear = CLEAR
     let hidden = v.style(ui.Style { color: .Some(clear), caret_ink: .Some(clear), ..field_style(text) })
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } }) { mut v =>
         v.field("field", name, text, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: hidden }, { move text => match into { .Password => .Password { text }, .One => .One { text }, .Two => .Two { text } } })
@@ -53,7 +53,7 @@ priv fn secret_field(mut v: ui.View<Msg>, key: str, name: str, text: str, into: 
         let dots: Vec<str> = []
         for _ in 0..std.num.min(text.len(), 34) { dots.push("•") }
         v.row("dots", ui.Box { h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 15.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-            write(mut v, "text", std.text.join(dots, ""), face(BOLD, 18.0), INK)
+            write(mut v, "text", std.text.join(dots, ""), face(BOLD, T_PART), INK)
         }
     }
 }
@@ -90,7 +90,7 @@ priv fn sign_lead(s: State, here: bool) -> str {
 
 priv fn label(mut v: ui.View<Msg>, key: str, text: str) {
     v.spacer("space-$key", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
-    write(mut v, key, text, face(MEDIUM, 14.0), INK)
+    write(mut v, key, text, face(MEDIUM, T_LABEL), INK)
 }
 
 priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
@@ -107,13 +107,13 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.col("form", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
             if fits || !is_phone(size) { v.row("brand", ui.Box { align: .Center, gap: 9.0, pad: insets(0.0, 0.0, 0.0, 12.0) }) { mut v =>
                 mark(mut v, 18.0)
-                write(mut v, "name", "Bloodshelf", face(BOLD, 15.0), INK)
+                write(mut v, "name", "Bloodshelf", face(BOLD, T_BODY), INK)
             } }
             title(mut v, sign_title(s, here), if s.sign.closed && s.sign.way == .SignIn { 56.0 } else { 46.0 }, wide)
             let lead = sign_lead(s, here)
             if lead.len() > 0 {
                 v.spacer("space-lead", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-                prose(mut v, "lead", lead, 14.5, QUIET)
+                prose(mut v, "lead", lead, T_LABEL, QUIET)
             }
             if !s.sign.closed && !here {
                 label(mut v, "address-label", "Address or invitation")
@@ -128,7 +128,7 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 }
                 if s.sign.way == .Device {
                     v.spacer("space-short", .Fixed { pt: 1.0 }, .Fixed { pt: 10.0 })
-                    v.row("short-place", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 14.0 }) }) { mut v => write(mut v, "short", if s.sign.short.code.is_empty() { " " } else { s.sign.short.code }, face(BOLD, 30.0), INK) }
+                    v.row("short-place", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(LIFT2), radius: R_CARD }) }) { mut v => write(mut v, "short", if s.sign.short.code.is_empty() { " " } else { s.sign.short.code }, face(BOLD, T_PAGE), INK) }
                 }
                 if has_name(s.sign) {
                     label(mut v, "name-label", "Name")
@@ -165,7 +165,7 @@ priv fn other_way(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe_label(text)
-        let st = v.style(ui.Style { font: face(MEDIUM, 14.0), color: .Some(QUIET), hover_color: .Some(INK), inherit_hover: true })
+        let st = v.style(ui.Style { font: face(MEDIUM, T_LABEL), color: .Some(QUIET), hover_color: .Some(INK), inherit_hover: true })
         v.text("text", text, st)
     }
 }
@@ -173,7 +173,7 @@ priv fn other_way(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
 /// What went wrong.
 priv fn notice(mut v: ui.View<Msg>, text: str) {
     v.spacer("space-note", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-    v.col("note-place", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 10.0), style: v.style(ui.Style { bg: .Some(PINK.with_alpha(0.15)), radius: 11.0 }) }) { mut v =>
-        write(mut v, "note", text, ui.Font { line_height: 20.0, ..face(MEDIUM, 14.0) }, INK)
+    v.col("note-place", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 10.0), style: v.style(ui.Style { bg: .Some(PINK.with_alpha(0.15)), radius: R_CONTROL }) }) { mut v =>
+        write(mut v, "note", text, ui.Font { line_height: 20.0, ..face(MEDIUM, T_LABEL) }, INK)
     }
 }

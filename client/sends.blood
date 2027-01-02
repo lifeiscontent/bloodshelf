@@ -70,7 +70,7 @@ priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         v.col("words", ui.Box { w: .Fixed { pt: wide }, gap: 6.0 }) { mut v =>
             title(mut v, "Your shelf is empty", 46.0, wide)
             v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-            prose(mut v, "lead", if can_add(s) { "Copy your media from this Mac to the server." } else if s.own.folder.len() > 0 { "Put media in the folder ${s.own.folder}. They appear here after some seconds." } else if s.account.role == "owner" { "Add media with the Mac app, or put it in the folder of the server." } else { "The owner of the server can add media." }, 14.5, QUIET)
+            prose(mut v, "lead", if can_add(s) { "Copy your media from this Mac to the server." } else if s.own.folder.len() > 0 { "Put media in the folder ${s.own.folder}. They appear here after some seconds." } else if s.account.role == "owner" { "Add media with the Mac app, or put it in the folder of the server." } else { "The owner of the server can add media." }, T_LABEL, QUIET)
             if can_add(s) {
                 v.spacer("space-go", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
                 button(mut v, "add", "Choose files", .Main, .AddFilms)

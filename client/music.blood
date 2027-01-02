@@ -335,8 +335,8 @@ priv fn record_card(mut v: ui.View<Msg>, s: State, n: u64, r: Record, w: f32) {
         v.describe_label(if r.artist.is_empty() { r.title.clone() } else { "${r.title}, ${r.artist}" })
         cover(mut v, s, "cover", r.id, r.title, false, w)
         v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
-        line_of(mut v, "name", r.title, w, face(BOLD, 14.0), INK)
-        line_of(mut v, "under", if r.artist.is_empty() { "Different artists" } else { r.artist }, w, face(REGULAR, 13.0), QUIET)
+        line_of(mut v, "name", r.title, w, face(BOLD, T_LABEL), INK)
+        line_of(mut v, "under", if r.artist.is_empty() { "Different artists" } else { r.artist }, w, face(REGULAR, T_NOTE), QUIET)
     }
 }
 
@@ -351,8 +351,8 @@ priv fn draw_music(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if phone { search_field(mut v, s, size.w - side * 2.0, 40.0, 16.0, LIFT2) }
             v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
                 v.row("title", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
-                    write(mut v, "text", "Music", face(BOLD, 28.0), INK)
-                    write(mut v, "count", "${s.records.len()}", face(MEDIUM, 28.0), QUIET)
+                    write(mut v, "text", "Music", face(BOLD, T_PAGE), INK)
+                    write(mut v, "count", "${s.records.len()}", face(MEDIUM, T_PAGE), QUIET)
                 }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 if s.music.len() > 0 && !phone { button_as(mut v, "mix", "shuffle", "Shuffle all", .Other, .Hug, if phone || s.touch { 40.0 } else { 34.0 }, .Listen { id: 0, n: 0, mix: true }) }
@@ -364,19 +364,19 @@ priv fn draw_music(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             } }
         }
         if s.records.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.music.is_empty() { "There is no music here." } else { "No music has that name." }, face(REGULAR, 15.0), QUIET) }
+            v.row("none", ui.Box { pad: ui.Insets.xy(side, 0.0) }) { mut v => write(mut v, "text", if s.music.is_empty() { "There is no music here." } else { "No music has that name." }, face(REGULAR, T_BODY), QUIET) }
         }
         let lists = lists_here(s)
         draw_lists(mut v, s, lists, size)
         // In a small library, all the albums are already on the screen.
         if s.lately.len() > 0 && s.records.len() > g.columns {
-            v.row("lately-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Heard lately", face(BOLD, 16.0), INK) }
+            v.row("lately-name", ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => write(mut v, "text", "Heard lately", face(BOLD, T_GROUP), INK) }
             v.row("lately", ui.Box { h: .Fixed { pt: row }, gap, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
                 for n in 0..std.num.min(s.lately.len(), g.columns) { record_card(mut v, s, n, s.music[s.lately[n]], g.card) }
             }
         }
         if s.records.len() > 0 && (lists.len() > 0 || s.lately.len() > 0 && s.records.len() > g.columns) {
-            v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", if s.music_text.is_empty() { "All albums" } else { "Albums" }, face(BOLD, 16.0), INK) }
+            v.row("all-name", ui.Box { pad: insets(side, 4.0, side, 10.0) }) { mut v => write(mut v, "text", if s.music_text.is_empty() { "All albums" } else { "Albums" }, face(BOLD, T_GROUP), INK) }
         }
         v.spacer("before", .Fixed { pt: 1.0 }, .Fixed { pt: row * g.first.to_f32() })
         for y in g.first..g.end {
@@ -424,7 +424,7 @@ priv fn draw_record(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
         for n in 0..r.songs.len() {
             let x = r.songs[n]
             if discs && (n == 0 || x.disc != r.songs[n - 1].disc) {
-                v.col_at("disc", n, ui.Box { pad: insets(side, 18.0, side, 6.0) }) { mut v => write(mut v, "name", "Disc ${std.num.max(x.disc, 1)}", face(BOLD, 16.0), INK) }
+                v.col_at("disc", n, ui.Box { pad: insets(side, 18.0, side, 6.0) }) { mut v => write(mut v, "name", "Disc ${std.num.max(x.disc, 1)}", face(BOLD, T_GROUP), INK) }
             }
             let state: Sounds = if x.id != now { .No } else if s.ear[0].playing { .Now } else { .Paused }
             v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
@@ -438,7 +438,7 @@ priv fn draw_record(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
 priv fn record_words(mut v: ui.View<Msg>, s: State, r: Record, big: f32, wide: f32, phone: bool) {
     title(mut v, r.title, big, wide)
     v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
-    write(mut v, "artist", if r.artist.is_empty() { "Different artists" } else { r.artist }, face(BOLD, 18.0), INK)
+    write(mut v, "artist", if r.artist.is_empty() { "Different artists" } else { r.artist }, face(BOLD, T_PART), INK)
     v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
     facts_line(mut v, facts_of_record(r), 14.0, QUIET)
     let here = if tune_now(s) is .Some(t) { t.record == r.id && !s.ear[0].over } else { false }
@@ -462,22 +462,22 @@ priv enum Extra { None, Add { id: i64 }, Move }
 /// A song in a list. `number` is 0 in the queue, where the numbers of different albums say nothing.
 priv fn song_row(mut v: ui.View<Msg>, n: u64, number: i64, name: str, artist: str, ms: i64, state: Sounds, w: f32, phone: bool, extra: Extra, move msg: Msg) {
     let hover = v.is_hovered(v.id_at("song", n))
-    let st = v.style(ui.Style { radius: 10.0, bg: .Some(if state == .No { CLEAR } else { VEIL }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { radius: R_CONTROL, bg: .Some(if state == .No { CLEAR } else { VEIL }), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2) })
     v.row_at("song", n, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if phone { 54.0 } else { 46.0 } }, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(if state == .Now { "Pause $name" } else { "Play $name" })
         if number > 0 { v.row("mark", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: if state == .No && !hover { .End } else { .Center } }) { mut v =>
             if state == .Now { icon(mut v, if hover { "pause.fill" } else { "speaker.wave.2.fill" }, 14.0, PINK) }
             else if hover || state == .Paused { icon(mut v, "play.fill", 13.0, if state == .Paused { PINK } else { INK }) }
-            else { write(mut v, "number", "$number", face(MEDIUM, 14.0), QUIET) }
+            else { write(mut v, "number", "$number", face(MEDIUM, T_LABEL), QUIET) }
         } }
         let room = w - 24.0 - 24.0 - 28.0 - 44.0 - (match extra { .None => 0.0, .Add { .. } => 44.0, .Move => 130.0 })
         v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            line_of(mut v, "name", name, room, face(BOLD, 15.0), if state == .No { INK } else { PINK })
-            if artist.len() > 0 { line_of(mut v, "artist", artist, room, face(REGULAR, 13.0), QUIET) }
+            line_of(mut v, "name", name, room, face(BOLD, T_BODY), if state == .No { INK } else { PINK })
+            if artist.len() > 0 { line_of(mut v, "artist", artist, room, face(REGULAR, T_NOTE), QUIET) }
         }
         if extra == .Move { move_buttons(mut v, n, name); return }
-        if ms > 0 { write(mut v, "length", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, 13.5), QUIET) }
+        if ms > 0 { write(mut v, "length", clock_text(ms.to_f64() / 1000.0), face(MEDIUM, T_NOTE), QUIET) }
         if extra is .Add { id } { small_icon(mut v, "add", "Add $name to a playlist", "plus", .Ask { ask: .Keep { what: .Song { id } } }) }
     }
 }
@@ -493,7 +493,7 @@ priv fn move_buttons(mut v: ui.View<Msg>, n: u64, name: str) {
 
 /// A button in a row. Its icon is small and quiet, but a finger finds it.
 priv fn small_icon(mut v: ui.View<Msg>, key: str, name: str, symbol: str, move msg: Msg) {
-    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 10.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_CONTROL, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
     v.row(key, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)
@@ -509,7 +509,7 @@ priv fn song_line(mut v: ui.View<Msg>, s: State, long: f32, high: f32) {
         v.describe_label("Place in the song")
         v.canvas("line", ui.Size { w: long, h: high }, { mut c, _t =>
             let y = high / 2.0
-            c.line(.{ x: 2.0, y }, .{ x: long - 2.0, y }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.2), width: 4.0, caps: ui.CAP_ROUND })
+            c.line(.{ x: 2.0, y }, .{ x: long - 2.0, y }, ui.canvas.StrokeStyle { ink: TRACK, width: 4.0, caps: ui.CAP_ROUND })
             if part > 0.0 { c.line(.{ x: 2.0, y }, .{ x: 2.0 + (long - 4.0) * part, y }, ui.canvas.StrokeStyle { ink: PINK, width: 4.0, caps: ui.CAP_ROUND }) }
             c.arc(.{ x: 6.0 + (long - 12.0) * part, y }, 3.0, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 6.0 })
         })
@@ -530,7 +530,7 @@ priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let goes = s.ear[0].playing
     let more = after(s).is_some()
     v.col("strip-place", ui.Box { justify: .End, align: .Center, pad: insets(0.0, 0.0, 0.0, if phone { std.f32.max(s.under - 2.0, 8.0) } else { 16.0 + s.under }), ..ui.Box.fill() }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 16.0, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: R_PANEL, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
         v.row("strip", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, align: .Center, gap: 10.0, pad: insets(8.0, 0.0, if phone { 8.0 } else { 12.0 }, 0.0), style: st }) { mut v =>
             let small = high - 16.0
             let words = if phone { wide - small - 128.0 } else { std.f32.clamp(wide * 0.26, 160.0, 250.0) }
@@ -539,8 +539,8 @@ priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 v.describe_label("Show what plays: ${t.song.title}")
                 cover(mut v, s, "cover", t.record, t.album, false, small)
                 v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
-                    line_of(mut v, "name", t.song.title, words, face(BOLD, 14.5), INK)
-                    line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if casts_music(s) { cast_word(s) } else { t.artist }, words, face(REGULAR, 13.0), QUIET)
+                    line_of(mut v, "name", t.song.title, words, face(BOLD, T_LABEL), INK)
+                    line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if casts_music(s) { cast_word(s) } else { t.artist }, words, face(REGULAR, T_NOTE), QUIET)
                 }
             }
             if phone {
@@ -561,7 +561,7 @@ priv fn draw_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
 }
 
 /// A time that keeps its width, thus the parts beside it do not move.
-priv fn clock(mut v: ui.View<Msg>, key: str, seconds: f64, justify: ui.Justify) { v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, justify }) { mut v => write(mut v, "text", clock_text(seconds), face(MEDIUM, 13.0), QUIET) } }
+priv fn clock(mut v: ui.View<Msg>, key: str, seconds: f64, justify: ui.Justify) { v.row(key, ui.Box { w: .Fixed { pt: 42.0 }, justify }) { mut v => write(mut v, "text", clock_text(seconds), face(MEDIUM, T_NOTE), QUIET) } }
 
 /// The page that shows what plays, with its cover and what comes next.
 priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
@@ -594,12 +594,12 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32,
     let goes = s.ear[0].playing
     v.row("cover-place", ui.Box { justify: .Center }) { mut v => cover(mut v, s, "cover", t.record, t.album, true, big) }
     v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 20.0 })
-    line_of(mut v, "name", t.song.title, wide, face(BOLD, if phone { 24.0 } else { 22.0 }), INK)
+    line_of(mut v, "name", t.song.title, wide, face(BOLD, if phone { T_SHEET } else { T_SHEET }), INK)
     v.col("album", ui.Box { w: .Fixed { pt: wide }, gap: 1.0, pad: insets(0.0, 3.0, 0.0, 0.0) }) { mut v =>
         v.on_click(.Record { id: t.record })
         v.describe_label("Go to the album ${t.album}")
-        line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if t.artist.is_empty() { t.album } else { t.artist }, wide, face(MEDIUM, 16.0), TEXT)
-        if t.artist.len() > 0 { line_of(mut v, "title", t.album, wide, face(REGULAR, 14.0), QUIET) }
+        line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if t.artist.is_empty() { t.album } else { t.artist }, wide, face(MEDIUM, T_GROUP), TEXT)
+        if t.artist.len() > 0 { line_of(mut v, "title", t.album, wide, face(REGULAR, T_LABEL), QUIET) }
     }
     v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 14.0 } else { 8.0 } })
     song_line(mut v, s, wide, if phone { 36.0 } else { 26.0 })
@@ -628,7 +628,7 @@ priv fn music_on_tv(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
     }
     v.row("tv-name", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, justify: .Center, pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v =>
         icon(mut v, "tv", 16.0, PINK)
-        write(mut v, "text", cast_word(s), face(MEDIUM, 15.0), QUIET)
+        write(mut v, "text", cast_word(s), face(MEDIUM, T_BODY), QUIET)
     }
     v.row("tv", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, gap: 12.0, align: .Center }) { mut v =>
         icon(mut v, "speaker.fill", 15.0, QUIET)
@@ -640,7 +640,7 @@ priv fn music_on_tv(mut v: ui.View<Msg>, s: State, wide: f32, phone: bool) {
 
 /// A button for what stays on. It has a dot below it then, thus the colour does not say it alone.
 priv fn mode_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, on: bool, move msg: Msg) {
-    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 12.0, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_CARD, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
     v.col(key, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, gap: 3.0, pad: insets(0.0, 7.0, 0.0, 0.0), style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)
@@ -654,7 +654,7 @@ priv fn coming(mut v: ui.View<Msg>, s: State, w: f32, left: f32, most: u64, phon
     let from = s.ear[0].at + 1
     let end = std.num.min(from + most, s.ear[0].tunes.len())
     if from >= end { return }
-    v.row("next-name", ui.Box { pad: insets(left + 12.0, if phone { 30.0 } else { 0.0 }, 0.0, 8.0) }) { mut v => write(mut v, "text", "Next", face(BOLD, 16.0), INK) }
+    v.row("next-name", ui.Box { pad: insets(left + 12.0, if phone { 30.0 } else { 0.0 }, 0.0, 8.0) }) { mut v => write(mut v, "text", "Next", face(BOLD, T_GROUP), INK) }
     for n in from..end {
         let t = s.ear[0].tunes[n]
         v.col_at("coming", n, ui.Box { pad: insets(left, 0.0, 0.0, 0.0) }) { mut v => song_row(mut v, n, 0, t.song.title, t.artist, t.song.duration_ms, .No, w, phone, .None, .Tune { n }) }

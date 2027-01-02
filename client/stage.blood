@@ -85,7 +85,7 @@ priv fn stage_words(mut v: ui.View<Msg>, name: str, facts: Vec<str>, plot: str, 
     v.spacer("space-1", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
     facts_line(mut v, facts_that_fit(facts.clone(), (size.w - side_of(size) * 2.0) / 14.0), 14.0, QUIET)
     v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
-    v.col("plot", ui.Box { w: .Fixed { pt: std.f32.min(wide, 560.0) } }) { mut v => if plot.len() > 0 { prose(mut v, "text", plot, 15.0, TEXT) } }
+    v.col("plot", ui.Box { w: .Fixed { pt: std.f32.min(wide, 560.0) } }) { mut v => if plot.len() > 0 { prose(mut v, "text", plot, T_BODY, TEXT) } }
 }
 
 priv fn play_word(i: Item) -> str { if i.resume_ms > 0 { "Resume" } else { "Play" } }
@@ -136,11 +136,11 @@ priv fn shelf_names(mut v: ui.View<Msg>, s: State, on: u64, size: ui.Size) {
     v.spacer("space-tabs", .Fixed { pt: 1.0 }, .Fixed { pt: if is_phone(size) { 16.0 } else { 20.0 } })
     track(mut v, "tabs", side_of(size) - moved, size, 34.0, 20.0) { mut v =>
         for n in 0..s.shelves.len() {
-            let wide = v.measure_text(s.shelves[n].name, face(BOLD, 14.0)) + 1.0
+            let wide = v.measure_text(s.shelves[n].name, face(BOLD, T_LABEL)) + 1.0
             v.col_at("tab", n, ui.Box { w: .Fixed { pt: wide }, gap: 4.0 }) { mut v =>
                 v.on_click(.Shelf { n })
                 v.describe_label(s.shelves[n].name)
-                write(mut v, "name", s.shelves[n].name, face(BOLD, 14.0), if n == on { INK } else { QUIET })
+                write(mut v, "name", s.shelves[n].name, face(BOLD, T_LABEL), if n == on { INK } else { QUIET })
                 let st = v.style(ui.Style { bg: .Some(if n == on { PINK } else { CLEAR }), radius: 1.0 })
                 v.rect("under", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st })
             }
@@ -185,7 +185,7 @@ priv fn spine(mut v: ui.View<Msg>, s: State, n: u64, w: Work, chosen: bool, tall
                 v.row("poster", ui.Box { w: .Fixed { pt: (full + wide) / 2.0 }, h: .Fill }) { mut v => v.image_styled("picture", ui.Size { w: full, h: high }, picture, v.style(ui.Style { fade_enter: true })) }
             }
         } else if open > 0.5 {
-            v.col("words", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => write(mut v, "name", w.name, face(BOLD, 15.0), INK) }
+            v.col("words", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => write(mut v, "name", w.name, face(BOLD, T_BODY), INK) }
         }
         progress(mut v, wide, w.level)
     }
