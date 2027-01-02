@@ -24,6 +24,12 @@ priv fn wave_kind(tag: u64) -> Option<WaveKind> {
     match tag { 2 => .Some(.Ms), 6 => .Some(.Alaw), 7 => .Some(.Mulaw), 0x11 => .Some(.Ima), _ => .None }
 }
 
+/// The description of Windows, in the files that have one.
+priv fn windows_wave(t: remux.Track) -> Option<Wave> {
+    // QuickTime has the codecs of Windows too, with the same description.
+    wave_of(if t.codec_id.starts_with("ms\0") { t.codec_private } else { wave_format(t) })
+}
+
 priv fn old_wave(t: remux.Track) -> Option<OldWave> {
     let channels = std.num.max(t.channels.to_u64(), 1)
     match t.codec_id {
@@ -33,8 +39,7 @@ priv fn old_wave(t: remux.Track) -> Option<OldWave> {
         "swfa" => return .Some(OldWave { kind: .Flash, channels, block: 1 }),
         _ => {},
     }
-    // QuickTime has the codecs of Windows too, with the same description.
-    old_wave_of(wave_of(if t.codec_id.starts_with("ms\0") { t.codec_private } else { wave_format(t) })?)
+    old_wave_of(windows_wave(t)?)
 }
 
 priv fn old_wave_of(w: Wave) -> Option<OldWave> {

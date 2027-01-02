@@ -336,6 +336,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
     }
     if four(d, 0) == "OGGS" { return index_ogg(mut t)? }
     if le(d, 0, 4) == ASF_HEAD { return index_asf(mut t)? }
+    if (four(d, 0) == "RIFF" || four(d, 0) == "RF64") && four(d, 8) == "WAVE" { return index_wave(mut t)? }
     if four(d, 0) == "RIFF" { return index_avi(mut t)? }
     if d[0] == 'F' && d[1] == 'L' && d[2] == 'V' { return index_flv(mut t)? }
     if four(d, 0) == "FORM" { return index_aiff(mut t)? }
@@ -364,7 +365,7 @@ priv fn close_film(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close_q
 
 priv fn film_size(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.size(fd)? }
 
-priv fn is_old_film(path: str, fd: std.os.Fd) -> bool needs { std.sys.Fs } { (needs_reel(path) || is_far_song(path) || song_kind(path) == .Some(.Aiff)) && !is_modern(fd) }
+priv fn is_old_film(path: str, fd: std.os.Fd) -> bool needs { std.sys.Fs } { (needs_reel(path) || is_far_song(path) || song_kind(path) is .Some(.Aiff | .Wav)) && !is_modern(fd) }
 
 priv fn film_length(path: str, old: bool, fd: std.os.Fd) -> u64 needs { std.sys.Fs, Reels } fails { std.sys.IoError } {
     if !old { return film_size(fd)? }

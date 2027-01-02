@@ -54,6 +54,9 @@ pub fn is_far_song(name: str) -> bool {
     match song_kind(name) { .Some(.Mp3 | .M4a | .Flac | .Wav | .Aiff | .Aac) | .None => false, _ => true }
 }
 
+/// Tells if the server changes the song to AAC. A WAV or AIFF file can have the sound of an old codec.
+priv fn must_change(path: str, codec: str) -> bool { is_far_song(path) || song_kind(path) is .Some(.Wav | .Aiff) && codec != "pcm" }
+
 /// Reads the number at the start of a text such as `3/12` or `1997-05-21`.
 priv fn first_number(text: str) -> Option<i64> {
     let end: u64 = 0
@@ -409,6 +412,39 @@ priv fn aiff_rate(comm: [u8]) -> u64 {
     if power >= 0 && power < 32 { std.bytes.load_u32_be(comm, 10).to_u64() >> (31 - power).to_u64() } else { 0 }
 }
 
+/// The sound of an AIFF file: the name of its codec in QuickTime, and the bytes and the samples of one block.
+priv struct AiffSound { kind: str, codec: str = "pcm", channels: u64, bits: u64, rate: u64, bytes: u64, samples: u64 = 1 }
+
+/// Reads the `COMM` piece. The result is `None` when the server does not know the sound.
+priv fn aiff_sound(comm: [u8]) -> Option<AiffSound> {
+    if comm.len() < 18 { return .None }
+    let (channels, bits) = (std.bytes.load_u16_be(comm, 0).to_u64(), std.bytes.load_u16_be(comm, 6).to_u64())
+    let one = (bits + 7) / 8
+    let plain = AiffSound { kind: "twos", channels, bits: one * 8, rate: aiff_rate(comm), bytes: channels * one }
+    if channels == 0 || channels > 8 || plain.rate == 0 { return .None }
+    match if comm.len() >= 22 { four(comm, 18) } else { "NONE" } {
+        "NONE" | "TWOS" | "IN24" | "IN32" => { if bits > 16 { plain.kind = if bits <= 24 { "in24" } else { "in32" } } },
+        "SOWT" => plain.kind = "sowt",
+        "RAW." => if bits <= 8 { plain.kind = "raw " } else { return .None },
+        "FL32" => return .Some(AiffSound { kind: "fl32", bits: 32, bytes: channels * 4, ..plain }),
+        "FL64" => return .Some(AiffSound { kind: "fl64", bits: 64, bytes: channels * 8, ..plain }),
+        "ALAW" => return .Some(AiffSound { kind: "alaw", codec: "alaw", bits: 16, bytes: channels, ..plain }),
+        "ULAW" => return .Some(AiffSound { kind: "ulaw", codec: "ulaw", bits: 16, bytes: channels, ..plain }),
+        "IMA4" => return .Some(AiffSound { kind: "ima4", codec: "adpcm", bits: 16, bytes: channels * 34, samples: 64, ..plain }),
+        "AGSM" | "GSM." => return if channels == 1 { .Some(AiffSound { kind: "agsm", codec: "gsm", bits: 16, bytes: 33, samples: 160, ..plain }) } else { .None },
+        _ => return .None,
+    }
+    if bits == 0 || bits > 32 { .None } else { .Some(plain) }
+}
+
+priv fn bad_aiff() -> BadMedia { BadMedia { reason: "the server does not know the sound of this AIFF file" } }
+
+/// Cuts blocks of sound that follow each other into packets with about 1024 samples.
+priv fn cut_blocks(bytes: u64, samples: u64, size: u64) -> Vec<Clip> {
+    let (all, some) = (size / bytes, std.num.max(1024 / samples, 1))
+    [Clip { from: n * some * bytes, size: std.num.min(some, all - n * some) * bytes, at: (n * some * samples).to_i64(), key: true } for n in 0..(all + some - 1) / some]
+}
+
 /// Makes the track of an AIFF file.
 priv fn index_aiff(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
     let comm: Vec<u8> = []
@@ -418,21 +454,56 @@ priv fn index_aiff(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
         let size = std.num.min(std.bytes.load_u32_be(b, 4).to_u64(), t.size - at - 8)
         if four(b, 0) == "COMM" && size >= 18 && size < 1024 { comm = t.bytes(at + 8, size)? }
         if four(b, 0) == "SSND" && size >= 8 && comm.len() > 0 {
-            let (channels, bits, rate) = (std.bytes.load_u16_be(comm, 0).to_u64(), std.bytes.load_u16_be(comm, 6).to_u64(), aiff_rate(comm))
-            let kind = match if comm.len() >= 22 { four(comm, 18) } else { "NONE" } {
-                "NONE" | "TWOS" | "IN24" | "IN32" => if bits <= 16 { "twos" } else if bits <= 24 { "in24" } else { "in32" },
-                "SOWT" => "sowt",
-                _ => fail bad_reel("the server does not know the sound of this AIFF file"),
-            }
-            if channels == 0 || channels > 8 || bits == 0 || bits > 32 || rate == 0 { fail bad_reel("the header of AIFF is damaged") }
-            let frame = channels * ((bits + 7) / 8)
+            let .Some(s) = aiff_sound(comm) else { fail bad_aiff() }
             let skip = std.num.min(std.bytes.load_u32_be(t.bytes(at + 8, 4)?, 0).to_u64(), size - 8)
-            let all = (size - 8 - skip) / frame
-            if all == 0 { fail bad_reel("the file has no sound") }
-            let clips: Vec<Clip> = [Clip { from: n * 1024 * frame, size: std.num.min(1024, all - n * 1024) * frame, at: (n * 1024).to_i64(), key: true } for n in 0..(all + 1023) / 1024]
-            return [Strip { is_video: false, entry: sound_entry(kind, channels, (bits + 7) / 8 * 8, rate, []), rate: rate.to_i64(), last: ((all - 1) % 1024 + 1).to_i64(), size: all * frame, runs: [Run { from: 0, at: at + 16 + skip }], clips }]
+            let clips = cut_blocks(s.bytes, s.samples, size - 8 - skip)
+            if clips.is_empty() { fail bad_reel("the file has no sound") }
+            let last = clips[clips.len() - 1]
+            return [Strip { is_video: false, entry: sound_entry(s.kind, s.channels, s.bits, s.rate, []), rate: s.rate.to_i64(), last: (last.size / s.bytes * s.samples).to_i64(), size: last.from + last.size, runs: [Run { from: 0, at: at + 16 + skip }], clips }]
         }
         at += 8 + size + (size & 1)
+    }
+    fail bad_reel("the file has no sound")
+}
+
+/// The name of the sound in a WAV file. The result is `None` when the server does not know it.
+priv fn wave_codec(format: [u8]) -> Option<str> {
+    let .Some(w) = wave_of(format) else { return if format.len() >= 16 && le(format, 0, 2) is 1 | 3 | 0xFFFE { .Some("pcm") } else { .None } }
+    match w.tag {
+        1 | 3 => .Some("pcm"),
+        0x50 => .Some("mp2"),
+        0x55 => .Some("mp3"),
+        0x2000 => .Some("ac3"),
+        0x2001 => .Some("dts"),
+        _ => if wma.read_head(format).is_some() { .Some("wma") } else if is_windows_gsm(w) { .Some("gsm") } else if old_wave_of(w) is .Some(old) { .Some(match old.kind { .Alaw => "alaw", .Mulaw => "ulaw", _ => "adpcm" }) } else { .None },
+    }
+}
+
+priv fn bad_wave() -> BadMedia { BadMedia { reason: "the server does not know the sound of this WAV file" } }
+
+/// Makes the track of a WAV file. It tells its sound in the same way as an AVI file.
+priv fn index_wave(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let format: Vec<u8> = []
+    let at: u64 = 12
+    while at + 8 <= t.size {
+        let b = t.bytes(at, 8)?
+        let (name, said) = (four(b, 0), le(b, 4, 4))
+        at += 8
+        let size = if name == "DATA" && (said == 0 || said == 0xffff_ffff) { t.size - at } else { std.num.min(said, t.size - at) }
+        if name == "FMT." && size < 65_536 { format = t.bytes(at, size)? }
+        if name == "DATA" {
+            let .Some(w) = wave_of(format) else { fail bad_wave() }
+            if wave_codec(format).is_none() { fail bad_wave() }
+            if frame_kind_of(w.tag) is .Some(kind) { return index_stream(mut t, at, kind)? }
+            let samples = if old_wave_of(w) is .Some(old) { old.samples(w.block) } else { 1 }
+            // A block of GSM or WMA is a packet.
+            let blocks = if w.tag == 1 || w.tag == 3 || old_wave_of(w).is_some() { cut_blocks(w.block, std.num.max(samples, 1), size) } else { cut_blocks(w.block, 1024, size) }
+            if blocks.is_empty() { fail bad_reel("the file has no sound") }
+            let strip = Strip { is_video: false, entry: wave_entry(w, format), rate: w.rate.to_i64(), size, runs: [Run { from: 0, at }] }
+            time_wave(mut t, w, format, blocks, false, mut strip)?
+            return [move strip]
+        }
+        at += size + (size & 1)
     }
     fail bad_reel("the file has no sound")
 }
@@ -446,8 +517,10 @@ priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails
         fail BadMedia { reason: "not a ${if big { "AIFF" } else { "WAV" }} file" }
     }
     let out = Tags { codec: "pcm" }
+    let codec = "pcm"
     let better: Option<Tags> = .None
-    let bytes_in_second: u64 = 0
+    let sound: Option<AiffSound> = .None
+    let (rate, bytes_in_second): (u64, u64) = (0, 0)
     let length: Option<i64> = .None
     let at: u64 = 12
     while at + 8 <= t.size {
@@ -460,18 +533,26 @@ priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails
         match name {
             "FMT." => {
                 if size < 16 { fail bad_tag() }
-                if !(le(body, 0, 2) is 1 | 3 | 0xFFFE) { fail BadMedia { reason: "the server does not know the sound of this WAV file" } }
+                let .Some(name) = wave_codec(body) else { fail bad_wave() }
+                codec = name.clone()
+                rate = le(body, 4, 4)
                 bytes_in_second = le(body, 8, 4)
             },
+            // The bytes of a second are not known for MP3 that uses more bits where it needs them.
+            "FACT" => if size >= 4 && rate > 0 && bytes_in_second == 0 { length = .Some((le(body, 0, 4) * 1000 / rate).to_i64()) },
             "DATA" => {
                 if said == 0 || said == 0xffff_ffff { size = t.size - at }
                 if bytes_in_second > 0 { length = .Some((size.to_f64() * 1000.0 / bytes_in_second.to_f64()).to_i64()) }
             },
             "COMM" => {
                 if size < 18 { fail bad_tag() }
-                let rate = aiff_rate(body)
-                if rate > 0 { length = .Some((std.bytes.load_u32_be(body, 2).to_u64() * 1000 / rate).to_i64()) }
+                let .Some(s) = aiff_sound(body) else { fail bad_aiff() }
+                codec = s.codec.clone()
+                length = .Some((std.bytes.load_u32_be(body, 2).to_u64() * 1000 / s.rate).to_i64())
+                sound = .Some(move s)
             },
+            // Some programs count blocks here, and others count samples. The size is always the same.
+            "SSND" => if sound is .Some(s) && s.samples > 1 { length = .Some((size.saturating_sub(8) / s.bytes * s.samples * 1000 / s.rate).to_i64()) },
             "LIST" => if size >= 4 && four(body, 0) == "INFO" {
                 let n: u64 = 4
                 while n + 8 <= size {
@@ -501,7 +582,7 @@ priv fn read_chunks(mut t: Tape, big: bool) -> Tags needs { remux.Source } fails
     let .Some(ms) = length else { fail BadMedia { reason: "no sound" } }
     // An ID3 tag says more than the pieces of the format.
     if better is .Some(b) && (b.title.len() > 0 || b.album.len() > 0) { out = b.clone() }
-    out.codec = "pcm"
+    out.codec = codec
     out.duration_ms = ms
     out
 }

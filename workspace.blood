@@ -1,6 +1,6 @@
 /// The media server, and its apps.
 Workspace {
-    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "dv", "wavpack", "ape", "tta", "dsd", "mpc", "shn", "subpics", "demo", "client", "cast", "away", "away/line", "mac", "ios", "web", "web/wasm"]
+    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "dv", "wavpack", "ape", "tta", "dsd", "mpc", "shn", "voice", "subpics", "demo", "client", "cast", "away", "away/line", "mac", "ios", "web", "web/wasm"]
     toolchain: "0.0.30"
     grants: [
         // The packages that connect two homes name the files because the type for certificates needs them.

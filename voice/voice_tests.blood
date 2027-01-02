@@ -1,0 +1,31 @@
+namespace voice
+
+priv fn whole(sound: [f32]) -> Vec<i64> { [(s.to_f64() * 32768.0).round().to_i64() for s in sound] }
+
+test "a frame of GSM has the samples of the standard" {
+    // The correct samples come from a different decoder.
+    let d: [u8] = [211, 35, 171, 153, 82, 163, 35, 252, 161, 208, 221, 123, 211, 100, 104, 197, 180, 166, 146, 198, 132, 166, 212, 174, 173, 195, 214, 196, 90, 218, 244, 199, 20]
+    let g = Gsm.new(.Usual)
+    let sound = whole(g.decode(d))
+    assert sound.len() == 160
+    assert [sound[n * 8] for n in 0..20u64] == [0, 208, -32, -320, 936, 984, 1712, -360, 712, -920, -2368, -2216, -1016, 680, 2488, 144, 1288, 24, 1680, 928]
+}
+
+test "QCELP decodes frames, and damaged frames do not stop it" {
+    let d: [u8] = [4, 47, 75, 99, 232, 131, 210, 120, 194, 210, 139, 170, 184, 86, 66, 89, 64, 85, 122, 34, 31, 154, 81, 113, 17, 208, 79, 70, 250, 4, 61, 46, 66, 51, 0, 4, 207, 75, 210, 41, 34, 49, 208, 62, 35, 145, 225, 248, 104, 37, 74, 67, 166, 92, 43, 174, 8, 57, 105, 87, 117, 196, 166, 44, 170, 9, 75, 165, 43, 192]
+    let q = Qcelp.new()
+    let sound: Vec<i64> = []
+    for (from, to) in frames_of(d, 0) { sound.append_move(whole(q.decode(d[from..to]))) }
+    assert sound.len() == 320
+    assert [sound[n * 20] for n in 0..16u64] == [-1, -14, 2, -7, -2, 7, -20, -15, 42, 10, 6, 18, 21, 22, 19, -10]
+    for n in 0u64..300 { assert q.decode([((n * 31 + k * k * 97 + k * 13) % 256).to_u8() for k in 0..n % 40]).len() == 160 }
+}
+
+test "a packet can have many frames of QCELP, with equal or different sizes" {
+    assert frames_of(Vec<u8>.filled(70, 4), 35) == [(0, 35), (35, 70)]
+    assert frames_of([1, 0, 0, 0, 0, 0], 0) == [(0, 6)]
+    let d = Vec<u8>.filled(39, 0)
+    d[0] = 1
+    d[4] = 4
+    assert frames_of(d, 0) == [(0, 4), (4, 39)]
+}

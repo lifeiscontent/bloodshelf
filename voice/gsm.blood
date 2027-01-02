@@ -1,0 +1,130 @@
+/// Decodes GSM 06.10, the full rate speech of the first mobile telephones. See ETSI EN 300 961.
+///
+/// A frame has 260 bits for 160 samples. They are a filter for the form of the mouth, and pulses that go through it.
+namespace voice
+
+/// The bits of each number of a part with 40 samples: the lag, the gain, the place of the pulses, and their level.
+const PART: [u64; 4] = [7, 2, 2, 6]
+/// The bits of each number of the filter.
+const FILTER: [u64; 8] = [6, 6, 5, 5, 4, 4, 3, 3]
+/// Table 5.1 and table 5.2.
+const OFFSETS: [i64; 8] = [0, 0, 2048, -2560, 94, -1792, -341, -1144]
+const LEAST: [i64; 8] = [-32, -32, -16, -16, -8, -8, -4, -4]
+const TURNS: [i64; 8] = [13107, 13107, 13107, 13107, 19223, 17476, 31454, 29708]
+/// Table 5.3b and table 5.6.
+const GAINS: [i64; 4] = [3277, 11469, 21299, 32767]
+const SIZES: [i64; 8] = [18431, 20479, 22527, 24575, 26623, 28671, 30719, 32767]
+
+/// How a file packs the frames. Most files have 33 bytes for a frame, and the first four bits have no meaning. Windows
+/// has 65 bytes for two frames, and the lowest bit of a byte is the first one.
+@derive(Copy, Eq, Show)
+pub enum Packing { Usual, Windows }
+
+pub fn Packing.size(p: Packing) -> u64 { if p == .Windows { 65 } else { 33 } }
+
+pub fn Packing.samples(p: Packing) -> u64 { if p == .Windows { 320 } else { 160 } }
+
+pub struct Gsm {
+    packing: Packing,
+    /// The last 120 samples that went into the filter, and after them the new ones.
+    past: Vec<i64>, lag: u64,
+    /// The filter of the frame before, and its memory.
+    filter: [i64; 8], memory: [i64; 9],
+    last: i64,
+}
+
+pub fn Gsm.new(packing: Packing) -> Gsm {
+    Gsm { packing, past: Vec.filled(160, 0), lag: 40, filter: [0; 8], memory: [0; 9], last: 0 }
+}
+
+fn held(a: i64) -> i64 { std.num.clamp(a, -32768, 32767) }
+
+/// Multiplies two fractions of 15 bits.
+fn times(a: i64, b: i64) -> i64 { held(a * b + 16384 >> 15) }
+
+/// A reader of bits for both packings.
+struct Bits { at: u64, windows: bool }
+
+fn Bits.take(mut b: Bits, d: [u8], count: u64) -> i64 {
+    let value: u64 = 0
+    for n in 0..count {
+        let byte = d[b.at >> 3].to_u64()
+        value = if b.windows { value | (byte >> (b.at & 7) & 1) << n } else { value << 1 | byte >> (7 - (b.at & 7)) & 1 }
+        b.at += 1
+    }
+    value.to_i64()
+}
+
+/// Decodes the frames of a packet. A piece at the end that is too short has no sound.
+pub fn Gsm.decode(mut d: Gsm, data: [u8]) -> Vec<f32> {
+    let size = d.packing.size()
+    let out: Vec<f32> = Vec.with_capacity(data.len() / size * d.packing.samples())
+    for n in 0..data.len() / size {
+        let block = data[n * size..(n + 1) * size]
+        let bits = if d.packing == .Windows { Bits { at: 0, windows: true } } else { Bits { at: 4, windows: false } }
+        for _ in 0..d.packing.samples() / 160 { d.frame(block, mut bits, mut out) }
+    }
+    out
+}
+
+fn Gsm.frame(mut d: Gsm, data: [u8], mut bits: Bits, mut out: Vec<f32>) {
+    // 5.2.8: the filter of this frame.
+    let filter: [i64; 8] = [0; 8]
+    for i in 0..8u64 {
+        let code = bits.take(data, FILTER[i])
+        filter[i] = held(2 * times(TURNS[i], held(held((code + LEAST[i]) * 1024) - OFFSETS[i] * 2)))
+    }
+    let wave: [i64; 160] = [0; 160]
+    for part in 0..4u64 { d.add_part(data, mut bits, part * 40, mut wave) }
+    // 5.2.9.1: the filter changes in four steps from the one before.
+    for (from, to, step) in [(0u64, 13u64, 0u64), (13, 27, 1), (27, 40, 2), (40, 160, 3)] {
+        let turns: [i64; 8] = [0; 8]
+        for i in 0..8u64 {
+            let (a, b) = (d.filter[i], filter[i])
+            turns[i] = mirror_of(match step { 0 => held(held((a >> 2) + (b >> 2)) + (a >> 1)), 1 => held((a >> 1) + (b >> 1)), 2 => held(held((a >> 2) + (b >> 2)) + (b >> 1)), _ => b })
+        }
+        for k in from..to {
+            let s = wave[k]
+            for i in 0..8u64 {
+                let (turn, v) = (turns[7 - i], d.memory[7 - i])
+                s = held(s - times(turn, v))
+                d.memory[8 - i] = held(v + times(turn, s))
+            }
+            d.memory[0] = s
+            // 5.3.5 to 5.3.7: the high tones go back to their level.
+            d.last = held(s + times(d.last, 28180))
+            out.push((held(d.last * 2) >> 3 << 3).to_f32() / 32768.0)
+        }
+    }
+    d.filter = filter
+}
+
+/// 5.2.9.2: changes a logarithm to the part that a step of the filter sends back.
+fn mirror_of(a: i64) -> i64 {
+    let size = std.num.min(a.abs(), 32767)
+    let turn = if size < 11059 { size * 2 } else if size < 20070 { size + 11059 } else { held((size >> 2) + 26112) }
+    if a < 0 { -turn } else { turn }
+}
+
+/// Makes the 40 samples of a part: 13 pulses, and the sound of some time before.
+fn Gsm.add_part(mut d: Gsm, data: [u8], mut bits: Bits, start: u64, mut wave: [i64; 160]) {
+    let (lag, gain) = (bits.take(data, PART[0]).to_u64(), GAINS[bits.take(data, PART[1]).to_u64()])
+    let (place, level) = (bits.take(data, PART[2]).to_u64(), bits.take(data, PART[3]))
+    if lag >= 40 && lag <= 120 { d.lag = lag }
+    // 5.2.15: the level has three bits for its size and the others for its power of two.
+    let power = if level > 15 { (level >> 3) - 1 } else { 0 }
+    let size = level - (power << 3)
+    if size == 0 { power = -4; size = 15 } else { while size <= 7 { size = size * 2 + 1; power -= 1 } }
+    let down = 6 - power
+    for k in 0..40u64 { d.past[120 + k] = 0 }
+    for i in 0..13u64 {
+        let pulse = times(SIZES[(size - 8).to_u64()], (bits.take(data, 3) * 2 - 7) * 4096)
+        d.past[120 + place + 3 * i] = held(pulse + (1i64 << down - 1)) >> down
+    }
+    for k in 0..40u64 {
+        let s = held(d.past[120 + k] + times(gain, d.past[120 + k - d.lag]))
+        d.past[120 + k] = s
+        wave[start + k] = s
+    }
+    for k in 0..120u64 { d.past[k] = d.past[k + 40] }
+}

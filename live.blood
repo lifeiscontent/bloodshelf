@@ -100,7 +100,7 @@ priv fn live_info(size: u64, seconds: f64) -> (StreamInfo, Load) needs { remux.S
     let sounds = describe_sounds(media, if picked.len() > 1 { .Some(picked[1]) } else { .None })
     for n in 0..sounds.len() {
         let own = media.tracks[sounds[n].id]
-        if own.can_mux() { sounds[n].mime = remux.Muxer.new([remux.MuxTrack.of(own)], 0.0)?.mime() }
+        if own.can_mux() { sounds[n].mime = with_codec(remux.Muxer.new([remux.MuxTrack.of(own)], 0.0)?.mime()) }
     }
     (StreamInfo {
         mime: if plays_somewhere(t) { remux.Muxer.new([remux.MuxTrack.of(t)], 0.0)?.mime() } else { "" },

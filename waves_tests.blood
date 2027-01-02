@@ -24,6 +24,12 @@ test "a damaged ADPCM block does not stop the server" {
     }
 }
 
+test "a phone video tells QCELP in its own description, with a wrong number of channels" {
+    let track = remux.Track { index: 0, id: 1, kind: .Audio, codec: .Other, codec_id: "mp4a", time_base: remux.TimeBase { num: 1, den: 8000 }, channels: 2, codec_private: std.bytes.of_str("QLCMfmt ") }
+    assert sound_codec(track) == .Some(.Qcelp) && can_convert(track)
+    assert with_codec("audio/mp4") == "" && with_codec("audio/mp4; codecs=\"mp4a.40.2\"") == "audio/mp4; codecs=\"mp4a.40.2\""
+}
+
 test "the samples of an old QuickTime movie can have each form" {
     let track = remux.Track { index: 0, id: 1, kind: .Audio, codec: .Pcm, codec_id: "in24", time_base: remux.TimeBase { num: 1, den: 48_000 }, channels: 2, bit_depth: 24 }
     for (name, bits, low_first, is_float, d) in [

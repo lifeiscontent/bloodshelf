@@ -100,6 +100,9 @@ pub fn probe_segmented(path: str) -> MediaInfo needs { Reels, std.sys.Fs } fails
     }
 }
 
+/// A type without the name of its codec is of no use, because no player knows what to do with it.
+priv fn with_codec(mime: str) -> str { if mime.contains("codecs=") { mime.clone() } else { "" } }
+
 priv fn describe_sounds(media: remux.Media, first: Option<u64>) -> Vec<SoundTrack> {
     let best: Vec<SoundTrack> = []
     let others: Vec<SoundTrack> = []
@@ -146,7 +149,7 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source, std.sys.F
     let options = remux.RemuxOptions { tracks: tracks.clone(), target_duration: 4.0, max_segment_bytes: 134_217_728 }
     let remuxer = remux.Remuxer.new(move media, options) catch { e => fail bad(e) }
     for n in 0..sounds.len() {
-        if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
+        if tracks.contains(sounds[n].id) { sounds[n].mime = with_codec(remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) }) }
     }
     Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, range, zero, as_is: plays_somewhere(pictures), turn, dolby }
 }

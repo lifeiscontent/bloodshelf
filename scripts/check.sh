@@ -24,6 +24,7 @@ if [ "$(uname)" = Darwin ]; then
     blood lint dsd
     blood lint mpc
     blood lint shn
+    blood lint voice
     blood lint subpics
     blood lint away
     blood lint demo

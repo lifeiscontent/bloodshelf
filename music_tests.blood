@@ -171,6 +171,38 @@ test "WAV and AIFF files tell their length and their names" {
     }
 }
 
+test "the server knows the sound in a WAV or AIFF file, and refuses a strange one" {
+    for (tag, codec) in [(2u8, "adpcm"), (6, "alaw"), (7, "ulaw"), (0x11, "adpcm"), (0x31, "gsm"), (0x55, "mp3"), (0x42, "")] {
+        assert (wave_codec([tag, 0, 1, 0, 64, 31, 0, 0, 0, 0, 0, 0, 65, 0, 4, 0]) ?? "") == codec
+    }
+    for (name, kind, bytes, samples) in [("ulaw", "ulaw", 2u64, 1u64), ("ima4", "ima4", 68, 64), ("fl32", "fl32", 8, 1), ("dwvw", "", 0, 0)] {
+        let comm: Vec<u8> = [0, 2, 0, 0, 0x3E, 0x80, 0, 16, 0x40, 0x0B, 0xFA, 0, 0, 0, 0, 0, 0, 0]
+        comm.push_bytes(std.bytes.of_str(name))
+        let s = aiff_sound(comm) ?? AiffSound { kind: "", channels: 0, bits: 0, rate: 0, bytes: 0, samples: 0 }
+        assert s.kind == kind && s.bytes == bytes && s.samples == samples
+    }
+}
+
+test "a WAV song with the sound of a telephone becomes AAC" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // Half a second of A-law.
+        let wav = piece("RIFF", [0, 0, 0, 0], std.bytes.of_str("WAVE"))
+        wav.push_bytes(piece("fmt ", [16, 0, 0, 0], [6, 0, 1, 0, 64, 31, 0, 0, 64, 31, 0, 0, 1, 0, 8, 0]))
+        wav.push_bytes(piece("data", [0xA0, 0x0F, 0, 0], Vec<u8>.filled(4000, 0xD5)))
+        std.sys.Fs.write("/v/a.wav", wav)?
+        assert scan("/v")?.songs == 1 && list_music(1)?[0].songs[0].tv == PLAYLIST_TYPE
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        assert std.text.from_utf8_lossy(s.call(ask(.Get, "/music/1", ada, "")).body).contains("#EXTINF:0.500000,\n1/aac/0.m4s\n")
+        assert s.call(ask(.Get, "/music/1/aac/0.m4s", ada, "")).status == 200
+    }
+}
+
 test "a TV gets an AIFF song as a list of parts with AAC, and an MP3 song as it is" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
@@ -253,7 +285,7 @@ test "songs become albums, and a person hears only the libraries that the owner 
         let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
         assert s.call(ask(.Put, "/api/people/${kid.id}/limits", ada, "{\"age\":6,\"all\":false,\"sees\":[\"Mix\"]}")).status == 204
         assert [r.title.clone() for r in list_music(kid.id)?] == ["Mix"]
-        assert song_path(first, kid.id)?.is_none()
+        assert song_file(first, kid.id)?.is_none()
 
         // A playlist belongs to one person. A song without its file stays in it.
         let second = all[1].songs[1].id

@@ -1,0 +1,2 @@
+/// Decodes the sound of old telephones: GSM and QCELP. It knows nothing about the server.
+Package { name: "voice", deps: [] }

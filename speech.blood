@@ -1,0 +1,15 @@
+/// Finds the sound of old telephones in files: GSM 06.10 and QCELP, which QuickTime calls PureVoice.
+namespace bloodshelf
+
+priv fn is_windows_gsm(w: Wave) -> bool { (w.tag == 0x31 || w.tag == 0x32) && w.channels == 1 }
+
+priv fn gsm_packing(t: remux.Track) -> Option<voice.Packing> {
+    if t.codec_id == "agsm" && t.channels < 2 { return .Some(.Usual) }
+    if windows_wave(t) is .Some(w) && is_windows_gsm(w) { .Some(.Windows) } else { .None }
+}
+
+/// The files of mobile phones use the name of AAC, and tell the codec in their own description.
+/// This sound always has one channel, but some files tell two.
+priv fn is_qcelp(t: remux.Track) -> bool {
+    (t.codec_id == "Qclp" || t.codec_id == "sqcp" || t.codec_id == "mp4a" && t.codec is .Other && t.codec_private.len() > 4 && t.codec_private[0..4] == b"QLCM")
+}

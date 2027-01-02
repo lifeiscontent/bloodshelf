@@ -1,0 +1,301 @@
+/// Decodes QCELP with 13 kilobits, also named PureVoice. See 3GPP2 C.S0020-A.
+///
+/// A frame has 160 samples with 8000 in a second. A quiet frame has fewer bits: noise takes the place of the pulses.
+namespace voice
+
+@derive(Copy, Eq)
+enum Rate { Full, Half, Quarter, Eighth, Blank, Lost }
+
+/// The place of each value in a frame. See `FULL`.
+const LAGS: u64 = 5
+const HALVES: u64 = 9
+const PITCHES: u64 = 13
+const PLACES: u64 = 17
+const SIGNS: u64 = 33
+const LEVELS: u64 = 49
+const UNUSED: u64 = 65
+const SMALL: u64 = 66
+
+/// The longest lag, and what the filter for a half of a sample needs more.
+const LONGEST: u64 = 152
+
+/// A filter that adds its own output of some time before.
+struct Echo { past: Vec<f64> }
+
+fn Echo.new() -> Echo { Echo { past: Vec.filled(LONGEST + 40, 0.0) } }
+
+/// `half` adds a half of a sample to the lag. 2.4.5.2.
+fn Echo.run(mut e: Echo, mut wave: [f64], gain: f64, lag: u64, half: bool) {
+    for n in 0..40u64 {
+        let at = LONGEST + n
+        let old: f64 = 0.0
+        if gain > 0.0 {
+            if half { for i in 0..8u64 { old += HALF_FILTER[i] * e.past[at + i - 4 - lag] } } else { old = e.past[at - lag] }
+        }
+        e.past[at] = wave[n] + gain * old
+        wave[n] = e.past[at]
+    }
+    for n in 0..LONGEST { e.past[n] = e.past[n + 40] }
+}
+
+/// `hammsinc` at -3.5, -2.5 and so on.
+const HALF_FILTER: [f64; 8] = [-0.006822, 0.041249, -0.143459, 0.588863, 0.588863, -0.143459, 0.041249, -0.006822]
+
+pub struct Qcelp {
+    /// The frequencies of the filter of the frame before, and what the next frame learns from.
+    shape: [f64; 10], told: [f64; 10],
+    /// The gains before, in decibels. The last one is first.
+    gains: [i64; 3], level: f64,
+    pitch: f64, lag: u64, half: bool,
+    echo: Echo, clear: Echo,
+    noise: [f64; 20],
+    mouth: [f64; 10], post: [f64; 10], tilt: f64, scale: f64,
+    quiet: u64, lost: u64, was_loud: bool, seed: u64,
+}
+
+pub fn Qcelp.new() -> Qcelp {
+    let even: [f64; 10] = [0.0; 10]
+    for n in 0..10u64 { even[n] = bias(n) }
+    Qcelp {
+        shape: even, told: even, gains: [0; 3], level: 0.0, pitch: 0.0, lag: 17, half: false, echo: Echo.new(), clear: Echo.new(), noise: [0.0; 20],
+        mouth: [0.0; 10], post: [0.0; 10], tilt: 0.0, scale: 1.0, quiet: 0, lost: 0, was_loud: false, seed: 1,
+    }
+}
+
+fn bias(n: u64) -> f64 { (n + 1).to_f64() / 11.0 }
+
+/// The first byte tells the kind of the frame. Some files have no such byte.
+fn rate_of(d: [u8]) -> (Rate, u64) {
+    match d.len() { 34 => return (.Full, 0), 16 => return (.Half, 0), 7 => return (.Quarter, 0), 3 => return (.Eighth, 0), 0 => return (.Blank, 0), _ => {} }
+    let (rate, size): (Rate, u64) = match d[0] { 4 => (.Full, 34), 3 => (.Half, 16), 2 => (.Quarter, 7), 1 => (.Eighth, 3), 0 => (.Blank, 0), _ => (.Lost, 0) }
+    if d.len() > size { (rate, 1) } else { (.Lost, 0) }
+}
+
+/// The start and the end of each frame of a packet. `size` is the size of all frames, or zero if the file does not tell it.
+pub fn frames_of(d: [u8], size: u64) -> Vec<(u64, u64)> {
+    if size > 0 && d.len() % size == 0 { return [(n * size, n * size + size) for n in 0..d.len() / size] }
+    // A file often has one frame in a packet, with zeros after a small one.
+    if d.len() <= 35 { return [(0u64, d.len())] }
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.num.min(at + (match d[at] { 4 => 35, 3 => 17, 2 => 8, 1 => 4, _ => 1 }), d.len())
+        out.push((at, end))
+        at = end
+    }
+    out
+}
+
+/// Decodes one frame.
+pub fn Qcelp.decode(mut q: Qcelp, data: [u8]) -> Vec<f32> {
+    let (rate, start) = rate_of(data)
+    let bits = data[start..]
+    let v: [u64; 77] = [0; 77]
+    let at: u64 = 0
+    let layout: [(u64, u64, u64)] = match rate { .Full => FULL, .Half => HALF, .Quarter => QUARTER, .Eighth => EIGHTH, _ => [] }
+    for (value, low, count) in layout {
+        for n in 0..count {
+            v[value] = v[value] | (bits[at >> 3] >> (7 - (at & 7)).to_u8() & 1).to_u64() << (low + count - 1 - n)
+            at += 1
+        }
+    }
+    let shape = q.told
+    if v[UNUSED] != 0 || rate == .Eighth && bits[0] == 0xFF && bits[1] == 0xFF { rate = .Lost }
+    if rate == .Full || rate == .Half || rate == .Quarter {
+        shape = shape_of(v)
+        // The standard also gives up frames with a rare filter, because a radio can change bits. A file has no such faults,
+        // and some good frames have such a filter.
+        if shape[9] >= 1.0 { rate = .Lost }
+    }
+    q.make(rate, v, bits, shape)
+}
+
+fn shape_of(v: [u64; 77]) -> [f64; 10] {
+    let out: [f64; 10] = [0.0; 10]
+    let sum: f64 = 0.0
+    for n in 0..10u64 {
+        sum += STEPS[(STEP_TABLES[n / 2] + v[n / 2]) * 2 + n % 2].to_f64() / 10000.0
+        out[n] = sum
+    }
+    out
+}
+
+fn gain_of(d: i64) -> f64 { GAIN_STEPS[std.num.clamp(d, 0, 60).to_u64()].to_f64() / 8.0 }
+
+fn Qcelp.keep_gain(mut q: Qcelp, d: i64) -> f64 {
+    let now = std.num.clamp(d, 0, 60)
+    q.gains = [now, q.gains[0], q.gains[1]]
+    gain_of(now)
+}
+
+/// Noise that is the same for each decoder. 2.4.8.1.2.
+fn noise_of(seed: u64) -> [f64; 160] {
+    let out: [f64; 160] = [0.0; 160]
+    let now = seed
+    for n in 0..160u64 {
+        now = (521 * now + 259) & 0xFFFF
+        out[n] = 1.887 * (if now >= 32768 { now.to_i64() - 65536 } else { now.to_i64() }).to_f64() / 32768.0
+    }
+    out
+}
+
+/// Makes the pulses of a frame: what the throat gives to the mouth. 2.4.6.2 and 2.4.8.1.
+fn Qcelp.pulses(mut q: Qcelp, rate: Rate, v: [u64; 77], bits: [u8]) -> [f64; 160] {
+    let out: [f64; 160] = [0.0; 160]
+    match rate {
+        .Full | .Half => {
+            let parts: u64 = if rate == .Full { 16 } else { 4 }
+            let size = 160 / parts
+            for p in 0..parts {
+                let code = v[LEVELS + p].to_i64()
+                let step = if parts == 16 && p % 4 == 3 {
+                    std.num.clamp((q.gains[0] + q.gains[1] + q.gains[2]) / 3, 6, 38) + code * 4 - 6
+                } else { code * 4 }
+                q.level = q.keep_gain(step)
+                let minus = v[SIGNS + p] == 1
+                let place = if minus { (v[PLACES + p] + 128 - 89) % 128 } else { v[PLACES + p] }
+                let gain = (if minus { -q.level } else { q.level }) / 100.0
+                for n in 0..size {
+                    let at = (n + 128 - place) % 128
+                    out[p * size + n] = gain * (if parts == 16 { FULL_BOOK[at] } else { HALF_BOOK[at] }).to_f64()
+                }
+            }
+        },
+        .Quarter => {
+            let g: [f64; 5] = [0.0; 5]
+            for n in 0..5u64 { g[n] = q.keep_gain(v[LEVELS + n].to_i64() * 4) }
+            q.level = g[4]
+            let gains = [g[0], 0.6 * g[0] + 0.4 * g[1], g[1], 0.2 * g[1] + 0.8 * g[2], 0.8 * g[2] + 0.2 * g[3], g[3], 0.4 * g[3] + 0.6 * g[4], g[4]]
+            // The seed is 16 bits of the filter: 33 to 24, and 46 to 41.
+            let seed: u64 = 0
+            for b in 0..16u64 { let at = if b < 10 { 20 + b } else { b - 3 }; seed = seed << 1 | (bits[at >> 3] >> (7 - (at & 7)).to_u8() & 1).to_u64() }
+            let raw = noise_of(seed)
+            for n in 0..160u64 {
+                let sum: f64 = 0.0
+                for k in 0..21u64 { sum += NOISE_FILTER[k] * (if n >= k { raw[n - k] } else { q.noise[20 + n - k] }) }
+                out[n] = gains[n / 20] * sum
+            }
+            for n in 0..20u64 { q.noise[n] = raw[140 + n] }
+        },
+        .Eighth => {
+            let mean = (q.gains[0] + q.gains[1] + 1) / 2
+            let now = q.keep_gain(std.num.clamp(mean - 1, 4, 58) + v[LEVELS].to_i64() * 2 - 4)
+            let next = 0.5 * q.level + 0.5 * now
+            let raw = noise_of(bits[0].to_u64() << 8 | bits[1].to_u64())
+            for n in 0..160u64 { let part = (n / 20 + 1).to_f64() / 8.0; out[n] = raw[n] * (q.level * (1.0 - part) + next * part) }
+            q.level = next
+        },
+        .Lost => {
+            let less: i64 = match q.lost { 1 => 0, 2 => 1, 3 => 2, _ => 6 }
+            let now = q.keep_gain(q.gains[0] - less)
+            let next = 0.5 * q.level + 0.5 * now
+            q.seed = (521 * q.seed + 259) & 0xFFFF
+            for n in 0..160u64 { let part = (n / 40 + 1).to_f64() / 4.0; out[n] = FULL_BOOK[(n + q.seed) % 128].to_f64() / 100.0 * (q.level * (1.0 - part) + next * part) }
+            q.level = next
+        },
+        .Blank => {},
+    }
+    out
+}
+
+fn Qcelp.make(mut q: Qcelp, rate: Rate, v: [u64; 77], bits: [u8], found: [f64; 10]) -> Vec<f32> {
+    let shape = found
+    q.lost = if rate == .Lost { q.lost + 1 } else { 0 }
+    // 2.4.3.3.1 and 2.4.3.3.2: a small frame tells only how each frequency changes.
+    if rate == .Eighth || rate == .Lost {
+        let keep: f64 = if rate == .Eighth { 0.90625 } else { match q.lost { 1 => 1.0, 2 | 3 => 0.9, _ => 0.7 } }
+        for n in 0..10u64 {
+            let step: f64 = if rate == .Lost { 0.0 } else if v[SMALL + n] == 1 { 0.02 } else { -0.02 }
+            shape[n] = (q.told[n] - bias(n)) * keep + step + bias(n)
+        }
+        for n in 0..10u64 { shape[n] = shape[n].max((if n == 0 { 0.0 } else { shape[n - 1] }) + 0.02) }
+        for n in 0..10u64 { let k = 9 - n; shape[k] = shape[k].min((if k == 9 { 1.0 } else { shape[k + 1] }) - 0.02) }
+    }
+    if rate != .Blank { q.told = shape }
+    q.quiet = match rate { .Eighth => q.quiet + 1, .Lost | .Blank => q.quiet, _ => 0 }
+    let slow: f64 = match rate { .Eighth => if q.quiet < 10 { 0.125 } else { 0.9 }, .Lost => 0.875, _ => 0.0 }
+    let before = q.shape
+    if rate != .Blank { for n in 0..10u64 { q.shape[n] = slow * before[n] + (1.0 - slow) * shape[n] } }
+    let wave = q.pulses(rate, v, bits)
+    let out: Vec<f32> = Vec.with_capacity(160)
+    for part in 0..4u64 {
+        let (gain, lag, half) = match rate {
+            .Full | .Half => {
+                let code = v[LAGS + part]
+                (if code == 0 { 0.0 } else { (v[PITCHES + part] + 1).to_f64() / 4.0 }, code + 16, v[HALVES + part] == 1)
+            },
+            .Quarter | .Eighth => (0.0f64, q.lag, false),
+            .Blank => (q.pitch.min(1.0), q.lag, q.half),
+            .Lost => (if q.was_loud { q.pitch.min(match q.lost { 1 => 0.9, 2 => 0.6, 3 => 0.3, _ => 0.0 }) } else { 0.0 }, q.lag, q.half),
+        }
+        q.pitch = gain
+        q.lag = lag
+        q.half = half
+        let near: f64 = match rate { .Eighth => 0.625, .Lost => 0.0, .Blank => 1.0, _ => (part + 1).to_f64() / 4.0 }
+        let now: [f64; 10] = [0.0; 10]
+        for n in 0..10u64 { now[n] = before[n] * (1.0 - near) + q.shape[n] * near }
+        q.add_part(wave[part * 40..part * 40 + 40], filter_of(now), mut out)
+    }
+    if rate != .Lost && rate != .Blank { q.was_loud = rate == .Full || rate == .Half }
+    out
+}
+
+/// Changes the frequencies to the numbers of the filter. 2.4.3.3.5 and 2.4.3.3.6.
+fn filter_of(w: [f64; 10]) -> [f64; 10] {
+    let (p, q): ([f64; 13], [f64; 13]) = ([0.0; 13], [0.0; 13])
+    p[0] = 1.0
+    q[0] = 1.0
+    for j in 0..5u64 {
+        let (a, b) = (-2.0 * std.f64.cos(3.14159265358979323846 * w[j * 2]), -2.0 * std.f64.cos(3.14159265358979323846 * w[j * 2 + 1]))
+        for i in 0..11u64 {
+            let k = 12 - i
+            p[k] = p[k] + a * p[k - 1] + p[k - 2]
+            q[k] = q[k] + b * q[k - 1] + q[k - 2]
+        }
+        p[1] += a
+        q[1] += b
+    }
+    let out: [f64; 10] = [0.0; 10]
+    let fade: f64 = 1.0
+    for n in 0..10u64 {
+        fade = fade * 0.9883
+        out[n] = -fade * (p[n + 1] + p[n] + q[n + 1] - q[n]) / 2.0
+    }
+    out
+}
+
+fn energy(a: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for v in a { sum += v * v }
+    sum
+}
+
+/// Sends 40 samples through the throat, the mouth, and a filter that makes the voice clearer. 2.4.8.2 to 2.4.8.6.
+fn Qcelp.add_part(mut q: Qcelp, pulses: [f64], filter: [f64; 10], mut out: Vec<f32>) {
+    let wave: [f64; 40] = [0.0; 40]
+    for n in 0..40u64 { wave[n] = pulses[n] }
+    q.echo.run(mut wave, q.pitch, q.lag, q.half)
+    let loud = energy(wave)
+    q.clear.run(mut wave, 0.5 * q.pitch.min(1.0), q.lag, q.half)
+    let after = energy(wave)
+    let same = if after > 0.0 { std.f64.sqrt(loud / after) } else { 1.0 }
+    let (near, far): ([f64; 10], [f64; 10]) = ([0.0; 10], [0.0; 10])
+    let (a, b): (f64, f64) = (1.0, 1.0)
+    for n in 0..10u64 { a = a * 0.625; b = b * 0.775; near[n] = filter[n] * a; far[n] = filter[n] * b }
+    let (voice, clear): ([f64; 40], [f64; 40]) = ([0.0; 40], [0.0; 40])
+    for n in 0..40u64 {
+        let y = wave[n] * same
+        for i in 0..10u64 { y += filter[i] * q.mouth[i] }
+        let z = y
+        for i in 0..10u64 { z += far[i] * q.post[i] - near[i] * q.mouth[i] }
+        for i in 0..9u64 { let k = 9 - i; q.mouth[k] = q.mouth[k - 1]; q.post[k] = q.post[k - 1] }
+        q.mouth[0] = y
+        q.post[0] = z
+        q.tilt = z - 0.3 * q.tilt
+        voice[n] = y
+        clear[n] = q.tilt
+    }
+    let (before, now) = (energy(voice), energy(clear))
+    q.scale = 0.9375 * q.scale + 0.0625 * (if now > 0.0 { std.f64.sqrt(before / now) } else { 1.0 })
+    for n in 0..40u64 { out.push((clear[n] * q.scale / 8192.0).clamp(-1.0, 1.0).to_f32()) }
+}
