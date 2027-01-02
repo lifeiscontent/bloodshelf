@@ -279,6 +279,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         b.add(.Get, "/media/{id}/poster", 10)?
         b.add(.Get, "/api/home", 12)?
         add_now_routes(mut b)?
+        add_dlna_routes(mut b)?
         add_stats_routes(mut b)?
         b.add(.Get, "/api/items/{id}/matches/{name}", 27)?
         b.add(.Put, "/api/items/{id}/match", 28)?
@@ -302,6 +303,8 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
         try {
+            // A player in the home uses the number of this computer as its name.
+            if req.route_id() >= DLNA_DEVICE_ROUTE && req.route_id() <= DLNA_ART_ROUTE { return answer_dlna(req)? }
             if is_foreign(req, is_open()?) { return http.Response.error_json(403, "foreign", "A different site sent this request.") }
             if req.route_id() == ASSET_ROUTE { return asset(req) }
             if req.route_id() >= PASS_ROUTES {

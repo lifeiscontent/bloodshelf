@@ -87,6 +87,15 @@ For photos, each directory is an album. The date comes from the camera, or from 
 
 To get more artwork and descriptions from TMDB, open You in the app, then “Other services”, and give an API read access token. The variable `TMDB_TOKEN` does the same. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
+## TVs without an app
+
+A TV, a console or a player that uses DLNA can play from your library. Open You, then “Other services”, turn on “TVs with DLNA”, and choose a person. The device then finds the server by itself. It shows the films, shows, music and photos that this person can see, with their limits.
+
+- DLNA has no sign-in. Each device in your home network can see the library of that person. Choose a person with limits if children use the TV.
+- The server must let other devices watch.
+- The player gets each video as it is. If it does not know the format, it cannot play the video. Songs in rare formats come as WAV.
+- DLNA does not tell the server the place in a film. To continue on a different device, use an app.
+
 ## Tell other programs what plays
 
 A program can learn when something plays, for example to make the room dark for a film. Open You, then “Other services”, and give the address to “Other programs”. Home Assistant gives such an address for an automation with a webhook. The server sends a `POST` with JSON:

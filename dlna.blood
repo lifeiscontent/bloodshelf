@@ -1,0 +1,422 @@
+/// Gives the library to TVs, consoles and players in the home that use DLNA.
+///
+/// Such a player has no sign-in. Thus the owner chooses the person whose library it shows, and DLNA is off until then. Each
+/// address has a secret word that the server tells only in the home. See `dlna_find.blood`. A player gets the files as
+/// they are, because DLNA has no list of parts.
+namespace bloodshelf
+
+priv const DLNA_DEVICE_ROUTE: u32 = 139
+priv const DLNA_CONTENT_ROUTE: u32 = 140
+priv const DLNA_CONNECTIONS_ROUTE: u32 = 141
+priv const DLNA_ASK_ROUTE: u32 = 142
+priv const DLNA_VIDEO_ROUTE: u32 = 143
+priv const DLNA_SONG_ROUTE: u32 = 144
+priv const DLNA_PHOTO_ROUTE: u32 = 145
+priv const DLNA_ART_ROUTE: u32 = 146
+/// The server does not know one of these players from the other. They are one device in the list of what plays now.
+priv const DLNA_DEVICE: i64 = -1
+/// Some players ask for everything at once.
+priv const MOST_LISTED: u64 = 500
+
+priv const CONTENT_TYPE: str = "urn:schemas-upnp-org:service:ContentDirectory:1"
+priv const CONNECTIONS_TYPE: str = "urn:schemas-upnp-org:service:ConnectionManager:1"
+priv const MEDIA_SERVER_TYPE: str = "urn:schemas-upnp-org:device:MediaServer:1"
+/// The player can start at each byte, and the server does not change the file.
+priv const DLNA_FLAGS: str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+/// The same for a picture, which a player gets complete.
+priv const DLNA_PICTURE_FLAGS: str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00f00000000000000000000000000000"
+
+/// The file of an entry. `place` is the address after the secret word. `size` is 0 when the server makes the file.
+priv struct DlnaFile { place: str, kind: str, path: str, whole: bool = true, duration_ms: i64 = 0, width: i64 = 0, height: i64 = 0 }
+
+/// A directory has no file. `kind` is the class of UPnP after `object.`.
+priv struct DlnaEntry {
+    id: str,
+    parent: str,
+    title: str,
+    kind: str,
+    count: u64 = 0,
+    by: str = "",
+    album: str = "",
+    number: i64 = 0,
+    date: str = "",
+    art: str = "",
+    file: Option<DlnaFile> = .None,
+}
+
+priv fn dlna_person() -> i64 needs { sql.Db } fails { sql.Error } {
+    let id: Option<i64> = try std.num.parse_i64(stored_key("dlna")?)
+    let .Some(n) = id else { return 0 }
+    // The person can be gone.
+    sql"SELECT id FROM people WHERE id = $n".scalar_opt<i64>()? ?? 0
+}
+
+/// Turns DLNA on for the library of this person, or off for 0. Each time, the addresses get a new secret word.
+priv fn keep_dlna(person: i64) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    store_key("dlna_key", if person > 0 { std.enc.hex_str(std.sys.Random.bytes(16)?) } else { "" })?
+    store_key("dlna", if person > 0 { "$person" } else { "" })?
+}
+
+/// The same server has the same number, and the number does not tell the secret word.
+priv fn dlna_uuid(key: str) -> str {
+    let h = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str("uuid")))
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-8${h[17..20]}-${h[20..32]}"
+}
+
+priv fn safe_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    xml.escape_attr(mut out, text)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn video_type(path: str) -> str {
+    let n = std.text.ascii_lower_str(path)
+    for (end, kind) in [(".mkv", "video/x-matroska"), (".webm", "video/webm"), (".avi", "video/x-msvideo"), (".ts", "video/mp2t"), (".m2ts", "video/mp2t"), (".mts", "video/mp2t"), (".mpg", "video/mpeg"), (".mpeg", "video/mpeg"), (".vob", "video/mpeg"), (".mov", "video/quicktime"), (".wmv", "video/x-ms-wmv"), (".asf", "video/x-ms-asf"), (".flv", "video/x-flv"), (".3gp", "video/3gpp")] {
+        if n.ends_with(end) { return kind.clone() }
+    }
+    "video/mp4"
+}
+
+/// The end of a file name. Some players look only at it.
+priv fn dlna_end(path: str) -> str { let parts = (std.path.file_name(path) ?? "").split("."); if parts.len() < 2 { "bin" } else { std.text.ascii_lower_str(parts[parts.len() - 1]) } }
+
+priv fn dlna_directory(id: str, parent: str, title: str, count: u64) -> DlnaEntry { DlnaEntry { id: id.clone(), parent: parent.clone(), title: title.clone(), kind: "container.storageFolder", count } }
+
+/// The videos, each with its other files after it. A player has no page to choose a version or a part, thus each file is an
+/// entry.
+priv fn dlna_videos(all: [Item], versions: [Item], parent: str) -> Vec<DlnaEntry> {
+    let out: Vec<DlnaEntry> = []
+    for i in all {
+        let files: Vec<Item> = [i.clone()]
+        for v in versions { if v.version_of == i.id { files.push(v.clone()) } }
+        // The main file of a film with parts is the part where the person is.
+        files.sort_by({ a, b => a.part.cmp(b.part) })
+        for f in files { out.push(dlna_video(f, parent)) }
+    }
+    out
+}
+
+priv fn dlna_video(i: Item, parent: str) -> DlnaEntry {
+    let name = if i.season.is_none() { i.title.clone() } else if i.episode_name.len() > 0 { "${i.episode ?? 0}. ${i.episode_name}" } else { "${i.title}, episode ${i.episode ?? 0}" }
+    let title = if i.version.is_empty() { name } else { "$name, ${i.version}" }
+    DlnaEntry {
+        id: "video-${i.id}", parent: parent.clone(), title: move title, kind: if i.season.is_none() && !i.home { "item.videoItem.movie" } else { "item.videoItem" },
+        date: if i.year is .Some(y) { "$y-01-01" } else { "" }, art: "art/${i.id}",
+        // The path comes later, and only for the entries of one answer.
+        file: .Some(DlnaFile { place: "video/${i.id}", kind: "", path: "", duration_ms: i.duration_ms, width: i.width, height: i.height }),
+    }
+}
+
+priv fn dlna_song(r: Record, n: u64, parent: str) -> DlnaEntry {
+    let x = r.songs[n]
+    DlnaEntry {
+        id: "song-${x.id}", parent: parent.clone(), title: x.title.clone(), kind: "item.audioItem.musicTrack", by: x.artist.clone(), album: r.title.clone(), number: x.track,
+        file: .Some(DlnaFile { place: "song/${x.id}", kind: "", path: "", duration_ms: x.duration_ms }),
+    }
+}
+
+priv fn dlna_root() -> Vec<DlnaEntry> needs {} {
+    [dlna_directory("films", "0", "Films", 0), dlna_directory("shows", "0", "Shows", 0), dlna_directory("clips", "0", "Home videos", 0), dlna_directory("music", "0", "Music", 0), dlna_directory("photos", "0", "Photos", 0)]
+}
+
+/// The directories and the files in `id`. The result is `None` when there is no such directory.
+priv fn dlna_list(id: str, person: i64) -> Option<Vec<DlnaEntry>> needs { sql.Db } fails { sql.Error } {
+    if id == "0" {
+        // An empty directory on a TV tells nothing.
+        let out: Vec<DlnaEntry> = []
+        for d in dlna_root() {
+            let count = (dlna_list(d.id, person)? ?? []).len()
+            if count > 0 { out.push(DlnaEntry { count, ..d.clone() }) }
+        }
+        return .Some(out)
+    }
+    let parts = id.split("-")
+    let second: Option<i64> = if parts.len() > 1 { try std.num.parse_i64(parts[1]) } else { .None }
+    let number = second ?? 0
+    match parts[0] {
+        "films" => { let h = make_home(list_items(person)?); .Some(dlna_videos(h.films, h.versions, id)) },
+        "clips" => .Some([dlna_video(i, id) for i in make_home(list_items(person)?).clips]),
+        "shows" => .Some([DlnaEntry { art: "art/${s.episodes[0].id}", ..dlna_directory("show-${s.episodes[0].id}", id, s.title, seasons_of(s).len()) } for s in make_home(list_items(person)?).shows]),
+        "show" => {
+            let h = make_home(list_items(person)?)
+            let shows = h.shows.clone()
+            let .Some(n) = shows.find_index({ s => s.episodes[0].id == number }) else { return .None }
+            let s = shows[n]
+            .Some([dlna_directory("season-$number-$k", id, if k == 0 { "Specials" } else { "Season $k" }, ([e.id for e in s.episodes if (e.season ?? 0) == k].len() + [v.id for v in h.versions if (v.season ?? 0) == k && s.episodes.any({ e => e.id == v.version_of })].len())) for k in seasons_of(s)])
+        },
+        "season" => {
+            let h = make_home(list_items(person)?)
+            let shows = h.shows.clone()
+            let third: Option<i64> = if parts.len() > 2 { try std.num.parse_i64(parts[2]) } else { .None }
+            let season = third ?? 0
+            let .Some(n) = shows.find_index({ s => s.episodes[0].id == number }) else { return .None }
+            .Some(dlna_videos([e.clone() for e in shows[n].episodes if (e.season ?? 0) == season], h.versions, id))
+        },
+        "music" => .Some([DlnaEntry { kind: "container.album.musicAlbum", by: r.artist.clone(), art: "art/song-${r.id}", ..dlna_directory("album-${r.id}", id, r.title, r.songs.len()) } for r in list_music(person)?]),
+        "album" => {
+            let all = list_music(person)?
+            let .Some(n) = all.find_index({ r => r.id == number }) else { return .None }
+            .Some([DlnaEntry { art: "art/song-${all[n].id}", ..dlna_song(all[n], k, id) } for k in 0..all[n].songs.len()])
+        },
+        // The videos of an album are in the home videos.
+        "photos" => .Some([DlnaEntry { kind: "container.album.photoAlbum", art: "photo/${a.cover}/small", ..dlna_directory("pictures-${a.id}", id, a.name, a.photos.to_u64()) } for a in list_albums(person)? if a.photos > 0]),
+        "pictures" => .Some([dlna_photo(p, id) for p in list_photos(number, person)? if p.id > 0]),
+        _ => .None,
+    }
+}
+
+priv fn dlna_photo(p: Photo, parent: str) -> DlnaEntry {
+    DlnaEntry { id: "photo-${p.id}", parent: parent.clone(), title: p.name.clone(), kind: "item.imageItem.photo", art: "photo/${p.id}/small", file: .Some(DlnaFile { place: "photo/${p.id}", kind: "", path: "", width: p.width, height: p.height }) }
+}
+
+priv fn seasons_of(s: Series) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for e in s.episodes { let n = e.season ?? 0; if !out.contains(n) { out.push(n) } }
+    out
+}
+
+/// The entry `id` itself. A player asks for it when it opens one that it kept.
+priv fn dlna_entry(id: str, person: i64) -> Option<DlnaEntry> needs { sql.Db } fails { sql.Error } {
+    if id == "0" { return .Some(dlna_directory("0", "-1", "Bloodshelf", (dlna_list("0", person)? ?? []).len())) }
+    let parts = id.split("-")
+    let second: Option<i64> = if parts.len() > 1 { try std.num.parse_i64(parts[1]) } else { .None }
+    let number = second ?? 0
+    let places: Vec<str> = match parts[0] {
+        "video" => {
+            let items = list_items(person)?
+            let .Some(k) = items.find_index({ i => i.id == number }) else { return .None }
+            let i = items[k]
+            if i.season is .Some(n) { ["season-${first_episode(items, i)}-$n"] } else if i.home { ["clips"] } else { ["films"] }
+        },
+        "song" => ["album-${r.id}" for r in list_music(person)? if r.songs.any({ x => x.id == number })],
+        "photo" => ["pictures-${a.id}" for a in list_albums(person)?],
+        "show" => ["shows"],
+        "season" => ["show-$number"],
+        "album" => ["music"],
+        "pictures" => ["photos"],
+        _ => ["0"],
+    }
+    for p in places {
+        for e in dlna_list(p, person)? ?? [] { if e.id == id { return .Some(e.clone()) } }
+    }
+    .None
+}
+
+priv fn first_episode(items: [Item], i: Item) -> i64 {
+    for s in group_shows(items) { if s.episodes.any({ e => e.id == i.id || e.id == i.version_of }) { return s.episodes[0].id } }
+    0
+}
+
+/// Finds the file of an entry. The entry has none when the file is gone, or when no player can play it.
+priv fn dlna_file(f: DlnaFile, person: i64) -> Option<DlnaFile> needs { sql.Db } fails { sql.Error } {
+    let parts = f.place.split("/")
+    let n: Option<i64> = try std.num.parse_i64(parts[1])
+    let .Some(id) = n else { return .None }
+    match parts[0] {
+        "video" => if item_path(id, person)? is .Some(path) { .Some(DlnaFile { kind: video_type(path), place: "${f.place}/video.${dlna_end(path)}", path, ..f.clone() }) } else { .None },
+        "song" => {
+            let .Some(s) = song_file(id, person)? else { return .None }
+            // A player gets a format that it seldom knows as WAV.
+            if must_change(s.path, s.codec) { return .Some(DlnaFile { kind: "audio/wav", place: "${f.place}/song.wav", path: s.path.clone(), whole: false, ..f.clone() }) }
+            .Some(DlnaFile { kind: song_type(s.path), place: "${f.place}/song.${dlna_end(s.path)}", path: s.path.clone(), ..f.clone() })
+        },
+        _ => if photo_file(id, person)? is .Some(p) { .Some(DlnaFile { kind: picture_type(p.name), place: "${f.place}/photo.${dlna_end(p.name)}", path: p.path.clone(), ..f.clone() }) } else { .None },
+    }
+}
+
+/// A time such as `1:02:03.000`.
+priv fn dlna_time(ms: i64) -> str {
+    let (s, rest) = (ms / 1000, ms % 1000)
+    "${s / 3600}:${two(s % 3600 / 60)}:${two(s % 60)}.${rest / 100}${rest / 10 % 10}${rest % 10}"
+}
+
+priv fn two(n: i64) -> str { "${n / 10}${n % 10}" }
+
+/// The description of the entries in DIDL-Lite. `base` is the address up to the secret word.
+priv fn dlna_didl(entries: [DlnaEntry], person: i64, base: str) -> str needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let out = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\">"
+    for e in entries {
+        let tag = if e.file.is_some() { "item" } else { "container" }
+        out.push("<$tag id=\"${safe_text(e.id)}\" parentID=\"${safe_text(e.parent)}\" restricted=\"1\"${if e.file.is_some() { "" } else { " searchable=\"0\" childCount=\"${e.count}\"" }}>")
+        out.push("<dc:title>${safe_text(e.title)}</dc:title><upnp:class>object.${e.kind}</upnp:class>")
+        if e.by.len() > 0 { out.push("<dc:creator>${safe_text(e.by)}</dc:creator><upnp:artist>${safe_text(e.by)}</upnp:artist>") }
+        if e.album.len() > 0 { out.push("<upnp:album>${safe_text(e.album)}</upnp:album>") }
+        if e.number > 0 { out.push("<upnp:originalTrackNumber>${e.number}</upnp:originalTrackNumber>") }
+        if e.date.len() > 0 { out.push("<dc:date>${e.date}</dc:date>") }
+        if e.art.len() > 0 { out.push("<upnp:albumArtURI dlna:profileID=\"JPEG_TN\">$base/${e.art}</upnp:albumArtURI>") }
+        if e.file is .Some(f) && dlna_file(f, person)? is .Some(x) {
+            let size: Option<u64> = if x.whole { try { std.sys.Fs.stat(x.path)?.len } } else { .None }
+            out.push("<res protocolInfo=\"http-get:*:${x.kind}:${if x.kind.starts_with("image/") { DLNA_PICTURE_FLAGS } else { DLNA_FLAGS }}\"")
+            if size is .Some(n) { out.push(" size=\"$n\"") }
+            if x.duration_ms > 0 { out.push(" duration=\"${dlna_time(x.duration_ms)}\"") }
+            if x.width > 0 && x.height > 0 { out.push(" resolution=\"${x.width}x${x.height}\"") }
+            out.push(">$base/${x.place}</res>")
+        }
+        out.push("</$tag>")
+    }
+    out.push("</DIDL-Lite>")
+    out
+}
+
+/// The value of one argument of the question. The arguments have no prefix.
+priv fn dlna_argument(body: str, name: str) -> str {
+    let .Some(at) = find_text(body, "<$name", 0) else { return "" }
+    let .Some(start) = find_text(body, ">", at) else { return "" }
+    let .Some(end) = find_text(body, "</", start) else { return "" }
+    xml.decode(body[start + 1..end]).trim().clone()
+}
+
+priv fn find_text(text: str, part: str, from: u64) -> Option<u64> {
+    let at: Option<u64> = try text[from..text.len()].find(part)
+    at.map({ move n => n + from })
+}
+
+priv fn xml_response(status: u16, move text: str) -> http.Response { http.Response.bytes(status, std.bytes.of_str(text)).with_header("Content-Type", "text/xml; charset=\"utf-8\"") }
+
+priv fn soap(inside: str) -> str { "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>$inside</s:Body></s:Envelope>" }
+
+priv fn soap_error(code: i64, text: str) -> http.Response {
+    xml_response(500, soap("<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>$code</errorCode><errorDescription>$text</errorDescription></UPnPError></detail></s:Fault>"))
+}
+
+/// Answers a question of a player. Its name is the last part of the header.
+priv fn answer_question(req: http.Request, person: i64, base: str) -> http.Response needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let asked = (req.header("soapaction") ?? "").replace("\"", "").split("#")
+    if asked.len() != 2 { return soap_error(401, "Invalid Action") }
+    let (service, name) = (asked[0].trim().clone(), asked[1].trim().clone())
+    let body = std.text.from_utf8_lossy(req.body_bytes())
+    let inside = match name {
+        "Browse" => {
+            let id = dlna_argument(body, "ObjectID")
+            let (found, all) = if dlna_argument(body, "BrowseFlag") == "BrowseMetadata" {
+                let .Some(e) = dlna_entry(id, person)? else { return soap_error(701, "No such object") }
+                let one: Vec<DlnaEntry> = [e]
+                (one, 1u64)
+            } else {
+                let .Some(list) = dlna_list(id, person)? else { return soap_error(701, "No such object") }
+                let from: Option<u64> = try std.num.parse_u64(dlna_argument(body, "StartingIndex"))
+                let wanted: Option<u64> = try std.num.parse_u64(dlna_argument(body, "RequestedCount"))
+                let count = if (wanted ?? 0) == 0 { MOST_LISTED } else { std.num.min(wanted ?? 0, MOST_LISTED) }
+                let start = std.num.min(from ?? 0, list.len())
+                let end = std.num.min(start + count, list.len())
+                (list[start..end].to_vec(), list.len())
+            }
+            "<Result>${safe_text(dlna_didl(found, person, base)?)}</Result><NumberReturned>${found.len()}</NumberReturned><TotalMatches>$all</TotalMatches><UpdateID>1</UpdateID>"
+        },
+        "GetSearchCapabilities" => "<SearchCaps></SearchCaps>",
+        "GetSortCapabilities" => "<SortCaps></SortCaps>",
+        "GetSystemUpdateID" => "<Id>1</Id>",
+        "GetProtocolInfo" => "<Source>http-get:*:video/mp4:*,http-get:*:video/x-matroska:*,http-get:*:video/mp2t:*,http-get:*:video/mpeg:*,http-get:*:video/x-msvideo:*,http-get:*:video/quicktime:*,http-get:*:audio/mpeg:*,http-get:*:audio/mp4:*,http-get:*:audio/flac:*,http-get:*:audio/wav:*,http-get:*:image/jpeg:*,http-get:*:image/png:*</Source><Sink></Sink>",
+        "GetCurrentConnectionIDs" => "<ConnectionIDs>0</ConnectionIDs>",
+        "GetCurrentConnectionInfo" => "<RcsID>-1</RcsID><AVTransportID>-1</AVTransportID><ProtocolInfo></ProtocolInfo><PeerConnectionManager></PeerConnectionManager><PeerConnectionID>-1</PeerConnectionID><Direction>Output</Direction><Status>OK</Status>",
+        _ => return soap_error(401, "Invalid Action"),
+    }
+    xml_response(200, soap("<u:${name}Response xmlns:u=\"${if service == CONNECTIONS_TYPE { CONNECTIONS_TYPE } else { CONTENT_TYPE }}\">$inside</u:${name}Response>"))
+}
+
+priv fn dlna_description(key: str) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>$MEDIA_SERVER_TYPE</deviceType><friendlyName>Bloodshelf</friendlyName><manufacturer>Seriously Serious LLC</manufacturer><modelName>Bloodshelf</modelName><modelDescription>A media server</modelDescription><modelNumber>1</modelNumber><UDN>uuid:${dlna_uuid(key)}</UDN><dlna:X_DLNADOC>DMS-1.50</dlna:X_DLNADOC><serviceList>"
+    for (kind, name, place) in [(CONTENT_TYPE, "ContentDirectory", "content"), (CONNECTIONS_TYPE, "ConnectionManager", "connections")] {
+        out.push("<service><serviceType>$kind</serviceType><serviceId>urn:upnp-org:serviceId:$name</serviceId><SCPDURL>/dlna/$key/$place.xml</SCPDURL><controlURL>/dlna/$key/$place</controlURL><eventSubURL>/dlna/$key/$place/events</eventSubURL></service>")
+    }
+    out.push("</serviceList></device></root>")
+    out
+}
+
+/// What a service can do. Each argument is its name, `i` or `o`, and its variable.
+priv fn service_description(actions: [(str, [(str, str)])], variables: [(str, str)]) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?><scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>"
+    for (name, arguments) in actions {
+        out.push("<action><name>$name</name><argumentList>")
+        for (a, variable) in arguments { out.push("<argument><name>${a[1..a.len()]}</name><direction>${if a.starts_with(">") { "in" } else { "out" }}</direction><relatedStateVariable>$variable</relatedStateVariable></argument>") }
+        out.push("</argumentList></action>")
+    }
+    out.push("</actionList><serviceStateTable>")
+    for (name, kind) in variables { out.push("<stateVariable sendEvents=\"no\"><name>$name</name><dataType>$kind</dataType></stateVariable>") }
+    out.push("</serviceStateTable></scpd>")
+    out
+}
+
+priv fn content_description() -> str {
+    service_description([
+        ("Browse", [(">ObjectID", "A_ARG_TYPE_ObjectID"), (">BrowseFlag", "A_ARG_TYPE_BrowseFlag"), (">Filter", "A_ARG_TYPE_Filter"), (">StartingIndex", "A_ARG_TYPE_Index"), (">RequestedCount", "A_ARG_TYPE_Count"), (">SortCriteria", "A_ARG_TYPE_SortCriteria"), ("<Result", "A_ARG_TYPE_Result"), ("<NumberReturned", "A_ARG_TYPE_Count"), ("<TotalMatches", "A_ARG_TYPE_Count"), ("<UpdateID", "A_ARG_TYPE_UpdateID")]),
+        ("GetSearchCapabilities", [("<SearchCaps", "SearchCapabilities")]),
+        ("GetSortCapabilities", [("<SortCaps", "SortCapabilities")]),
+        ("GetSystemUpdateID", [("<Id", "SystemUpdateID")]),
+    ], [
+        ("A_ARG_TYPE_ObjectID", "string"), ("A_ARG_TYPE_BrowseFlag", "string"), ("A_ARG_TYPE_Filter", "string"), ("A_ARG_TYPE_Index", "ui4"), ("A_ARG_TYPE_Count", "ui4"), ("A_ARG_TYPE_SortCriteria", "string"), ("A_ARG_TYPE_Result", "string"), ("A_ARG_TYPE_UpdateID", "ui4"), ("SearchCapabilities", "string"), ("SortCapabilities", "string"), ("SystemUpdateID", "ui4"),
+    ])
+}
+
+priv fn connections_description() -> str {
+    service_description([
+        ("GetProtocolInfo", [("<Source", "SourceProtocolInfo"), ("<Sink", "SinkProtocolInfo")]),
+        ("GetCurrentConnectionIDs", [("<ConnectionIDs", "CurrentConnectionIDs")]),
+        ("GetCurrentConnectionInfo", [(">ConnectionID", "A_ARG_TYPE_ConnectionID"), ("<RcsID", "A_ARG_TYPE_ConnectionID"), ("<AVTransportID", "A_ARG_TYPE_ConnectionID"), ("<ProtocolInfo", "A_ARG_TYPE_Text"), ("<PeerConnectionManager", "A_ARG_TYPE_Text"), ("<PeerConnectionID", "A_ARG_TYPE_ConnectionID"), ("<Direction", "A_ARG_TYPE_Text"), ("<Status", "A_ARG_TYPE_Text")]),
+    ], [("SourceProtocolInfo", "string"), ("SinkProtocolInfo", "string"), ("CurrentConnectionIDs", "string"), ("A_ARG_TYPE_ConnectionID", "i4"), ("A_ARG_TYPE_Text", "string")])
+}
+
+/// Sends the file of an entry. A player shows its title in the list of what plays now.
+priv fn dlna_media(req: http.Request, person: i64) -> http.Response needs { Reels, Files, Together, std.sys.Fs, sql.Db } fails { BadMedia, std.sys.IoError, sql.Error } {
+    let id: Option<i64> = try std.num.parse_i64(req.param(1) ?? "")
+    let .Some(n) = id else { return not_found() }
+    let kind = match req.route_id() { DLNA_VIDEO_ROUTE => "video", DLNA_SONG_ROUTE => "song", _ => "photo" }
+    let medium: Option<Medium> = match req.route_id() { DLNA_VIDEO_ROUTE => .Some(.Video), DLNA_SONG_ROUTE => .Some(.Song), _ => .None }
+    if medium.is_some() && Together.is_stopped(DLNA_DEVICE, person, false) { return http.Response.error_json(403, "stopped", "The owner of the server stopped this.") }
+    let .Some(f) = dlna_file(DlnaFile { place: "$kind/$n", kind: "", path: "" }, person)? else { return not_found() }
+    let res = if f.whole { stream(f.path, f.kind, req)? } else { song_wave(f.path, req)? }
+    if medium is .Some(m) && !(req.head.method is .Head) && res.status < 300 { Together.part(DLNA_DEVICE, person, Played { medium: m, id: n }, 0) }
+    res.with_header("transferMode.dlna.org", if kind == "photo" { "Interactive" } else { "Streaming" }).with_header("contentFeatures.dlna.org", if kind == "photo" { DLNA_PICTURE_FLAGS } else { DLNA_FLAGS })
+}
+
+/// A small picture for an entry: the poster of a video, or the cover of a song.
+priv fn dlna_art(what: str, person: i64) -> http.Response needs { Reels, std.sys.Fs, sql.Db, std.tasks.Tasks } fails { BadMedia, std.sys.IoError, sql.Error } {
+    let song = what.starts_with("song-")
+    let id: Option<i64> = try std.num.parse_i64(if song { what[5..what.len()] } else { what })
+    let .Some(n) = id else { return not_found() }
+    let found: Option<Vec<u8>> = if song {
+        let .Some(s) = song_file(n, person)? else { return not_found() }
+        first_picture(song_cover(s.path)?)
+    } else {
+        let .Some(path) = item_path(n, person)? else { return not_found() }
+        let poster = first_picture(item_poster(n, path)?)
+        if poster.is_some() { poster } else { first_picture(item_still(n, path)?) }
+    }
+    let .Some(picture) = move found else { return not_found() }
+    let .Some(kind) = image_type(picture) else { return not_found() }
+    http.Response.bytes(200, move picture).with_header("Content-Type", kind)
+}
+
+/// Answers a player of DLNA. It needs only the secret word.
+priv fn answer_dlna(req: http.Request) -> http.Response needs { Reels, Files, Together, std.sys.Fs, sql.Db, std.tasks.Tasks } fails { BadMedia, std.sys.IoError, sql.Error } {
+    let key = stored_key("dlna_key")?
+    let person = dlna_person()?
+    if person == 0 || key.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(req.param(0) ?? ""), std.bytes.of_str(key)) { return not_found() }
+    match req.route_id() {
+        DLNA_DEVICE_ROUTE => xml_response(200, dlna_description(key)),
+        DLNA_CONTENT_ROUTE => xml_response(200, content_description()),
+        DLNA_CONNECTIONS_ROUTE => xml_response(200, connections_description()),
+        DLNA_ASK_ROUTE => answer_question(req, person, "http://${safe_text(req.header("host") ?? "")}/dlna/$key")?,
+        DLNA_ART_ROUTE => dlna_art(req.param(1) ?? "", person)?,
+        _ => {
+            if req.route_id() == DLNA_PHOTO_ROUTE && req.param(2) == .Some("small") {
+                let id: Option<i64> = try std.num.parse_i64(req.param(1) ?? "")
+                let .Some(f) = photo_file(id ?? 0, person)? else { return not_found() }
+                let .Some(kind) = picture_kind(f.name) else { return not_found() }
+                return http.Response.bytes(200, small_photo(id ?? 0, f, kind)?).with_header("Content-Type", "image/jpeg")
+            }
+            dlna_media(req, person)?
+        },
+    }
+}
+
+priv fn add_dlna_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/dlna/{key}/device.xml", DLNA_DEVICE_ROUTE)?
+    b.add(.Get, "/dlna/{key}/content.xml", DLNA_CONTENT_ROUTE)?
+    b.add(.Get, "/dlna/{key}/connections.xml", DLNA_CONNECTIONS_ROUTE)?
+    b.add(.Post, "/dlna/{key}/{service}", DLNA_ASK_ROUTE)?
+    b.add(.Get, "/dlna/{key}/video/{id}/{name}", DLNA_VIDEO_ROUTE)?
+    b.add(.Get, "/dlna/{key}/song/{id}/{name}", DLNA_SONG_ROUTE)?
+    b.add(.Get, "/dlna/{key}/photo/{id}/{name}", DLNA_PHOTO_ROUTE)?
+    b.add(.Get, "/dlna/{key}/art/{what}", DLNA_ART_ROUTE)?
+}

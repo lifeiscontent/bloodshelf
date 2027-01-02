@@ -137,6 +137,7 @@ pub enum Msg {
     GetWords { n: u64 }
     NoWordsUser
     NoHooks
+    NoDlna
     /// Opens the statistics of this many days.
     StatsFor { days: i64 }
     PickBar { n: i64 }
@@ -1031,6 +1032,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if ask is .Age { id } && find_item(s.home, id) is .Some(i) { s.account.limits = Limits { age: i.age } }
             open_form(mut s, ask)
             if ask == .Hooks { s.form.one = s.account.keys.hooks.clone() }
+            if ask == .Dlna { let now = s.account.keys.dlna; s.form.part = s.people.find_index({ p => p.id == now }) ?? 0 }
             if ask is .Words { id } { open_finds(mut s, id) }
             if ask is .Fetch { id, .. } { s.wish.sounds.clear(); s.orders.push(.Wish { id }) }
         },
@@ -1183,6 +1185,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .PickBar { n } => { s.stats.bar = if s.stats.bar == n { -1 } else { n } },
         .NoHooks => {
             s.deeds.push(.Keys { new: NewKeys { hooks: .Some("") } })
+            s.orders.push(.Deeds)
+        },
+        .NoDlna => {
+            s.deeds.push(.Keys { new: NewKeys { dlna: .Some(0) } })
             s.orders.push(.Deeds)
         },
         .NoWordsUser => {

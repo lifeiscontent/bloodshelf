@@ -80,6 +80,7 @@ pub enum Msg {
     /// The server forgets the account at OpenSubtitles.
     NoWordsUser
     NoHooks
+    NoDlna
     /// The short message goes away.
     Told
     /// Shows more photos.
@@ -126,7 +127,7 @@ priv struct StartPasskey { password: str }
 
 /// An absent part does not change, and an empty part removes the key.
 @derive(std.Json)
-priv struct NewKeys { tmdb: Option<str> = .None, subtitles: Option<str> = .None, user: Option<str> = .None, password: Option<str> = .None, hooks: Option<str> = .None }
+priv struct NewKeys { tmdb: Option<str> = .None, subtitles: Option<str> = .None, user: Option<str> = .None, password: Option<str> = .None, hooks: Option<str> = .None, dlna: Option<i64> = .None }
 
 @derive(std.Json, Copy)
 priv struct SetStats { on: bool }
@@ -569,6 +570,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .NoFollow(id) => send(mut s, mut c, .TvChange, web.Request.delete("/api/tv/rules/$id")),
         .Love { id, yes } => send(mut s, mut c, .TvChange, web.Request.put_json("/api/tv/channels/$id", Loved { loved: yes })),
         .Hide { id, yes } => send(mut s, mut c, .TvChange, web.Request.put_json("/api/tv/channels/$id", Hidden { hidden: yes })),
+        .NoDlna => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { dlna: .Some(0) })),
         .NoHooks => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { hooks: .Some("") })),
         .NoWordsUser => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { user: .Some(""), password: .Some("") })),
         .FindTv => if s.route is .Search(text) { send(mut s, mut c, .TvFound, web.Request.get("/api/tv/programs/${encoded(text.trim())}")) },
@@ -660,6 +662,7 @@ priv fn reply(mut s: State, mut c: web.Cmds<Msg>, f: web.Form) {
         .WordsKey => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { subtitles: .Some(field(f, "key")) })),
         .Stats { on } => send(mut s, mut c, .Change, web.Request.put_json("/api/stats", SetStats { on })),
         .Hooks => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { hooks: .Some(field(f, "key")) })),
+        .Dlna => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { dlna: .Some(number(field(f, "person"))) })),
         .WordsUser => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { user: .Some(field(f, "name")), password: .Some(field(f, "password")) })),
         .Program(p) => match act_of(s, p) {
             .Watch => { shut(mut s, mut c); c.navigate(address_of(.Channel(p.channel))) },

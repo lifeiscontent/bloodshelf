@@ -1,0 +1,147 @@
+/// Lets the players of DLNA in the home find this server. They ask all devices of the network with SSDP, and the server also
+/// tells them that it is here.
+namespace bloodshelf
+
+priv const SSDP_PORT: u16 = 1900
+priv const MOST_MESSAGE: u64 = 8192
+priv const SSDP_PAUSE: std.time.Duration = std.time.Duration { ns: 200_000_000 }
+/// The looks between two checks of the settings, and the checks between two messages to all.
+priv const LOOKS: u64 = 15
+priv const CHECKS: u64 = 80
+/// The level and the option for the network that gets a message to all.
+priv const IP_LEVEL: i32 = 0
+priv const PROGRAM: str = "Bloodshelf/1 UPnP/1.0 DLNADOC/1.50"
+
+priv fn ssdp_group() -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.from_bits(0xEFFF_FFFAu32) }
+
+/// What this server is, for a player that looks for something.
+priv fn ssdp_names(uuid: str) -> Vec<str> { ["upnp:rootdevice", "uuid:$uuid", MEDIA_SERVER_TYPE.clone(), CONTENT_TYPE.clone(), CONNECTIONS_TYPE.clone()] }
+
+priv fn ssdp_full_name(name: str, uuid: str) -> str { if name.starts_with("uuid:") { name.clone() } else { "uuid:$uuid::$name" } }
+
+/// The names to answer with. The list is empty when the message is not a question for this server.
+priv fn ssdp_wanted(message: str, uuid: str) -> Vec<str> {
+    if !message.starts_with("M-SEARCH * HTTP/1.1") { return [] }
+    let target = ""
+    for line in message.split("\n") {
+        let parts = line.trim().split(":")
+        if parts.len() > 1 && std.text.eq_ignore_ascii_case(parts[0].trim(), "st") { target = std.text.join(parts[1..parts.len()].to_vec(), ":").trim().clone() }
+    }
+    let all = ssdp_names(uuid)
+    if target == "ssdp:all" { all } else { [n.clone() for n in all if n == target] }
+}
+
+/// The address of this computer that the player can use: the one that starts with the same bits.
+priv fn nearest_address(all: [std.sys.Ipv4Addr], to: std.sys.Ipv4Addr) -> Option<std.sys.Ipv4Addr> {
+    let best: Option<std.sys.Ipv4Addr> = .None
+    let least: u32 = std.u32.MAX
+    for a in all {
+        let apart = bits_of(a) ^ bits_of(to)
+        if apart <= least { least = apart; best = .Some(a) }
+    }
+    best
+}
+
+/// The address as one number. The first byte is the highest.
+priv fn bits_of(a: std.sys.Ipv4Addr) -> u32 {
+    let o = a.octets()
+    o[0].to_u32() << 24 | o[1].to_u32() << 16 | o[2].to_u32() << 8 | o[3].to_u32()
+}
+
+priv fn is_loopback(a: std.sys.Ipv4Addr) -> bool { a.octets()[0] == 127 }
+
+priv fn home_addresses() -> Vec<std.sys.Ipv4Addr> needs { std.sys.Net } {
+    let all: Option<Vec<std.sys.Ipv4Addr>> = try std.sys.Net.local_addrs()
+    [a for a in all ?? [] if !is_loopback(a)]
+}
+
+/// Opens the port that all programs for SSDP share.
+priv fn open_ssdp(addresses: [std.sys.Ipv4Addr]) -> std.os.Fd needs { bloodshelf_away.Sockets, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    for option in [std.os.SO_REUSEADDR, std.os.SO_REUSEPORT] {
+        let on: i32 = 1
+        let _ = bloodshelf_away.Sockets.set(fd.borrow().raw_fd(), std.os.SOL_SOCKET, option, mut on, 4)
+    }
+    let trouble: Option<std.sys.IoError> = try {
+        std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(SSDP_PORT))?
+        std.sys.Net.set_nonblocking(fd, true)?
+        // One network that refuses does not stop the others.
+        for a in addresses { std.sys.Net.join_multicast_v4(fd, ssdp_group(), a) ?? () }
+        Option<std.sys.IoError>.None
+    } catch { e => .Some(e) }
+    if trouble is .Some(e) { std.sys.Net.close_quiet(move fd); fail e }
+    fd
+}
+
+/// Tells each network that the server is here, or that it goes away.
+priv fn tell_network(fd: std.os.Fd, addresses: [std.sys.Ipv4Addr], port: u16, key: str, here: bool) needs { bloodshelf_away.Sockets, std.sys.Net } {
+    let uuid = dlna_uuid(key)
+    for a in addresses {
+        // The option wants the first number of the address in its first byte, and the value has a sign.
+        let o = a.octets()
+        let turned = o[3].to_i64() << 24 | o[2].to_i64() << 16 | o[1].to_i64() << 8 | o[0].to_i64()
+        let value = (if turned > 0x7fff_ffff { turned - 0x1_0000_0000 } else { turned }).to_i32()
+        let _ = bloodshelf_away.Sockets.set(fd.borrow().raw_fd(), IP_LEVEL, match std.os.target() { .Linux => 32, _ => 9 }, mut value, 4)
+        for name in ssdp_names(uuid) {
+            let about = if here { "CACHE-CONTROL: max-age=1800\r\nLOCATION: http://$a:$port/dlna/$key/device.xml\r\nSERVER: $PROGRAM\r\nNTS: ssdp:alive\r\n" } else { "NTS: ssdp:byebye\r\n" }
+            let text = "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n${about}NT: $name\r\nUSN: ${ssdp_full_name(name, uuid)}\r\n\r\n"
+            let _: Option<u64> = try std.sys.Net.send_to(fd, std.sys.SocketAddr.v4(ssdp_group(), SSDP_PORT), std.bytes.of_str(text))
+        }
+    }
+}
+
+/// Answers each question that waits.
+priv fn answer_network(fd: std.os.Fd, addresses: [std.sys.Ipv4Addr], port: u16, key: str) needs { std.sys.Net } {
+    let uuid = dlna_uuid(key)
+    for _ in 0..50 {
+        let got = std.bytes.Bytes.new()
+        let info: Option<std.sys.DatagramInfo> = try std.sys.Net.recv_from(fd, mut got, MOST_MESSAGE)
+        let .Some(i) = info else { return }
+        let .V4 { ip, .. } = i.addr else { continue }
+        let .Some(own) = nearest_address(addresses, ip) else { continue }
+        for name in ssdp_wanted(std.text.from_utf8_lossy(got.view_of()), uuid) {
+            let text = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: http://$own:$port/dlna/$key/device.xml\r\nSERVER: $PROGRAM\r\nST: $name\r\nUSN: ${ssdp_full_name(name, uuid)}\r\n\r\n"
+            let _: Option<u64> = try std.sys.Net.send_to(fd, i.addr, std.bytes.of_str(text))
+        }
+    }
+}
+
+priv fn note_dlna(text: str) needs { sql.Db, std.sys.Clock } {
+    let old: Option<str> = try stored_key("dlna_trouble")
+    if old != .Some(text.clone()) { store_key("dlna_trouble", text) ?? () }
+}
+
+/// The secret word, or an empty text while DLNA is off.
+priv fn dlna_key_now() -> str needs { sql.Db } {
+    let person: Option<i64> = try dlna_person()
+    if (person ?? 0) == 0 { return "" }
+    let key: Option<str> = try stored_key("dlna_key")
+    key ?? ""
+}
+
+/// Follows the setting of the owner. With `shared`, other devices can use this server.
+priv fn keep_dlna_known(port: u16, shared: bool) needs { bloodshelf_away.Sockets, std.sys.Net, std.sys.Clock, std.tasks.Tasks, sql.Db } {
+    loop {
+        std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        // The reason is there also while DLNA is off, thus the owner sees it immediately after they turn it on.
+        if !shared { note_dlna("only this computer can use the server now. Let other devices watch first."); continue }
+        let key = dlna_key_now()
+        if key.is_empty() { note_dlna(""); continue }
+        let addresses = home_addresses()
+        if addresses.is_empty() { note_dlna("this computer has no network."); continue }
+        let opened: Option<std.os.Fd> = try open_ssdp(addresses)
+        let .Some(fd) = move opened else { note_dlna("a different program does not share the port 1900."); continue }
+        defer std.sys.Net.close_quiet(move fd)
+        note_dlna("")
+        let n: u64 = 0
+        let stays = true
+        while stays {
+            if n % (LOOKS * CHECKS) == 0 { tell_network(fd, addresses, port, key, true) }
+            n += 1
+            answer_network(fd, addresses, port, key)
+            std.tasks.sleep(SSDP_PAUSE) catch { std.tasks.Cancelled { .. } => { stays = false } }
+            if n % LOOKS == 0 && (dlna_key_now() != key || home_addresses() != addresses) { stays = false }
+        }
+        tell_network(fd, addresses, port, key, false)
+    }
+}

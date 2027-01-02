@@ -28,6 +28,8 @@ anomalyco/blood-p2p 54 Pin blood-p2p to anomalyco, if a path with 1 % loss carri
 anomalyco/blood 15259 Write the age rule of `library.blood` with BETWEEN, if that is simpler.
 anomalyco/blood 15260 Remove our `blood_ui_font` from `ios/phone.m`.
 anomalyco/blood 2827 Our issue 6: write the rectangles of the views next to each picture of `mac/shots.blood`.
+anomalyco/blood 13604 Set the options of the SSDP port in `dlna_find.blood` with std, and not with `Sockets.set`.
+anomalyco/blood 315 Give each DLNA player its own line in "Playing now": use its address in place of `DLNA_DEVICE`.
 8bury/remux.blood 1 Use `Track.turn` in place of our own code in `turn.blood`.
 8bury/remux.blood 2 Pin remux.blood to 8bury again, also in `demo/package.blood`.
 LIST

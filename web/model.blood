@@ -265,6 +265,7 @@ pub enum Ask {
     WordsUser
     /// The addresses of the programs that learn what plays.
     Hooks
+    Dlna
     Program(TvProgram)
     /// Asks which episodes of a series the server records.
     Follow(TvProgram)
@@ -274,7 +275,7 @@ pub enum Ask {
 
 /// The keys for other services that the server has. It never shows the keys themselves.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false, pub dlna: i64 = 0, pub dlna_trouble: str = "" }
 
 /// A line of the words of a song. The page does not know where the song is, thus it does not use the time.
 @derive(std.Json, Eq, Show, web.Wire)

@@ -61,6 +61,8 @@ pub enum Question {
     WordsUser
     /// Asks for the addresses of the programs that learn what plays.
     Hooks
+    /// Asks whose library the players with DLNA see.
+    Dlna
 }
 
 /// `part` is the number of the choice on the page that removes a show. On the page that follows a show, 1 is for all
@@ -178,6 +180,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .StatsOn => Asks { title: "Keep statistics?", lead: "The server then keeps what each person plays, when, for how long and on which device. Only you see it. Each person sees on their page that it is on.", button: "Turn on", labels: [], hidden: false },
         .StatsOff => Asks { title: "Turn off the statistics?", lead: "The server deletes what it kept. The place in each video stays.", button: "Delete and turn off", labels: [], hidden: false },
         .Hooks => Asks { title: "Tell other programs what plays", lead: "Give the address of a program that accepts webhooks, such as Home Assistant. Put a space between two addresses. The server sends the name of the person, the device and the title.", button: "Save", labels: ["Address"], hidden: false },
+        .Dlna => Asks { title: "Show on TVs with DLNA", lead: "Each device in your home can then see this library without a sign-in, and its limits stay. A player gets the files as they are, thus it can refuse a format that it does not know.", button: "Save", labels: [], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
         .Cast { id: 0 } => Asks { title: "Play on a TV", lead: "$name and the songs after it play on the TV, also when this device sleeps.", button: "", labels: [], hidden: false },
@@ -226,6 +229,7 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .StatsOn => .Some(.Stats { on: true }),
         .StatsOff => .Some(.Stats { on: false }),
         .Hooks => .Some(.Keys { new: NewKeys { hooks: .Some(one.trim().clone()) } }),
+        .Dlna => if s.form.part < s.people.len() { .Some(.Keys { new: NewKeys { dlna: .Some(s.people[s.form.part].id) } }) } else { .None },
         .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
         .NameList { id } => .Some(.NameList { id, name: one }),
         .DropList { id } => .Some(.DropList { id }),
@@ -320,7 +324,7 @@ pub fn note_of(d: Deed) -> str {
         .NoFollow { title, .. } => "$title is not recorded any more.",
         .Afar { on } => if on { "Your devices can find this server from a different home now." } else { "Only devices in your home can use this server now." },
         .Stats { on } => if on { "The statistics are on." } else { "The statistics are gone." },
-        .Keys { new } => if new.hooks is .Some(h) { if h.is_empty() { "Other programs learn nothing now." } else { "The address works. The program now learns what plays." } } else if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
+        .Keys { new } => if new.dlna is .Some(id) { if id == 0 { "TVs with DLNA do not find the server now." } else { "TVs with DLNA find the server in a few seconds." } } else if new.hooks is .Some(h) { if h.is_empty() { "Other programs learn nothing now." } else { "The address works. The program now learns what plays." } } else if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
         .StopPlaying { .. } | .Stars { .. } | .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
@@ -404,6 +408,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Fetch { id, show } { draw_wish(mut v, s, id, show, wide - inside * 2.0) }
             if ask is .Words { .. } { draw_finds(mut v, s, size, wide - inside * 2.0) }
+            if ask == .Dlna { label(mut v, "whose-label", "Whose library"); buttons(mut v, "whose", [Button { text: s.people[n].name.clone(), msg: .Part { n }, on: n == s.form.part } for n in 0..s.people.len()], wide - inside * 2.0) }
             if ask == .Sleep { buttons(mut v, "sleep", sleep_choices(s, s.ear.is_empty()), wide - inside * 2.0) }
             if ask is .Cast { id } { draw_receivers(mut v, s, id) }
             if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }

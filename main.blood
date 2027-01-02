@@ -253,6 +253,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
             defer std.tasks.Task.cancel(move tuners)
             let porter = fork { if args.certificate.is_empty() { keep_afar(args.port) } }
             defer std.tasks.Task.cancel(move porter)
+            let finder = fork { keep_dlna_known(args.port, args.lan && args.certificate.is_empty()) }
+            defer std.tasks.Task.cancel(move finder)
             let teller = fork { follow_plays() }
             defer std.tasks.Task.cancel(move teller)
             let watcher = fork { stop_with(args.with) }

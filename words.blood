@@ -70,11 +70,11 @@ priv struct WantedWords { id: i64, sounds: bool }
 
 /// Tells which keys the server has.
 @derive(std.Json, Eq, Show)
-priv struct KeysNow { tmdb: bool, subtitles: bool, user: str, hooks: str, hooks_trouble: str, stats: bool }
+priv struct KeysNow { tmdb: bool, subtitles: bool, user: str, hooks: str, hooks_trouble: str, stats: bool, dlna: i64, dlna_trouble: str }
 
 /// An absent part does not change. An empty part removes the key.
 @derive(std.Json)
-priv struct NewKeys { tmdb: Option<str>, subtitles: Option<str>, user: Option<str>, password: Option<str>, hooks: Option<str> }
+priv struct NewKeys { tmdb: Option<str>, subtitles: Option<str>, user: Option<str>, password: Option<str>, hooks: Option<str>, dlna: Option<i64> }
 
 priv fn stored_key(name: str) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT value FROM keys WHERE name = $name".scalar_opt<str>()? ?? "" }
 
@@ -286,15 +286,16 @@ priv fn keep_keys(new: NewKeys) needs { http.Client, sql.Db, std.sys.Clock } fai
     }
 }
 
-priv fn answer_keys(req: http.Request, v: Visitor) -> http.Response needs { http.Client, sql.Db, std.sys.Clock, Shelf, Matches } fails { sql.Error } {
+priv fn answer_keys(req: http.Request, v: Visitor) -> http.Response needs { http.Client, sql.Db, std.sys.Clock, std.sys.Random, Shelf, Matches } fails { sql.Error, std.os.Errno } {
     if v.role != "owner" { return only_owner() }
     if req.route_id() == NEW_KEYS_ROUTE {
         let new = std.json.decode_bytes<NewKeys>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
         keep_keys(new) catch { NoAnswer { reason } => return tell_trouble(NoAnswer { reason }), e => fail e }
+        if new.dlna is .Some(person) { keep_dlna(person)? }
         // The server then asks TMDB about the library immediately.
         if new.tmdb is .Some(t) && t.len() > 0 { Shelf.put() }
     }
-    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")?, hooks: stored_key("hooks")?, hooks_trouble: stored_key("hooks_trouble")?, stats: has_stats()? })
+    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")?, hooks: stored_key("hooks")?, hooks_trouble: stored_key("hooks_trouble")?, stats: has_stats()?, dlna: dlna_person()?, dlna_trouble: stored_key("dlna_trouble")? })
 }
 
 priv fn add_words_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

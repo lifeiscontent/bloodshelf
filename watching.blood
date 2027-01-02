@@ -104,6 +104,9 @@ priv fn note_part(mut all: Vec<Use>, device: i64, person: i64, what: Played, lin
     } else if all[n].what == what {
         all[n].heard = now
         if lines >= 0 { all[n].lines = lines }
+    } else if device == DLNA_DEVICE && (what.medium == .Video || all[n].what.medium == .Video) {
+        // Such a player does not get a video early, and it never tells that it closed the one before.
+        all[n] = new
     } else if what.medium == .Channel || all[n].what.medium == .Channel || !all[n].is_on(now) { all[n] = new } else {
         // A player gets only one song early. When it wants one more, the one before that started. A locked phone tells
         // nothing else.
@@ -207,7 +210,7 @@ priv fn now_playing(now: u64) -> Vec<NowPlaying> needs { sql.Db, Together } fail
     for u in Together.uses() {
         let id = u.what.id
         let person = sql"SELECT name FROM people WHERE id = ${u.person}".scalar_opt<str>()? ?? ""
-        let device = sql"SELECT name FROM devices WHERE id = ${u.device}".scalar_opt<str>()? ?? ""
+        let device = if u.device == DLNA_DEVICE { "A player with DLNA" } else { sql"SELECT name FROM devices WHERE id = ${u.device}".scalar_opt<str>()? ?? "" }
         // The person or the device can be gone.
         if person.is_empty() || device.is_empty() && u.device != 0 { continue }
         match u.what.medium {

@@ -31,6 +31,7 @@
 /// With `SHOTS_SLEEP`, the sleep timer pauses a film of more than a minute.
 /// With `SHOTS_PARTS`, a film goes from its first file to its second.
 /// With `SHOTS_STATS`, the statistics come.
+/// With `SHOTS_DLNA`, the owner shows the library to TVs with DLNA.
 /// With `SHOTS_PAUSED`, a film pauses, goes on and closes, and the page with the other programs comes.
 /// With `SHOTS_STOPPED`, a film plays until the owner stops it on a different device.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
@@ -502,6 +503,13 @@ pub fn main() -> u8 {
             script.push(bloodshelf_mac.Step { seconds: 1.0, wheel: 900.0 })
             script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-row.png", msg: .Some(.Ask { ask: .Hooks }) })
             script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-form.png" })
+        } else if std.sys.Env.var("SHOTS_DLNA") is .Some(_) {
+            script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
+            script.push(bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Ask { ask: .Dlna }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/dlna-ask.png", msg: .Some(.Part { n: 1 }) })
+            script.push(bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Submit) })
+            script.push(bloodshelf_mac.Step { seconds: 5.0, wheel: 3000.0 })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/dlna.png" })
         } else if std.sys.Env.var("SHOTS_STATS") is .Some(_) {
             script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
             script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/stats-row.png", msg: .Some(.Ask { ask: .StatsOn }) })

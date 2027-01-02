@@ -1,0 +1,66 @@
+namespace bloodshelf
+
+priv fn browse(key: str, id: str, more: str) -> http.TestReq {
+    http.TestReq.new(.Post, "/dlna/$key/content").header("Host", "10.0.0.2:8666").header("SOAPAction", "\"$CONTENT_TYPE#Browse\"").body_text("<s:Envelope><s:Body><u:Browse><ObjectID>$id</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag>$more</u:Browse></s:Body></s:Envelope>")
+}
+
+priv fn words_in(r: http.TestRes) -> str { std.text.from_utf8_lossy(r.body) }
+
+test "a player with DLNA sees the library of one person, and only while the owner wants it" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        for (path, title) in [("/v/Ant & Bee.mp4", "Ant & Bee"), ("/v/Cove.mp4", "Cove"), ("/v/Dune.mp4", "Dune")] { put_video(path, title)? }
+        let _ = sql"INSERT INTO ages(work, age) VALUES('movie|ant & bee|0', 6), ('movie|cove|0', 6), ('movie|dune|0', 16)".exec()?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let .Some(added_kid) = add_person("Kid")? else { fail std.NotFound {} }
+        let kid = added_kid.id
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Cove.mp4", [1, 2, 3, 4])?
+        assert s.call(ask(.Put, "/api/people/$kid/limits", ada, "{\"age\":12,\"all\":true,\"sees\":[]}")).status == 204
+        assert s.call(ask(.Put, "/api/keys", "", "{\"dlna\":$kid}")).status == 401
+        assert s.call(browse("", "films", "")).status == 404
+        assert s.call(ask(.Put, "/api/keys", ada, "{\"dlna\":$kid}")).status == 200
+        let key = stored_key("dlna_key")?
+        assert key.len() == 32 && s.call(browse("wrong", "films", "")).status == 404
+
+        let films = xml.decode(words_in(s.call(browse(key, "films", ""))))
+        assert films.contains("<dc:title>Ant &amp; Bee</dc:title>") && films.contains("<dc:title>Cove</dc:title>") && !films.contains("Dune")
+        assert films.contains("http://10.0.0.2:8666/dlna/$key/video/")
+        let second = words_in(s.call(browse(key, "films", "<StartingIndex>1</StartingIndex><RequestedCount>1</RequestedCount>")))
+        assert second.contains("Cove") && !second.contains("Bee") && second.contains("<TotalMatches>2</TotalMatches>")
+        assert words_in(s.call(browse(key, "album-9", ""))).contains("<errorCode>701</errorCode>")
+
+        let ids: Vec<i64> = [i.id for i in list_items(1)? if i.title == "Dune" || i.title == "Cove"]
+        assert s.call(http.TestReq.new(.Get, "/dlna/$key/video/${ids[0]}/video.mp4")).status == 200
+        assert s.call(http.TestReq.new(.Get, "/dlna/$key/video/${ids[1]}/video.mp4")).status == 404
+
+        assert s.call(ask(.Put, "/api/keys", ada, "{\"dlna\":0}")).status == 200
+        assert s.call(http.TestReq.new(.Get, "/dlna/$key/device.xml")).status == 404
+    }
+}
+
+priv fn ssdp_question(target: str) -> str { "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $target\r\n\r\n" }
+
+test "the server answers a player that looks for it, and no other question" {
+    assert ssdp_wanted(ssdp_question("urn:schemas-upnp-org:device:MediaServer:1"), "u") == [MEDIA_SERVER_TYPE.clone()]
+    assert ssdp_wanted(ssdp_question("ssdp:all"), "u").len() == 5
+    assert ssdp_wanted(ssdp_question("urn:schemas-upnp-org:device:MediaRenderer:1"), "u").is_empty()
+    assert ssdp_wanted("NOTIFY * HTTP/1.1\r\nST: ssdp:all\r\n\r\n", "u").is_empty()
+}
+
+test "a player with DLNA that opens a different film plays it at once" {
+    let all: Vec<Use> = []
+    note_part(mut all, DLNA_DEVICE, 1, Played { medium: .Video, id: 1 }, 0, 1)
+    note_part(mut all, DLNA_DEVICE, 1, Played { medium: .Video, id: 2 }, 0, 2)
+    assert all.len() == 1 && all[0].what.id == 2
+}
+
+test "a player gets the address that is in its own network" {
+    let all = [std.sys.Ipv4Addr.from_bits(0x0A00_0002), std.sys.Ipv4Addr.from_bits(0xC0A8_0105)]
+    assert nearest_address(all, std.sys.Ipv4Addr.from_bits(0xC0A8_0114)) == .Some(all[1])
+    assert nearest_address(all, std.sys.Ipv4Addr.from_bits(0x0A00_0909)) == .Some(all[0])
+}

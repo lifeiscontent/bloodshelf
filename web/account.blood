@@ -273,6 +273,15 @@ priv fn draw_services(s: State, mut v: web.View<Msg>) {
             if k.hooks.len() > 0 { v.button("off", "Turn off", .NoHooks, class: "small", label: "Tell other programs nothing", disabled: s.is_busy()) }
             v.button("key", if k.hooks.is_empty() { "Add" } else { "Change" }, .Open(.Hooks), class: "small", label: "The addresses of other programs")
         }
+        v.li(key: "dlna") { v =>
+            v.div { v =>
+                v.span(class: "name") { v => v.text("TVs with DLNA") }
+                let whose = if s.people.find_index({ p => p.id == k.dlna }) is .Some(n) { s.people[n].name.clone() } else { "a person" }
+                v.span(class: "facts") { v => v.text(if k.dlna == 0 { "Off. A TV, a console or a player that uses DLNA can find the server by itself." } else if k.dlna_trouble.len() > 0 { "On, but ${k.dlna_trouble}" } else { "On. Each device in your home sees the library of $whose." }) }
+            }
+            if k.dlna > 0 { v.button("off", "Turn off", .NoDlna, class: "small", label: "Turn off DLNA", disabled: s.is_busy()) }
+            v.button("key", if k.dlna == 0 { "Turn on" } else { "Change" }, .Open(.Dlna), class: "small", label: if k.dlna == 0 { "Turn on DLNA" } else { "Change whose library DLNA shows" })
+        }
     }
     v.p(class: "hint") { v => v.text("This product uses the TMDB API but is not endorsed or certified by TMDB.") }
 }
@@ -533,6 +542,19 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.p { v => v.text("Give the address of a program that accepts webhooks, such as Home Assistant. Put a space between two addresses. The server sends the name of the person, the device and the title.") }
                     let now = if s.keys is .Some(k) { k.hooks.clone() } else { "" }
                     v.input("key", "Address", value: now, autocomplete: "off", required: true, autofocus: true)
+                    "Save"
+                },
+                .Dlna => {
+                    v.h2 { v => v.text("Show on TVs with DLNA") }
+                    v.p { v => v.text("Each device in your home can then see this library without a sign-in, and its limits stay. A player gets the files as they are, thus it can refuse a format that it does not know.") }
+                    let now = if s.keys is .Some(k) { k.dlna } else { 0 }
+                    v.label { v =>
+                        v.text("Whose library")
+                        v.select { v =>
+                            v.attr("name", "person")
+                            for p in s.people { let id = "${p.id}"; v.option(id, p.name, p.id == now) }
+                        }
+                    }
                     "Save"
                 },
                 .WordsUser => {

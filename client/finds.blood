@@ -38,11 +38,11 @@ pub struct Finds { pub id: i64 = 0, pub language: str = "", pub found: Vec<Found
 
 /// The keys that the server has. Only the owner gets them, and never the keys themselves.
 @derive(std.Json, Eq, Show)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false, pub dlna: i64 = 0, pub dlna_trouble: str = "" }
 
 /// An absent part does not change, and an empty part removes the key.
 @derive(std.Json, Eq, Show)
-pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None, pub hooks: Option<str> = .None }
+pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None, pub hooks: Option<str> = .None, pub dlna: Option<i64> = .None }
 
 priv fn ask_words(to: Server, id: i64, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let res = send(to, http.ClientRequest.get("${to.at()}/api/items/$id/words/$language"))?
@@ -206,6 +206,16 @@ priv fn hook_row(k: Keys) -> Row {
     row
 }
 
+/// The players in the home that have no app.
+priv fn dlna_row(s: State) -> Row {
+    let k = s.account.keys
+    if k.dlna == 0 { return Row { name: "TVs with DLNA", facts: "Off. A TV, a console or a player that uses DLNA can find the server by itself.", all: [Button { text: "Turn on", msg: .Ask { ask: .Dlna } }] } }
+    Row {
+        name: "TVs with DLNA", facts: if k.dlna_trouble.len() > 0 { "On, but ${k.dlna_trouble}" } else { "On. Each device in your home sees the library of ${if find_person(s, k.dlna) is .Some(p) { p.name.clone() } else { "a person" }}." },
+        all: [Button { text: "Change", msg: .Ask { ask: .Dlna } }, Button { text: "Turn off", msg: .NoDlna }],
+    }
+}
+
 /// The services that the server asks on the Internet, for the account page of the owner.
 priv fn key_rows(s: State) -> Vec<Row> {
     let k = s.account.keys
@@ -221,5 +231,6 @@ priv fn key_rows(s: State) -> Vec<Row> {
     ]
     if k.subtitles { out[1].all.push(if k.user.is_empty() { Button { text: "Add account", msg: .Ask { ask: .WordsUser } } } else { Button { text: "Remove account", msg: .NoWordsUser } }) }
     out.push(hook_row(k))
+    out.push(dlna_row(s))
     out
 }
