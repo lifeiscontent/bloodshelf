@@ -45,6 +45,8 @@ pub enum Question {
     Unfetch { id: i64, show: bool }
     /// Chooses a TV for the video `id`.
     Cast { id: i64 }
+    /// Chooses when the film or the music stops.
+    Sleep
     /// Finds subtitles for the video `id`.
     Words { id: i64 }
     /// Tells the owner what it means to use the server from a different home.
@@ -95,6 +97,7 @@ pub struct Account {
 pub enum Deed {
     /// Saves a title for later, or takes it off that list.
     Later { id: i64, yes: bool }
+    Stars { song: bool, id: i64, stars: i64 }
     Password { old: str, new: str }
     /// An empty PIN removes it.
     MyPin { password: str, pin: str }
@@ -192,6 +195,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .NoSecond => Asks { title: "Turn off the second step", lead: "", button: "Turn off", labels: ["Password"], hidden: true },
         .AddDevice => Asks { title: "Add a device", lead: "Open Bloodshelf on the new device, and choose \"Sign in with another device\" on its sign-in page. It then shows a short code.", button: "Continue", labels: ["Code on the new device"], hidden: false },
         .ConfirmDevice => Asks { title: "Is this your device?", lead: "${s.account.new.name}, with the code ${s.account.new.code}. It can watch as you, and it can change your account. If a different person gave you this code, cancel.", button: "Sign it in", labels: [], hidden: false },
+        .Sleep => Asks { title: "Sleep timer", lead: if sleep_text(s).is_empty() { "What plays then pauses by itself." } else { "${sleep_text(s)}." }, button: "", labels: [], hidden: false },
         .Recovery => Asks { title: "Keep these codes", lead: "Each one opens your account one time without your phone. Bloodshelf does not show them again.", button: "I have them", labels: [], hidden: false },
     }
 }
@@ -202,7 +206,7 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Move | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } => .None,
+        .Unlock { .. } | .Move | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } | .Sleep => .None,
         .Afar => .Some(.Afar { on: true }),
         .TmdbKey => .Some(.Keys { new: NewKeys { tmdb: .Some(one.trim().clone()) } }),
         .WordsKey => .Some(.Keys { new: NewKeys { subtitles: .Some(one.trim().clone()) } }),
@@ -301,7 +305,7 @@ pub fn note_of(d: Deed) -> str {
         .NoFollow { title, .. } => "$title is not recorded any more.",
         .Afar { on } => if on { "Your devices can find this server from a different home now." } else { "Only devices in your home can use this server now." },
         .Keys { new } => if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
-        .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
+        .Stars { .. } | .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
 
@@ -324,7 +328,7 @@ priv fn turn_form(mut s: State, ask: Question) {
 priv fn submit(mut s: State) {
     if s.pages.is_empty() || s.form.busy { return }
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
-    if ask is .Cast { .. } | .Words { .. } { return }
+    if ask is .Cast { .. } | .Words { .. } | .Sleep { return }
     if ask is .Fetch { id, show } { s.pages.truncate(s.pages.len() - 1); add_downloads(mut s, id, show); return }
     if ask is .Unfetch { id, show } {
         s.pages.truncate(s.pages.len() - 1)
@@ -384,6 +388,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Fetch { id, show } { draw_wish(mut v, s, id, show, wide - inside * 2.0) }
             if ask is .Words { .. } { draw_finds(mut v, s, size, wide - inside * 2.0) }
+            if ask == .Sleep { buttons(mut v, "sleep", sleep_choices(s, s.ear.is_empty()), wide - inside * 2.0) }
             if ask is .Cast { id } { draw_receivers(mut v, s, id) }
             if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }
             for n in 0..a.labels.len() {

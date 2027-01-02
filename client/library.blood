@@ -5,7 +5,7 @@ namespace bloodshelf_client
 pub fn wall_place(n: u64) -> ui.Id { ui.key("root").child("wall-$n") }
 
 priv const EVERY_GENRE: str = "Every genre"
-priv const SORTS: [(Sort, str); 4] = [(Sort.Name, "Name"), (Sort.Added, "Just added"), (Sort.Year, "Newest"), (Sort.Rating, "Best rated")]
+priv const SORTS: [(Sort, str); 5] = [(Sort.Name, "Name"), (Sort.Added, "Just added"), (Sort.Year, "Newest"), (Sort.Rating, "Best rated"), (Sort.Stars, "Your rating")]
 priv fn sort_name(by: Sort) -> str { for o in SORTS { if o.0 == by { return o.1.clone() } }; "" }
 
 priv fn draw_wall(mut v: ui.View<Msg>, s: State, n: u64, size: ui.Size) {

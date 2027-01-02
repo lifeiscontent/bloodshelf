@@ -3,7 +3,7 @@
 namespace bloodshelf
 
 /// A different number makes the server forget all indexes. Increase it when the index of a file changes.
-priv const REEL_VERSION: u64 = 3
+priv const REEL_VERSION: u64 = 4
 /// The largest index after it is open. It is for a damaged catalogue.
 priv const MAX_REEL_BYTES: u64 = 1_073_741_824
 /// The largest number of indexes that stay in memory.

@@ -45,7 +45,7 @@ priv fn stream(path: str, kind: str, req: http.Request, skip: u64 = 0) -> http.R
         .with_header("Content-Type", kind)
         .with_header("Accept-Ranges", "bytes")
     if status == 206 { res = res.with_header("Content-Range", "bytes $from-${end - 1}/$size") }
-    if whole { res } else { res.with_header(PART_HEADER, "${Files.start(path, skip + from, skip + end)}") }
+    if whole { res } else { res.with_header(PART_HEADER, "${Files.start(path, false, skip + from, skip + end)}") }
 }
 
 priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Copies, Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
@@ -203,6 +203,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE | SUNG_ROUTE => answer_music(req, v)?,
         NOW_ROUTE => if v.role == "owner" { http.Response.json(200, now_playing(std.sys.Clock.now())?) } else { only_owner() },
         SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
+        STARS_ROUTE | SONG_STARS_ROUTE => answer_stars(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,
         COPY_ROUTE | COPY_FILE_ROUTE | NO_COPY_ROUTE => answer_copy(req, v)?,
         ALBUMS_ROUTE | ALBUM_ROUTE | PHOTO_ROUTE | SMALL_PHOTO_ROUTE | LARGE_PHOTO_ROUTE => answer_photos(req, v)?,
@@ -254,6 +255,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         b.add(.Put, "/api/items/{id}/home", CLIP_ROUTE)?
         add_playlist_routes(mut b)?
         add_later_routes(mut b)?
+        add_stars_routes(mut b)?
         add_tv_routes(mut b)?
         add_copy_routes(mut b)?
         add_pass_routes(mut b)?

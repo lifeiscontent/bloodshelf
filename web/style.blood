@@ -64,6 +64,13 @@ h2 { font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
 .words .plot { max-width: 56ch; margin-top: .625rem; color: var(--text); font-size: .9375rem; line-height: 1.5; text-wrap: pretty; }
 .stage .plot { display: -webkit-box; min-height: 4.5em; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .words .actions { margin-top: 1.25rem; }
+.mine { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; color: var(--quiet); font-size: .8125rem; font-weight: 500; }
+.stars { display: flex; }
+.stars button { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .5rem; color: var(--quiet); }
+.stars button:hover { background: var(--veil2); }
+.stars path { fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linejoin: round; }
+.stars .full { color: var(--pink); }
+.stars .full path { fill: currentColor; }
 .versions { display: flex; flex-wrap: wrap; gap: .375rem; margin-top: .875rem; }
 .versions a { display: block; padding: .375rem .75rem; border: 1px solid var(--veil2); border-radius: .625rem; color: var(--ink); font-size: .8125rem; font-weight: 500; }
 .versions a:hover, .versions [aria-current] { background: var(--veil2); }
@@ -417,6 +424,7 @@ main:has(+ .strip) .stage { height: max(100dvh - 5rem, 33rem); }
   .song { min-height: 3.25rem; }
   .song .who { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .strip { flex-wrap: wrap; }
+  .strip .stars { display: none; }
   .what { flex-basis: 8rem; }
   main:has(+ .strip) .stage { height: max(100dvh - 7.25rem, 33rem); }
   .photo:has(+ .strip) { height: calc(100dvh - 7.25rem); }

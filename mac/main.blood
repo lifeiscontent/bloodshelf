@@ -128,7 +128,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
     let film: Vec<Film> = Vec.new_linear<Film>()
-    let songs: Vec<Film> = Vec.new_linear<Film>()
+    let songs: Vec<Songs> = Vec.new_linear<Songs>()
     let saved = 0.0
     let to_field = false
     let air_used = false
@@ -211,7 +211,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             if bloodshelf_client.cast_order(mut s, mut l, o) {
                 // The TV plays now, and not this window.
                 if bloodshelf_client.is_casting(s) && film.len() > 0 { close_all(mut film); sh.clear_external(bloodshelf_client.FILM) }
-                if o is .Cast { .. } && bloodshelf_client.is_casting(s) { close_all(mut songs) }
+                if o is .Cast { .. } && bloodshelf_client.is_casting(s) { stop_songs(mut songs) }
                 w.invalidate()
                 continue
             }
@@ -270,8 +270,8 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 .HearOn => { if songs.len() > 0 { songs[0].play() } },
                 .HearOff => { if songs.len() > 0 { songs[0].pause() } },
                 .HearAt { seconds } => { if songs.len() > 0 { songs[0].seek(seconds) } },
-                .Silence => close_all(mut songs),
-                .Queue | .Again => forget_next(mut songs),
+                .Silence => stop_songs(mut songs),
+                .Queue | .Again => { if songs.len() > 0 { songs[0].forget_next() } },
                 .Folder => {
                     if choose_folder(start.folder, s.own.folder) is .Some(folder) {
                         if folder != s.own.folder { s.pages.clear() }

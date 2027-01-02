@@ -30,6 +30,7 @@ pub extern service Av {
     @objc_class("NSHTTPCookie") priv fn cookie_class() -> objc.ObjcClass
     @objc_class("AVURLAsset") priv fn asset_class() -> objc.ObjcClass
     @objc_class("AVPlayer") priv fn player_class() -> objc.ObjcClass
+    @objc_class("AVQueuePlayer") priv fn queue_class() -> objc.ObjcClass
     @objc_class("AVPlayerItem") priv fn item_class() -> objc.ObjcClass
     @objc_class("AVPlayerItemVideoOutput") priv fn output_class() -> objc.ObjcClass
     @objc("stringWithUTF8String:") priv fn string(c: objc.ObjcClass, text: std.ffi.CStr) -> objc.Id<objc.AnyObj>
@@ -50,6 +51,9 @@ pub extern service Av {
     @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select(item: objc.Id<objc.AnyObj>, option: objc.Id<objc.AnyObj>, group: objc.Id<objc.AnyObj>)
     @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select_none(item: objc.Id<objc.AnyObj>, none: Option<std.ffi.Ptr<u8>>, group: objc.Id<objc.AnyObj>)
     @objc("playerWithPlayerItem:") priv fn player(c: objc.ObjcClass, item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("items") priv fn items(p: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("insertItem:afterItem:") priv fn insert(p: objc.Id<objc.AnyObj>, item: objc.Id<objc.AnyObj>, after: Option<std.ffi.Ptr<u8>>)
+    @objc("removeItem:") priv fn take_out(p: objc.Id<objc.AnyObj>, item: objc.Id<objc.AnyObj>)
     @objc("setPreferredMaximumResolution:") priv fn limit_size(item: objc.Id<objc.AnyObj>, move size: objc.CgSize)
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
     @objc("pause") priv fn pause(p: objc.Id<objc.AnyObj>)

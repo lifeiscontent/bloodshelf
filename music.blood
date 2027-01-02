@@ -63,6 +63,8 @@ pub struct Song {
     pub tv: str,
     /// How loud the song is, in hundredths of LUFS, or 0. See `loudness.blood`.
     pub loudness: i64,
+    /// How many stars this person gave to it, or 0. See `stars.blood`.
+    pub stars: i64,
 }
 
 /// One album. `id` is its first song, which also has the cover.
@@ -83,14 +85,15 @@ pub struct Record {
 @derive(sql.Row)
 priv struct SongRow {
     id: i64, title: str, artist: str, album: str, album_artist: str, record: str, year: Option<i64>, genres: str,
-    disc: i64, track: i64, duration_ms: i64, codec: str, path: str, heard_at: i64, loudness: i64,
+    disc: i64, track: i64, duration_ms: i64, codec: str, path: str, heard_at: i64, loudness: i64, stars: i64,
 }
 
 /// Lists the albums that `person` can hear, by the artist and the year.
 pub fn list_music(person: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error } {
     let rows = sql"""
-        SELECT s.id, s.title, s.artist, s.album, s.album_artist, s.record, s.year, s.genres, s.disc, s.track, s.duration_ms, s.codec, s.path, s.loudness, COALESCE(h.heard_at, 0) AS heard_at
+        SELECT s.id, s.title, s.artist, s.album, s.album_artist, s.record, s.year, s.genres, s.disc, s.track, s.duration_ms, s.codec, s.path, s.loudness, COALESCE(h.heard_at, 0) AS heard_at, COALESCE(r.stars, 0) AS stars
         FROM songs s JOIN heard_by b ON b.song = s.id AND b.person = $person LEFT JOIN heard h ON h.song = s.id AND h.person = $person
+        LEFT JOIN stars r ON r.person = $person AND r.work = 'song|' || lower(s.artist) || '|' || lower(s.album) || '|' || lower(s.title)
         WHERE s.missing = 0 ORDER BY s.record, s.disc, s.track, s.path
         """.query_as<SongRow>()?
     let out: Vec<Record> = []
@@ -105,7 +108,7 @@ pub fn list_music(person: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error
         if out[at].year.is_none() { out[at].year = r.year }
         for g in r.genres.split("\n") { add_genre(mut out[at].genres, g) }
         out[at].heard_at = std.num.max(out[at].heard_at, r.heard_at)
-        out[at].songs.push(Song { id: r.id, title: r.title.clone(), artist: r.artist.clone(), disc: r.disc, track: r.track, duration_ms: r.duration_ms, codec: r.codec.clone(), tv: tv_type(r.path, r.codec), loudness: r.loudness })
+        out[at].songs.push(Song { id: r.id, title: r.title.clone(), artist: r.artist.clone(), disc: r.disc, track: r.track, duration_ms: r.duration_ms, codec: r.codec.clone(), tv: tv_type(r.path, r.codec), loudness: r.loudness, stars: r.stars })
     }
     out.sort_by({ a, b =>
         let by_artist = std.text.ascii_lower_str(a.artist).cmp(std.text.ascii_lower_str(b.artist))
@@ -227,6 +230,11 @@ priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { Ree
         SONG_ROUTE => match std.text.from_utf8_lossy(req.query()) {
             "screen=tv" => playlist("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\"\n$id?parts\n"),
             // Firefox cannot play a list of parts.
+            // The app gets each song complete, thus a lossless song stays lossless and the next song comes without a pause.
+            "whole" if must_change(path, codec) => {
+                let wave: Option<http.Response> = try song_wave(path, req)
+                wave ?? playlist(song_list(path, id)?)
+            },
             "wave" => if must_change(path, codec) || song_kind(path) is .Some(.M4a | .Aiff) { song_wave(path, req)? } else { not_found() },
             q => if must_change(path, codec) || q == "parts" { playlist(song_list(path, id)?) } else { stream(path, song_type(path), req, if song_kind(path) is .Some(.Flac) { flac_start(path)? } else { 0 })? },
         },

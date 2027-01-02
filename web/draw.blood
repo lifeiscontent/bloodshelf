@@ -72,6 +72,23 @@ pub fn draw_icon(mut v: web.View<Msg>, path: str) {
     }
 }
 
+const STAR: str = "M7 .9l1.850 3.900 4.250.560-3.100 2.950.770 4.250L7 10.500l-3.770 2.060.770-4.250L.9 5.360l4.250-.560z"
+
+/// Five stars. A press on the last full star takes all of them away.
+pub fn draw_stars(now: i64, msg_of: |i64| -> Msg, mut v: web.View<Msg>) {
+    v.div(class: "stars", label: "Your rating") { v =>
+        v.attr("role", "group")
+        for n in 1..6i64 {
+            let key = "star$n"; let label = if n == now { "Take your stars away" } else if n == 1 { "Give 1 star" } else { "Give $n stars" }
+            v.el("button", key: key, class: if n <= now { "full" } else { "" }, label: label) { v =>
+                v.attr("type", "button")
+                v.on_click(msg_of(if n == now { 0 } else { n }))
+                draw_icon(mut v, STAR)
+            }
+        }
+    }
+}
+
 /// The mark is two cases on a shelf, and one that leans out.
 pub fn draw_brand(mut v: web.View<Msg>) {
     v.link("/", class: "brand", label: "Bloodshelf") { v =>

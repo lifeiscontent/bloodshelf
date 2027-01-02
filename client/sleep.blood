@@ -1,0 +1,69 @@
+/// The sleep timer. It pauses what plays after some minutes, or at the end of a film or an episode.
+///
+/// A locked phone does not run these pages. Thus `phone.m` has the same timer, and that one pauses its player.
+namespace bloodshelf_client
+
+/// `until` is the time of the pause, or 0.
+pub struct Sleep { pub until: f64 = 0.0, pub at_end: bool = false }
+
+priv const SLEEP_MINUTES: [i64; 5] = [15, 30, 45, 60, 90]
+/// A phone that slept comes back after the time of the pause. The person can have started the music again since then.
+priv const TOO_LATE: f64 = 10.0
+
+/// People who watch together also pause together, thus one of them cannot fall asleep alone.
+pub fn can_sleep(s: State) -> bool { s.together.id == 0 }
+
+/// The seconds until the pause, or 0 when there is no such time.
+pub fn sleep_in(s: State) -> f64 { if s.sleep.until > 0.0 { std.f64.max(s.sleep.until - s.now, 0.0) } else { 0.0 } }
+
+/// What the timer does now. It is empty when it is off.
+priv fn sleep_text(s: State) -> str {
+    if s.sleep.at_end { return "Stops at the end" }
+    if s.sleep.until == 0.0 { return "" }
+    let left = std.num.max((sleep_in(s) / 60.0).ceil().to_i64(), 1)
+    if left == 1 { "Stops in 1 minute" } else { "Stops in $left minutes" }
+}
+
+/// 0 minutes turn the timer off.
+priv fn set_sleep(mut s: State, minutes: i64, at_end: bool) {
+    s.sleep = Sleep { until: if minutes > 0 { s.now + minutes.to_f64() * 60.0 } else { 0.0 }, at_end }
+    s.orders.push(.Sleep)
+    if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == (Page.Form { ask: .Sleep }) { s.pages.truncate(s.pages.len() - 1) }
+    wake(mut s)
+}
+
+/// Pauses what plays when the time comes. Call it often. The result is true when the pages look different now.
+priv fn watch_sleep(mut s: State) -> bool {
+    if s.sleep.until == 0.0 || s.now < s.sleep.until { return false }
+    let late = s.now - s.sleep.until > TOO_LATE
+    s.sleep = Sleep {}
+    if late { return true }
+    if s.film.len() > 0 && s.film[0].playing {
+        s.film[0].playing = false
+        s.orders.push(.Pause)
+    }
+    if s.ear.len() > 0 && s.ear[0].playing { hush(mut s) }
+    true
+}
+
+priv fn sleep_choices(s: State, film: bool) -> Vec<Button> {
+    if !can_sleep(s) { return [] }
+    let out: Vec<Button> = [Button { text: "Off", msg: .Sleep { minutes: 0, at_end: false }, on: s.sleep.until == 0.0 && !s.sleep.at_end }]
+    for m in SLEEP_MINUTES { out.push(Button { text: "$m min", msg: .Sleep { minutes: m, at_end: false } }) }
+    if film { out.push(Button { text: "At the end", msg: .Sleep { minutes: 0, at_end: true }, on: s.sleep.at_end }) }
+    out
+}
+
+test "the timer pauses the music one time, and does nothing when it comes too late" {
+    let s = State { ear: [Listening { tunes: [], playing: true }], now: 100.0 }
+    set_sleep(mut s, 15, false)
+    s.now += 899.0
+    assert !watch_sleep(mut s) && s.ear[0].playing && sleep_text(s) == "Stops in 1 minute"
+    s.now += 2.0
+    assert watch_sleep(mut s) && !s.ear[0].playing && s.sleep.until == 0.0
+    s.ear[0].playing = true
+    assert !watch_sleep(mut s)
+    set_sleep(mut s, 15, false)
+    s.now += 30_000.0
+    assert watch_sleep(mut s) && s.ear[0].playing
+}

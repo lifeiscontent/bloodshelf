@@ -150,7 +150,22 @@ priv fn index_ogg(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadM
         codec = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0xDD, false, all)])
     }
     if s.clips.is_empty() { fail bad_reel("the file has no sound") }
-    [Strip { is_video: false, entry: codec, rate: rate.to_i64(), last: 960, size: s.size, runs: s.runs.clone(), clips: s.clips.clone() }]
+    // The last packet can have more sound than the song. The last page tells where the song ends.
+    let begun = s.clips[s.clips.len() - 1].at
+    let end = ogg_end(mut t, s.serial)?
+    let last = if end > begun && end < now { end - begun } else { now - begun }
+    [Strip { is_video: false, entry: codec, rate: rate.to_i64(), last, size: s.size, runs: s.runs.clone(), clips: s.clips.clone() }]
+}
+
+/// The number of samples in the file, from its last page.
+priv fn ogg_end(mut t: Tape, serial: u64) -> i64 needs { remux.Source } fails { BadMedia } {
+    let at = t.size.saturating_sub(65_536 * 2)
+    let end: i64 = 0
+    while ogg_page(mut t, at)? is .Some(p) {
+        at = p.next
+        if p.serial == serial { end = std.num.max(end, p.granule) }
+    }
+    end
 }
 
 /// Reads the tags and the length of an Ogg file, without its sound.
@@ -165,13 +180,7 @@ priv fn ogg_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } 
         .Vorbis => (le(s.heads[0], 12, 4), 0),
         .Flac => (s.heads[0][27].to_u64() << 12 | s.heads[0][28].to_u64() << 4 | s.heads[0][29].to_u64() >> 4, 0),
     }
-    // The last page tells the number of samples in the file.
-    let at = t.size.saturating_sub(65_536 * 2)
-    let end: i64 = 0
-    while ogg_page(mut t, at)? is .Some(p) {
-        at = p.next
-        if p.serial == s.serial { end = std.num.max(end, p.granule) }
-    }
+    let end = ogg_end(mut t, s.serial)?
     if rate > 0 { out.duration_ms = (end.to_u64().saturating_sub(early).to_f64() * 1000.0 / rate.to_f64()).to_i64() }
     out
 }
@@ -238,44 +247,58 @@ priv fn wave_head(rate: u64, size: u64) -> Vec<u8> {
     d
 }
 
-/// An answer has at most this time of a song, in seconds. A player asks again for more.
-priv const WAVE_PART: u64 = 10
+/// The sound of the WAV file of a song.
+priv struct WholeSong { track: u64, full: u64, step: u64, head: Vec<u8>, size: u64 }
 
-/// Gives the song as a WAV file for a browser that cannot play its parts. The file does not exist: the server knows its size
-/// before, and decodes only the bytes that the browser asks for. Thus the browser can jump, and a lossless song stays lossless.
-priv fn song_wave(path: str, req: http.Request) -> http.Response needs { Reels, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+priv fn whole_song(media: remux.Media) -> WholeSong needs { Reels, remux.Source } fails { BadMedia, remux.Error } {
+    let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && (can_convert(t) || sound_codec(t) is .Some(.Alac)) }) else { fail bad_sound("the server cannot decode it") }
+    let full = sound_rate(media, track)?
+    let step = thinner(full)
+    let sound = (song_length(media) * (full / step).to_f64()).round().to_u64() * 4
+    if sound > 0xffff_0000 { fail bad_sound("the song is too long for a WAV file") }
+    let head = wave_head(full / step, sound)
+    let size = head.len() + sound
+    WholeSong { track, full, step, head, size }
+}
+
+/// Decodes the bytes from `from` to `end` of the WAV file of a song.
+priv fn wave_bytes(path: str, from: u64, end: u64) -> Vec<u8> needs { Reels, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
     provide { Film(path) } {
         try {
             let media = remux.open()?
-            let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && (can_convert(t) || sound_codec(t) is .Some(.Alac)) }) else { return not_found() }
-            let full = sound_rate(media, track)?
-            let step = thinner(full)
-            let rate = full / step
-            let sound = (song_length(media) * rate.to_f64()).round().to_u64() * 4
-            if sound > 0xffff_0000 { fail bad_sound("the song is too long for a WAV file") }
-            let head = wave_head(rate, sound)
-            let (start, size) = (head.len(), head.len() + sound)
-            if req.head.method is .Head { return http.Response { status: 200, content_type: "audio/wav", headers: "", body: .SizedEmpty(size) }.with_header("Accept-Ranges", "bytes") }
-            let (from, end) = match http.parse_byte_range(req.header("range") ?? "bytes=0-", size) {
-                .Satisfied(r) => (r.start, std.num.min(r.end, r.start + rate * 4 * WAVE_PART)),
-                _ => return http.Response.error_json(416, "bad_range", "The range is after the end of the file.").with_header("Content-Range", "bytes */$size"),
-            }
+            let w = whole_song(media)?
+            let start = w.head.len()
             let bytes: Vec<u8> = []
-            if from < start { bytes.push_bytes(head[from..std.num.min(end, start)]) }
+            if from < start { bytes.push_bytes(w.head[from..std.num.min(end, start)]) }
             if end > start {
                 let first = from.saturating_sub(start) / 4
                 let last = (end - start + 3) / 4
-                let fold = step.to_i64()
-                let more = if step > 1 { (THIN_WIDTH * step).to_i64() } else { 0 }
-                let pcm = decode_sound(media, track, opus_early(media.tracks[track]), full, first.to_i64() * fold - more, last.to_i64() * fold + more)?
-                if step > 1 { pcm = thin_sound(pcm, step, 2) }
+                let fold = w.step.to_i64()
+                let more = if w.step > 1 { (THIN_WIDTH * w.step).to_i64() } else { 0 }
+                let pcm = decode_sound(media, w.track, opus_early(media.tracks[w.track]), w.full, first.to_i64() * fold - more, last.to_i64() * fold + more)?
+                if w.step > 1 { pcm = thin_sound(pcm, w.step, 2) }
                 let skip = from.saturating_sub(start) - first * 4
                 bytes.push_bytes(pcm[skip..skip + end - std.num.max(from, start)])
             }
-            http.Response.bytes(206, bytes).with_header("Content-Type", "audio/wav").with_header("Accept-Ranges", "bytes").with_header("Content-Range", "bytes $from-${end - 1}/$size")
+            bytes
         } catch {
             BadMedia { reason } => fail BadMedia { reason: reason.clone() },
             e => fail bad(e),
         }
     }
+}
+
+/// Gives the song as a WAV file, for a browser that cannot play its parts and for the apps. The file does not exist: the
+/// server knows its size before, and decodes only the bytes that the player asks for. Thus the player can jump, and a
+/// lossless song stays lossless.
+priv fn song_wave(path: str, req: http.Request) -> http.Response needs { Reels, Files, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    let size = provide { Film(path) } { try { whole_song(remux.open()?)?.size } catch { BadMedia { reason } => fail BadMedia { reason: reason.clone() }, e => fail bad(e) } }
+    if req.head.method is .Head { return http.Response { status: 200, content_type: "audio/wav", headers: "", body: .SizedEmpty(size) }.with_header("Accept-Ranges", "bytes") }
+    let (from, end) = match http.parse_byte_range(req.header("range") ?? "bytes=0-", size) {
+        .Satisfied(r) => (r.start, r.end),
+        _ => return http.Response.error_json(416, "bad_range", "The range is after the end of the file.").with_header("Content-Range", "bytes */$size"),
+    }
+    let small = end - from <= PIECE * 2
+    let res = http.Response.bytes(206, if small { wave_bytes(path, from, end)? } else { [] }).with_header("Content-Type", "audio/wav").with_header("Accept-Ranges", "bytes").with_header("Content-Range", "bytes $from-${end - 1}/$size")
+    if small { res } else { res.with_header(PART_HEADER, "${Files.start(path, true, from, end)}") }
 }

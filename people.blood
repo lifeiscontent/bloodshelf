@@ -50,6 +50,7 @@ pub fn remove_person(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM heard WHERE person = $id".exec()?
     drop_playlists(id)?
     let _ = sql"DELETE FROM later WHERE person = $id".exec()?
+    let _ = sql"DELETE FROM stars WHERE person = $id".exec()?
     let _ = sql"DELETE FROM tv_loved WHERE person = $id".exec()?
     let _ = sql"DELETE FROM invites WHERE person = $id".exec()?
     let _ = sql"DELETE FROM waiting WHERE person = $id".exec()?

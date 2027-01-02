@@ -161,7 +161,7 @@ priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from:
             let place = at + n.to_i64() - from
             if place < 0 || place >= to - from { continue }
             for side in 0..sides {
-                let level = std.f64.clamp(sound[n * sides + side].to_f64() * 32767.0, -32768.0, 32767.0)
+                let level = std.f64.clamp(sound[n * sides + side].to_f64() * 32768.0, -32768.0, 32767.0)
                 let bits = (level.to_i64() & 0xFFFF).to_u64()
                 let spot = (place.to_u64() * sides + side) * 2
                 out[spot] = (bits & 0xFF).to_u8()

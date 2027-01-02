@@ -14,6 +14,8 @@ pub struct Song {
     pub tv: str = "audio/mpeg",
     /// How loud the song is, in hundredths of LUFS. 0 is not known.
     pub loudness: i64 = 0,
+    /// The stars that the person gave to it, or 0.
+    pub stars: i64 = 0,
 }
 
 /// One album. `id` is its first song, which also has the cover.
@@ -93,11 +95,17 @@ priv fn following(s: State) -> Option<u64> { if s.again == .One && s.ear.len() >
 /// The song that comes when this one is at its end.
 pub fn tune_next(s: State) -> Option<Tune> { if following(s) is .Some(n) { .Some(s.ear[0].tunes[n].clone()) } else { .None } }
 
+/// The address of the sound of a song. At home, the app gets each song complete, thus a lossless song stays lossless. Away
+/// from home, a song that the server must convert comes as small parts.
+pub fn song_address(to: Server, t: Tune) -> str { "${to.at()}/music/${t.song.id}${song_form(to)}" }
+pub fn song_form(to: Server) -> str { if to.via.is_empty() { "?whole" } else { "" } }
+
 priv fn tune_length(t: Tune) -> f64 { t.song.duration_ms.to_f64() / 1000.0 }
 
 /// The page that shows what plays is open, thus the bar at the bottom is not necessary.
 priv fn is_listening(s: State) -> bool { s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Listening }
 
+priv const LOW: f32 = 620.0
 priv fn strip_height(size: ui.Size) -> f32 { if is_phone(size) { 60.0 } else { 68.0 } }
 
 /// The space at the bottom of a page for the phone and for the bar with the music.
@@ -358,10 +366,12 @@ priv fn draw_music(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 if s.music.len() > 0 && !phone { button_as(mut v, "mix", "shuffle", "Shuffle all", .Other, .Hug, if phone || s.touch { 40.0 } else { 34.0 }, .Listen { id: 0, n: 0, mix: true }) }
+                if !phone && has_favourites(s) { button_as(mut v, "favourites", "star.fill", "Your favourites", .Other, .Hug, if s.touch { 40.0 } else { 34.0 }, .Favourites) }
                 if s.music_genres.len() > 1 && !phone { music_genre_button(mut v, s, .Hug) }
             }
             if phone && s.music.len() > 0 { v.row("menus", ui.Box { gap: 8.0 }) { mut v =>
                 button_as(mut v, "mix", "shuffle", "Shuffle all", .Other, .Fill, 40.0, .Listen { id: 0, n: 0, mix: true })
+                if has_favourites(s) { icon_button(mut v, "favourites", "Your favourites", "star.fill", 40.0, LIFT, .Favourites) }
                 if s.music_genres.len() > 1 { music_genre_button(mut v, s, .Fill) }
             } }
         }
@@ -596,7 +606,7 @@ priv fn draw_listening(mut v: ui.View<Msg>, s: State, size: ui.Size) {
         }
     } else {
         let high = size.h - s.over - BAR - s.under
-        let big = std.f32.clamp(std.f32.min(high - (if can_cast(s) { 340.0 } else { 260.0 }), size.w * 0.38), 160.0, 480.0)
+        let big = std.f32.clamp(std.f32.min(high - (if can_cast(s) { 340.0 } else { 260.0 }) - (if size.h >= LOW { 32.0 } else { 0.0 }), size.w * 0.38), 160.0, 480.0)
         let list = std.f32.min(size.w - side * 2.0 - big - 56.0, 460.0)
         v.row("listening", ui.Box { align: .Center, justify: .Center, gap: 56.0, pad: insets(side, s.over + BAR, side, s.under), ..ui.Box.fill() }) { mut v =>
             v.col("now", ui.Box { w: .Fixed { pt: big } }) { mut v => now_playing(mut v, s, t, big, big, false) }
@@ -638,7 +648,11 @@ priv fn now_playing(mut v: ui.View<Msg>, s: State, t: Tune, big: f32, wide: f32,
         line_of(mut v, "artist", if s.ear[0].trouble.len() > 0 { s.ear[0].trouble } else if t.artist.is_empty() { t.album } else { t.artist }, wide, face(MEDIUM, T_GROUP), TEXT)
         if t.artist.len() > 0 { line_of(mut v, "title", t.album, wide, face(REGULAR, T_LABEL), QUIET) }
     }
-    v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 14.0 } else { 8.0 } })
+    // A low window has no space for the stars.
+    if !s.away && (phone || s.size.h >= LOW) {
+        v.row("rating", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 6.0, 0.0, 0.0) }) { mut v => draw_stars(mut v, t.song.stars, if phone || s.touch { 42.0 } else { 30.0 }, { n => .SongStars { id: t.song.id, stars: n } }) }
+    }
+    v.spacer("space-2", .Fixed { pt: 1.0 }, .Fixed { pt: if phone { 8.0 } else { 4.0 } })
     play_keys(mut v, s, t, wide, phone)
     let words = phone && words_of_song(s).len() > 0
     let cast = can_cast(s) && !casts_music(s)
@@ -655,7 +669,16 @@ priv fn play_keys(mut v: ui.View<Msg>, s: State, t: Tune, wide: f32, phone: bool
     song_line(mut v, s, wide, if phone { 36.0 } else { 26.0 })
     v.row("times", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
         clock(mut v, "from", s.ear[0].position, .Start)
-        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.row("sleep-place", ui.Box { w: .Fill, h: .Fixed { pt: if phone { 36.0 } else { 26.0 } }, justify: .Center }) { mut v =>
+            let on = sleep_text(s)
+            let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
+            v.row("sleep", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+                v.on_click(.Ask { ask: .Sleep })
+                v.describe_label(if on.is_empty() { "Sleep timer" } else { on })
+                icon(mut v, if on.is_empty() { "moon" } else { "moon.fill" }, 14.0, if on.is_empty() { QUIET } else { PINK })
+                if on.len() > 0 { write(mut v, "text", on, face(MEDIUM, T_NOTE), TEXT) }
+            }
+        }
         clock(mut v, "to", tune_length(t), .End)
     }
     v.row("keys", ui.Box { w: .Fixed { pt: wide }, align: .Center, justify: .Center, gap: if phone { 12.0 } else { 8.0 }, pad: insets(0.0, if phone { 12.0 } else { 4.0 }, 0.0, 0.0) }) { mut v =>

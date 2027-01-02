@@ -34,24 +34,26 @@ priv fn set_speed(mut s: State, percent: u64) {
     wake(mut s)
 }
 
-/// The speeds in one row below the other choices.
-priv fn speeds(mut v: ui.View<Msg>, now: u64) {
-    v.col("speeds", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-        panel_title(mut v, "Speed")
+/// Short choices in one row below the other ones.
+priv fn short_choices(mut v: ui.View<Msg>, key: str, title: str, all: [Button]) {
+    v.col(key, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+        panel_title(mut v, title)
         v.row("row", ui.Box { w: .Hug, gap: 4.0, pad: insets(19.0, 0.0, 0.0, 0.0) }) { mut v =>
-            for n in 0..SPEEDS.len() {
-                let (percent, on) = (SPEEDS[n], SPEEDS[n] == now)
-                let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL2) })
-                let name = speed_name(percent)
-                v.row_at("speed", n, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
-                    v.on_click(.Speed { percent })
-                    v.describe_label(name)
-                    write(mut v, "name", name, face(if on { BOLD } else { MEDIUM }, 14.0), if on { INK } else { TEXT })
+            for n in 0..all.len() {
+                let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(if all[n].on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL2) })
+                v.row_at("choice", n, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+                    v.on_click(all[n].msg.clone())
+                    v.describe_label(all[n].text)
+                    write(mut v, "name", all[n].text, face(if all[n].on { BOLD } else { MEDIUM }, 14.0), if all[n].on { INK } else { TEXT })
                 }
             }
         }
     }
 }
+
+priv fn speeds(mut v: ui.View<Msg>, now: u64) { short_choices(mut v, "speeds", "Speed", [Button { text: speed_name(p), msg: .Speed { percent: p }, on: p == now } for p in SPEEDS]) }
+
+priv fn sleeps(mut v: ui.View<Msg>, all: [Button], rest: str) { short_choices(mut v, "sleeps", if rest.is_empty() { "Sleep timer" } else { rest }, all) }
 
 test "The speed goes up and down in its list and stops at the ends" {
     assert speed_by(100, 1) == 125

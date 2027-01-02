@@ -24,6 +24,8 @@ extern service Phone {
     fn queue(lines: [u8], at: u64) = "media_phone_queue"
     /// Gives the song that plays its volume from the last queue.
     fn even() = "media_phone_even"
+    /// Pauses what plays after this time, also on a locked phone. 0 ends the timer.
+    fn sleep(after_ms: i64) = "media_phone_sleep"
     /// 0 is no repeat, 1 repeats all songs, and 2 repeats one song.
     fn again(how: u32) = "media_phone_again"
     /// Gets a file for a download, also while the app sleeps. It does nothing when the phone gets this file already.
@@ -261,7 +263,7 @@ priv fn show_words(mut a: App) needs { Phone } {
 priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
     match o {
         .Hear => {
-            Phone.listen(song_lines(a.s), a.s.ear[0].at, std.bytes.of_str(a.line.to.at()), std.bytes.of_str(a.line.to.cookie))
+            Phone.listen(song_lines(a.s, a.line.to), a.s.ear[0].at, std.bytes.of_str(a.line.to.at()), std.bytes.of_str(a.line.to.cookie))
         },
         .HearOn => Phone.hush(true, -1),
         .HearOff => Phone.hush(false, -1),
@@ -269,21 +271,22 @@ priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
         .Silence => Phone.silence(),
         .Even => {
             if a.s.ear.len() > 0 {
-                Phone.queue(song_lines(a.s), a.s.ear[0].at)
+                Phone.queue(song_lines(a.s, a.line.to), a.s.ear[0].at)
                 Phone.even()
             }
         },
-        .Queue => { if a.s.ear.len() > 0 { Phone.queue(song_lines(a.s), a.s.ear[0].at) } },
+        .Queue => { if a.s.ear.len() > 0 { Phone.queue(song_lines(a.s, a.line.to), a.s.ear[0].at) } },
+        .Sleep => Phone.sleep((bloodshelf_client.sleep_in(a.s) * 1000.0).to_i64()),
         .Again => Phone.again(match a.s.again { .No => 0, .All => 1, .One => 2 }),
         _ => {},
     }
 }
 
-priv fn song_lines(s: bloodshelf_client.State) -> Vec<u8> {
+priv fn song_lines(s: bloodshelf_client.State, to: bloodshelf_client.Server) -> Vec<u8> {
     let text = ""
     for n in 0..s.ear[0].tunes.len() {
         let t = s.ear[0].tunes[n]
-        text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\t${bloodshelf_client.volume_at(s, n)}\n")
+        text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\t${bloodshelf_client.volume_at(s, n)}\t${bloodshelf_client.song_form(to)}\n")
     }
     std.bytes.of_str(text)
 }

@@ -263,6 +263,10 @@ pub fn film_over(mut s: State, mut l: Line) {
         if s.together.id != 0 { tell(mut s, "film", 0.0, i.id) } else { start(mut s, i.id, true) }
         return
     }
+    if s.sleep.at_end {
+        s.sleep = Sleep {}
+        return
+    }
     if s.queue.is_empty() || s.together.id != 0 || s.queue_at >= s.queue.len() || main_id(s.home, s.queue[s.queue_at]) != main_id(s.home, s.film[0].item.id) {
         let id = s.film[0].item.id
         if s.away {

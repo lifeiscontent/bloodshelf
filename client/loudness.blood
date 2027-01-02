@@ -36,7 +36,6 @@ pub fn volume_at(s: State, n: u64) -> f32 {
 }
 
 pub fn volume_now(s: State) -> f32 { if s.ear.is_empty() { 1.0 } else { volume_at(s, s.ear[0].at) } }
-pub fn volume_next(s: State) -> f32 { if following(s) is .Some(n) { volume_at(s, n) } else { 1.0 } }
 
 priv fn loudness_row(s: State) -> Row {
     Row {

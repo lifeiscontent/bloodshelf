@@ -24,9 +24,9 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "NSString", "NSURL", "NSNumber", "NSDictionary", "NSHTTPCookie", "AVURLAsset", "AVPlayer", "AVPlayerItem", "AVPlayerItemVideoOutput",
+            "NSString", "NSURL", "NSNumber", "NSDictionary", "NSHTTPCookie", "AVURLAsset", "AVPlayer", "AVQueuePlayer", "AVPlayerItem", "AVPlayerItemVideoOutput",
             "stringWithUTF8String:", "URLWithString:", "numberWithUnsignedInt:", "dictionaryWithObject:forKey:",
-            "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "asset", "mediaSelectionGroupForMediaCharacteristic:", "options", "count", "objectAtIndex:", "selectMediaOption:inMediaSelectionGroup:", "setPreferredMaximumResolution:", "addOutput:", "playerWithPlayerItem:",
+            "alloc", "initWithPixelBufferAttributes:", "cookiesWithResponseHeaderFields:forURL:", "URLAssetWithURL:options:", "playerItemWithAsset:", "asset", "mediaSelectionGroupForMediaCharacteristic:", "options", "count", "objectAtIndex:", "selectMediaOption:inMediaSelectionGroup:", "setPreferredMaximumResolution:", "addOutput:", "playerWithPlayerItem:", "items", "insertItem:afterItem:", "removeItem:",
             "play", "pause", "rate", "setRate:", "setDefaultRate:", "timeControlStatus", "isPlaybackLikelyToKeepUp", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:", "seekableTimeRanges", "CMTimeRangeValue", "currentDate", "timeIntervalSince1970",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
             "dictionary", "VTPixelRotationSessionCreate", "VTSessionSetProperty", "VTPixelRotationSessionRotateImage", "VTPixelRotationSessionInvalidate", "CFRelease", "CVPixelBufferCreate", "CVBufferPropagateAttachments",

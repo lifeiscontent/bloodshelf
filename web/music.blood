@@ -2,7 +2,7 @@
 namespace bloodshelf_web
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Song { pub id: i64, pub title: str, pub artist: str, pub disc: i64, pub track: i64, pub duration_ms: i64, pub codec: str, pub tv: str = "" }
+pub struct Song { pub id: i64, pub title: str, pub artist: str, pub disc: i64, pub track: i64, pub duration_ms: i64, pub codec: str, pub tv: str = "", pub stars: i64 = 0 }
 
 /// One album. `id` is its first song, which also has the cover. See `Record` in `music.blood` of the server.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -168,6 +168,7 @@ pub fn draw_strip(s: State, mut v: web.View<Msg>) {
                 v.span(class: "facts") { v => v.text(now.by) }
             }
         }
+        draw_stars(x.stars, { n => .SongStars { song: x.id, stars: n } }, mut v)
         for side in [(-1i64, "Previous song", BEFORE), (1, "Next song", NEXT)] {
             v.el("button", key: side.1, class: "step", label: side.1) { v =>
                 v.attr("type", "button")

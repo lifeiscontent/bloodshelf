@@ -34,6 +34,8 @@ pub struct Item {
     pub part: i64 = 0,
     /// The length of the parts after this one.
     pub after_ms: i64 = 0,
+    /// The stars that the person gave to the film or the show, or 0.
+    pub stars: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show, web.Wire)
@@ -210,9 +212,9 @@ pub struct Props {
 }
 
 @derive(Copy, Eq, Show, web.Wire)
-pub enum Order { Name, Added, Year, Rating }
+pub enum Order { Name, Added, Year, Rating, Stars }
 
-pub const ORDERS: [(Order, str); 4] = [(Order.Name, "Name"), (Order.Added, "Just added"), (Order.Year, "Newest"), (Order.Rating, "Best rated")]
+pub const ORDERS: [(Order, str); 5] = [(Order.Name, "Name"), (Order.Added, "Just added"), (Order.Year, "Newest"), (Order.Rating, "Best rated"), (Order.Stars, "Your rating")]
 
 pub fn order_of(name: str) -> Order { for o in ORDERS { if o.1 == name { return o.0 } }; .Name }
 
@@ -294,6 +296,7 @@ pub enum Job {
     Sung { id: i64 }
     /// A title is on the list for later, or not any more.
     Saved { yes: bool }
+    Starred
     /// The new order of a playlist is saved.
     Arranged { id: i64 }
     /// Something is in a playlist now.
@@ -473,6 +476,7 @@ pub fn sort_works(mut works: Vec<Work>, order: Order) {
             .Added => newest(b).cmp(newest(a)),
             .Year => (b.first.year ?? 0).cmp(a.first.year ?? 0),
             .Rating => ((b.first.rating * 10.0).to_i64()).cmp((a.first.rating * 10.0).to_i64()),
+            .Stars => b.first.stars.cmp(a.first.stars),
         }
         if first is .Equal { by_name } else { first }
     })

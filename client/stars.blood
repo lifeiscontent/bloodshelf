@@ -1,0 +1,69 @@
+/// The stars that the person gives to a film, a show or a song, from 1 to 5. 0 is no stars.
+namespace bloodshelf_client
+
+/// The button for the favourites plays the songs with this many stars or more.
+priv const FAVOURITE: i64 = 4
+
+priv fn is_same_work(a: Item, b: Item) -> bool {
+    a.season.is_some() == b.season.is_some() && a.title.lower() == b.title.lower() && (a.season.is_some() || a.year == b.year)
+}
+
+/// Shows the new stars at once. The server gets them after that.
+pub fn give_stars(mut s: State, id: i64, stars: i64) {
+    let .Some(i) = find_item(s.home, id) else { return }
+    for n in 0..s.home.films.len() { if is_same_work(s.home.films[n], i) { s.home.films[n].stars = stars } }
+    for n in 0..s.home.versions.len() { if is_same_work(s.home.versions[n], i) { s.home.versions[n].stars = stars } }
+    for n in 0..s.home.shows.len() {
+        for e in 0..s.home.shows[n].episodes.len() { if is_same_work(s.home.shows[n].episodes[e], i) { s.home.shows[n].episodes[e].stars = stars } }
+    }
+    s.deeds.push(.Stars { song: false, id, stars })
+    s.orders.push(.Deeds)
+}
+
+pub fn give_song_stars(mut s: State, id: i64, stars: i64) {
+    for n in 0..s.music.len() { for x in 0..s.music[n].songs.len() { if s.music[n].songs[x].id == id { s.music[n].songs[x].stars = stars } } }
+    for e in 0..s.ear.len() {
+        for n in 0..s.ear[e].tunes.len() { if s.ear[e].tunes[n].song.id == id { s.ear[e].tunes[n].song.stars = stars } }
+        for n in 0..s.ear[e].plain.len() { if s.ear[e].plain[n].song.id == id { s.ear[e].plain[n].song.stars = stars } }
+    }
+    s.deeds.push(.Stars { song: true, id, stars })
+    s.orders.push(.Deeds)
+}
+
+priv fn has_favourites(s: State) -> bool { s.records.any({ n => s.music[n].songs.any({ x => x.stars >= FAVOURITE }) }) }
+
+/// Mixes the favourite songs of the albums on the page of the music.
+priv fn play_favourites(mut s: State) {
+    let tunes: Vec<Tune> = []
+    for n in s.records.clone() { for t in move queue_of(s.music[n]) { if t.song.stars >= FAVOURITE { tunes.push(move t) } } }
+    play_tunes(mut s, move tunes, 0, true)
+}
+
+/// Five stars. A press on the last full star takes all of them away.
+priv fn draw_stars(mut v: ui.View<Msg>, now: i64, size: f32, msg_of: |i64| -> Msg) {
+    v.row("stars", ui.Box { w: .Hug, h: .Fixed { pt: size }, align: .Center }) { mut v =>
+        for n in 1..6i64 {
+            let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: R_SMALL, bg: .Some(CLEAR), hover_bg: .Some(VEIL2), pressed_bg: .Some(VEIL2) })
+            v.row_at("star", n.to_u64(), ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(msg_of(if n == now { 0 } else { n }))
+                v.describe_label(if n == now { "Take your stars away" } else if n == 1 { "Give 1 star" } else { "Give $n stars" })
+                icon(mut v, if n <= now { "star.fill" } else { "star" }, size * 0.44, if n <= now { PINK } else { QUIET })
+            }
+        }
+    }
+}
+
+test "the new stars of a show are on all its episodes, and the favourites play only good songs" {
+    let s = State {}
+    let show: Vec<Item> = [Item { season: .Some(1), ..film_for_test(1, "Harbour", "", 2020) }, Item { season: .Some(1), ..film_for_test(2, "Harbour", "", 2020) }]
+    s.home = Home { films: [film_for_test(3, "Harbour", "", 2020)], shows: [Series { title: "Harbour", episodes: move show }] }
+    give_stars(mut s, 2, 4)
+    assert [e.stars for e in s.home.shows[0].episodes] == [4i64, 4] && s.home.films[0].stars == 0 && s.deeds.len() == 1
+
+    take_music(mut s, [record_for_test(1, "Glass", ["Vial", "Ember"]), record_for_test(5, "Tin", ["Tide"])])
+    assert !has_favourites(s)
+    give_song_stars(mut s, 2, 5)
+    give_song_stars(mut s, 5, 3)
+    play_favourites(mut s)
+    assert [t.song.title.clone() for t in s.ear[0].tunes] == ["Ember"]
+}

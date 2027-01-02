@@ -7,7 +7,7 @@ namespace bloodshelf_client
 pub enum Group { All, Shows, Films, Collection { name: str }, Actor { name: str }, Search { text: str } }
 
 @derive(Copy, Eq, Show)
-pub enum Sort { Name, Added, Year, Rating }
+pub enum Sort { Name, Added, Year, Rating, Stars }
 
 /// A page that shows many works.
 @derive(Eq, Show)
@@ -32,6 +32,8 @@ pub struct Work {
     pub collection: str,
     pub year: i64,
     pub rating: f64,
+    /// The stars that the person gave.
+    pub stars: i64,
     /// How much of it the person watched, from 0 to 1.
     pub level: f32,
 }
@@ -58,7 +60,7 @@ pub fn works_of(h: Home) -> Vec<Work> {
 priv fn work_from(i: Item, name: str, show: bool, move ids: Vec<i64>, level: f32) -> Work {
     let added: i64 = 0
     for id in ids { added = std.num.max(added, id) }
-    Work { id: i.id, name: name.clone(), show, series: i.season.is_some(), finished: if show { level >= 1.0 } else { i.finished }, length_ms: i.duration_ms, ids: move ids, added, genres: genres_of(i), collection: i.collection.clone(), year: i.year ?? 0, rating: i.rating, level }
+    Work { id: i.id, name: name.clone(), show, series: i.season.is_some(), finished: if show { level >= 1.0 } else { i.finished }, length_ms: i.duration_ms, ids: move ids, added, genres: genres_of(i), collection: i.collection.clone(), year: i.year ?? 0, rating: i.rating, stars: i.stars, level }
 }
 
 pub fn genres_of(i: Item) -> Vec<str> { if i.genres.is_empty() { [] } else { [g.clone() for g in i.genres.split(", ")] } }
@@ -71,6 +73,7 @@ pub fn sort_works(mut works: Vec<Work>, by: Sort) {
         .Added => works.sort_by({ a, b => b.added.cmp(a.added) }),
         .Year => works.sort_by({ a, b => b.year.cmp(a.year) }),
         .Rating => works.sort_by({ a, b => (b.rating * 1000.0).to_i64().cmp((a.rating * 1000.0).to_i64()) }),
+        .Stars => works.sort_by({ a, b => b.stars.cmp(a.stars) }),
     }
 }
 

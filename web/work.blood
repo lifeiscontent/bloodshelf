@@ -52,6 +52,8 @@ pub enum Msg {
     MovePart { at: u64, by: i64 }
     /// Saves a film or a show for later, or takes it off that list.
     Later { item: i64, yes: bool }
+    Stars { item: i64, stars: i64 }
+    SongStars { song: i64, stars: i64 }
     /// Looks for subtitles in this language.
     FindWords(str)
     TakeWords { item: i64, id: i64, sounds: bool }
@@ -130,6 +132,9 @@ priv struct Found { code: str, name: str }
 
 @derive(std.Json, Copy)
 priv struct Chosen { id: i64 }
+
+@derive(std.Json, Copy)
+priv struct NewStars { stars: i64 }
 
 @derive(std.Json)
 priv struct Problem { message: str, code: str = "" }
@@ -481,6 +486,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if s.route is .Playlist(id) && find_playlist(s, id) is .Some(l) { s.sent = l.parts.clone() }
         },
         .Later { item, yes } => send(mut s, mut c, .Saved { yes }, if yes { web.Request.put_json("/api/items/$item/later", Chosen { id: item }) } else { web.Request.delete("/api/items/$item/later") }),
+        .Stars { item, stars } => send(mut s, mut c, .Starred, web.Request.put_json("/api/items/$item/stars", NewStars { stars })),
+        .SongStars { song, stars } => send(mut s, mut c, .Starred, web.Request.put_json("/api/music/$song/stars", NewStars { stars })),
         .MovePart { at, by } => if s.route is .Playlist(id) {
             move_part(mut s, id, at, by)
             // The focus goes with the part, thus the same key moves it again.
@@ -729,6 +736,10 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         .Saved { yes } => {
             s.told = if yes { "Saved for later." } else { "Not saved for later any more." }
             send(mut s, mut c, .Home, web.Request.get("/api/home"))
+        },
+        .Starred => {
+            send(mut s, mut c, .Home, web.Request.get("/api/home"))
+            send(mut s, mut c, .Music, web.Request.get("/api/music"))
         },
         .Arranged { id } => save_order(mut s, mut c, id),
         .Kept => {

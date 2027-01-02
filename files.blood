@@ -4,31 +4,38 @@ namespace bloodshelf
 
 /// The largest piece that waits for the network.
 priv const PIECE: u64 = 65_536
+/// The sound that the server decodes at once. It is large, because a lossless format has large blocks, and the server
+/// decodes the first block again each time.
+priv const SOUND_PIECE: u64 = 1_048_576
 /// `MediaServer` puts the number of the open part here. The client does not see it.
 priv const PART_HEADER: str = "Bloodshelf-Part"
 
-/// A part of a file that a client reads now.
-priv struct Part { id: u64, path: str, at: u64, end: u64, request: u64 }
+/// A part of a file that a client reads now. With `sound`, it is a part of the WAV file of a song. See `song_wave`.
+/// `ready` is its decoded sound before the byte `until`.
+priv struct Part { id: u64, path: str, sound: bool, at: u64, end: u64, request: u64, ready: Vec<u8> = [], until: u64 = 0 }
+
+/// What the next answer needs: the bytes from `from` to `end`. `ready` is empty when the server must read or decode them.
+priv struct NextPiece { path: str, sound: bool, from: u64, end: u64, last: u64, ready: Vec<u8> }
 
 @derive(std.Default)
 priv struct Parts { last: u64, all: Vec<Part> }
 
 pub service Files {
     /// Opens a part of the file at `path`. The result is its number.
-    priv fn start(path: str, from: u64, end: u64) -> u64;
+    priv fn start(path: str, sound: bool, from: u64, end: u64) -> u64;
     /// Connects the part with its request, thus `stop` finds it.
     priv fn belongs(id: u64, request: u64);
     priv fn next(id: u64, mut out: std.bytes.Bytes) -> http.PullStep;
     priv fn stop(request: u64);
 }
 
-pub layer FilesLive: Files needs { std.sys.Fs } {
+pub layer FilesLive: Files needs { std.sys.Fs, Reels } {
     let parts: std.sync.Shared<std.sync.Mutex<Parts>> = std.sync.Shared.new_mutex<Parts>(Parts { last: 0, all: [] })
 
-    fn start(path: str, from: u64, end: u64) -> u64 {
+    fn start(path: str, sound: bool, from: u64, end: u64) -> u64 {
         std.sync.Shared.with_mutex(parts, { mut p =>
             p.last += 1
-            p.all.push(Part { id: p.last, path: path.clone(), at: from, end, request: 0 })
+            p.all.push(Part { id: p.last, path: path.clone(), sound, at: from, end, request: 0 })
             p.last
         })
     }
@@ -36,17 +43,32 @@ pub layer FilesLive: Files needs { std.sys.Fs } {
     fn belongs(id: u64, request: u64) { std.sync.Shared.with_mutex(parts, { mut p => for n in 0..p.all.len() { if p.all[n].id == id { p.all[n].request = request } } }) }
 
     fn next(id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
-        let found: Option<(str, u64, u64)> = std.sync.Shared.with_mutex(parts, { mut p =>
+        let found: Option<NextPiece> = std.sync.Shared.with_mutex(parts, { mut p =>
             let n: Option<u64> = p.all.find_index({ x => x.id == id })
             let .Some(at) = n else { return .None }
-            let (from, end) = (p.all[at].at, std.num.min(p.all[at].at + PIECE, p.all[at].end))
+            let from = p.all[at].at
+            let end = std.num.min(from + PIECE, p.all[at].end)
             p.all[at].at = end
-            .Some((p.all[at].path.clone(), from, end))
+            let ready: Vec<u8> = []
+            if p.all[at].sound && end <= p.all[at].until {
+                let start = p.all[at].until - p.all[at].ready.len()
+                ready.push_bytes(p.all[at].ready[from - start..end - start])
+            }
+            .Some(NextPiece { path: p.all[at].path.clone(), sound: p.all[at].sound, from, end, last: p.all[at].end, ready: move ready })
         })
-        let .Some(piece) = found else { return .Abort }
-        if piece.1 == piece.2 { return .Done }
-        let done: Option<()> = try read_piece(piece.0, piece.1, piece.2 - piece.1, mut out)
-        if done.is_some() { .More } else { .Abort }
+        let .Some(a) = move found else { return .Abort }
+        if a.from == a.end { return .Done }
+        if a.ready.len() > 0 { out.push_bytes(a.ready); return .More }
+        if !a.sound {
+            let done: Option<()> = try read_piece(a.path, a.from, a.end - a.from, mut out)
+            return if done.is_some() { .More } else { .Abort }
+        }
+        let until = std.num.min(a.from + SOUND_PIECE, a.last)
+        let made: Option<Vec<u8>> = try wave_bytes(a.path, a.from, until)
+        let .Some(bytes) = move made else { return .Abort }
+        out.push_bytes(bytes[0..a.end - a.from])
+        std.sync.Shared.with_mutex(parts, { mut p => for n in 0..p.all.len() { if p.all[n].id == id { p.all[n].ready = bytes.clone(); p.all[n].until = until } } })
+        .More
     }
 
     fn stop(request: u64) { std.sync.Shared.with_mutex(parts, { mut p => p.all.retain({ x => x.request != request }) }) }

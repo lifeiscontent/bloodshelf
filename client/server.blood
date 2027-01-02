@@ -36,6 +36,8 @@ pub struct Item {
     pub part: i64 = 0,
     /// The length of the parts after this one.
     pub after_ms: i64 = 0,
+    /// The stars that the person gave to the film or the show, or 0.
+    pub stars: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show)
@@ -85,6 +87,9 @@ priv struct NewLimits { age: i64, all: bool, sees: Vec<str> }
 
 @derive(std.Json, Copy)
 priv struct NewAge { age: i64 }
+
+@derive(std.Json, Copy)
+priv struct NewStars { stars: i64 }
 
 @derive(std.Json)
 priv struct HomeVideo { home: bool }
@@ -427,6 +432,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         // A person who sees all libraries also sees the new ones.
         .Limit { id, limits } => http.ClientRequest.put("$at/api/people/$id/limits").with_json_body(std.json.encode(NewLimits { age: limits.age, all: !limits.libraries.any({ l => !l.seen }), sees: [l.name.clone() for l in limits.libraries if l.seen] })),
         .Later { id, yes } => if yes { http.ClientRequest.put("$at/api/items/$id/later") } else { http.ClientRequest.delete("$at/api/items/$id/later") },
+        .Stars { song, id, stars } => http.ClientRequest.put(if song { "$at/api/music/$id/stars" } else { "$at/api/items/$id/stars" }).with_json_body(std.json.encode(NewStars { stars })),
         .HomeVideo { id, yes } => http.ClientRequest.put("$at/api/items/$id/home").with_json_body(std.json.encode(HomeVideo { home: yes })),
         .Age { id, age } => http.ClientRequest.put("$at/api/items/$id/age").with_json_body(std.json.encode(NewAge { age })),
         .Discard { id, part } => http.ClientRequest.delete("$at/api/items/$id/$part"),

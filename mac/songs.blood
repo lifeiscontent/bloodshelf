@@ -1,0 +1,119 @@
+/// The player of the songs. It has a queue, and the next song joins it before this one is at its end. Thus there is no time
+/// between two songs, as a new player would need.
+namespace bloodshelf_mac
+
+/// Call `close` at the end.
+pub linear struct Songs {
+    priv player: objc.Retained<objc.AnyObj>,
+    /// The next song is in the queue.
+    priv queued: bool,
+    /// The player knew the song that it plays now.
+    priv begun: bool,
+}
+
+/// Makes what a player needs for the song at `address`.
+priv fn song_item(address: str, cookie: str) -> Option<objc.Retained<objc.AnyObj>> needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    provide { std.mem.Arena } {
+        let made: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(address)
+        let .Some(text) = made else { return .None }
+        let proof: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(cookie)
+        let .Some(proof_text) = proof else { return .None }
+        objc.with_autorelease_pool() {
+            let name = Av.string(Av.string_class(), text)
+            defer objc.end_autoreleased(move name)
+            let found = Av.url(Av.url_class(), name)
+            match move found {
+                .None => .None,
+                .Some(url) => {
+                    let asset = make_asset(url, proof_text)
+                    let item = Av.item(Av.item_class(), asset)
+                    let kept = objc.retain(item)
+                    objc.end_autoreleased(move item)
+                    objc.end_autoreleased(move asset)
+                    objc.end_autoreleased(move url)
+                    .Some(kept)
+                },
+            }
+        }
+    }
+}
+
+/// The state and the length of the song that plays now. The state 1 is ready, and 2 is a song that the player cannot play.
+pub fn Songs.facts(f: Songs) -> (i64, f64) needs { Av, objc.AutoreleasePool } {
+    objc.with_id(f.player) { p =>
+        let all = Av.items(p)
+        let out = (0i64, 0.0f64)
+        if Av.count(all) > 0 {
+            let item = Av.at(all, 0)
+            out = (Av.status(item), Av.seconds_of(Av.duration(item)))
+            objc.end_autoreleased(move item)
+        }
+        objc.end_autoreleased(move all)
+        out
+    }
+}
+
+pub fn Songs.open(address: str, cookie: str) -> Option<Songs> needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    match move song_item(address, cookie) {
+        .None => .None,
+        .Some(item) => {
+            let player = objc.with_autorelease_pool() {
+                let made = objc.with_id(item) { i => Av.player(Av.queue_class(), i) }
+                let kept = objc.retain(made)
+                objc.end_autoreleased(move made)
+                kept
+            }
+            objc.release(move item)
+            .Some(Songs { player: move player, queued: false, begun: false })
+        },
+    }
+}
+
+/// Puts the next song into the queue.
+pub fn Songs.add(mut f: Songs, address: str, cookie: str) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+    match move song_item(address, cookie) {
+        .None => {},
+        .Some(item) => {
+            objc.with_id(f.player) { p => objc.with_id(item) { i => Av.insert(p, i, .None) } }
+            objc.release(move item)
+            f.queued = true
+        },
+    }
+}
+
+/// The number of songs that the player has, with the one that plays.
+pub fn Songs.count(f: Songs) -> u64 needs { Av, objc.AutoreleasePool } {
+    objc.with_id(f.player) { p =>
+        let all = Av.items(p)
+        let n = Av.count(all)
+        objc.end_autoreleased(move all)
+        n
+    }
+}
+
+/// Takes the next song out of the queue, because a different one comes now.
+pub fn Songs.forget_next(mut f: Songs) needs { Av, objc.AutoreleasePool } {
+    if !f.queued { return }
+    f.queued = false
+    objc.with_id(f.player) { p =>
+        let all = Av.items(p)
+        for n in 1..Av.count(all) {
+            let item = Av.at(all, n)
+            Av.take_out(p, item)
+            objc.end_autoreleased(move item)
+        }
+        objc.end_autoreleased(move all)
+    }
+}
+
+pub fn Songs.position(f: Songs) -> f64 needs { Av } { objc.with_id(f.player) { p => Av.seconds_of(Av.current_time(p)) } }
+pub fn Songs.play(f: Songs) needs { Av } { objc.with_id(f.player) { p => Av.play(p) } }
+pub fn Songs.pause(f: Songs) needs { Av } { objc.with_id(f.player) { p => Av.pause(p) } }
+pub fn Songs.set_volume(f: Songs, volume: f32) needs { Av } { objc.with_id(f.player) { p => Av.set_volume(p, volume) } }
+pub fn Songs.seek(f: Songs, seconds: f64) needs { Av } { objc.with_id(f.player) { p => Av.seek(p, Av.time_of(seconds, 600), Av.time_of(0.1, 600), Av.time_of(0.1, 600)) } }
+
+pub fn Songs.close(move f: Songs) needs { Av, objc.ObjcArc } {
+    f.pause()
+    let Songs { player, .. } = f
+    objc.release(move player)
+}

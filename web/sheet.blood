@@ -34,6 +34,10 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
                     }
                 }
             }
+            if !h.clips.any({ k => k.id == i.id }) { v.div(class: "mine") { v =>
+                v.span { v => v.text("Your rating") }
+                draw_stars(i.stars, { n => .Stars { item: i.id, stars: n } }, mut v)
+            } }
             if show.is_none() { draw_versions(versions_of(h, i.id), i.id, false, mut v) }
         }
     }

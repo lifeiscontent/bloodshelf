@@ -159,7 +159,7 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 }
 
 - (SongItem *)item:(NSInteger)number {
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@", _server, _songs[number][0]]];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@%@", _server, _songs[number][0], _songs[number][7]]];
     SongItem *item = [[SongItem alloc] initWithAsset:asset_at(url, _cookie)];
     item.number = number;
     return item;
@@ -745,12 +745,46 @@ static NSArray *songs_in(NSString *lines) {
     NSMutableArray *songs = [NSMutableArray new];
     for (NSString *line in [lines componentsSeparatedByString:@"\n"]) {
         NSArray *parts = [line componentsSeparatedByString:@"\t"];
-        if (parts.count == 7) [songs addObject:parts];
+        if (parts.count == 8) [songs addObject:parts];
     }
     return songs;
 }
 
 void media_phone_even(void) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music balance]; }); }
+
+// The number of the last timer. An older one does nothing.
+static NSUInteger naps;
+
+// Takes the volume down in some seconds, then pauses, and then the volume is as before.
+static void doze(AVPlayer *player, float full, int step, NSUInteger nap, void (^pause)(void)) {
+    if (nap != naps || !player.rate) { player.volume = full; return; }
+    if (step == 0) { pause(); player.volume = full; return; }
+    player.volume = full * step / 20;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ doze(player, full, step - 1, nap, pause); });
+}
+
+void media_phone_sleep(int64_t after_ms) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSUInteger nap = ++naps;
+        if (after_ms <= 0) return;
+        NSDate *end = [NSDate dateWithTimeIntervalSinceNow:after_ms / 1000.0];
+        // The volume starts to go down before the end, and the pages pause at the end when they are on the screen.
+        // The system can run a usual timer late to save power. A strict one comes in time.
+        static dispatch_source_t timer;
+        if (timer) dispatch_source_cancel(timer);
+        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, MAX(after_ms - 5000, 0) * NSEC_PER_MSEC), DISPATCH_TIME_FOREVER, NSEC_PER_SEC / 10);
+        dispatch_source_set_event_handler(timer, ^{
+            // The phone slept, and the person can have started the music again since then.
+            if (nap != naps || end.timeIntervalSinceNow < -10) return;
+            Jukebox *music = shown.music;
+            AVPlayer *film = shown.player.player;
+            if (film.rate) doze(film, film.volume, 20, nap, ^{ [film pause]; });
+            if (music.goes) doze(music.player, music.player.volume, 20, nap, ^{ [music go:NO to:-1]; });
+        });
+        dispatch_resume(timer);
+    });
+}
 
 void media_phone_queue(const uint8_t *lines, size_t length, uint64_t at) {
     NSArray *songs = songs_in(text(lines, length));

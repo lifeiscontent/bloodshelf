@@ -29,7 +29,7 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
         note_over(mut v, together_note(s), calm)
         // The panel would cover the words.
         if !f.choices { words_over(mut v, f, size, calm); cut_over(mut v, s, f, size, calm) }
-        if f.choices { choices(mut v, f, lines, can_find(s, f), if has_speed(s) { .Some(s.speed) } else { .None }) } else { skips_over(mut v, s, f, calm) }
+        if f.choices { choices(mut v, f, lines, can_find(s, f), if has_speed(s) { .Some(s.speed) } else { .None }, sleep_choices(s, f.channel == 0), sleep_text(s)) } else { skips_over(mut v, s, f, calm) }
     }
     if f.channel != 0 {
         v.key(.Up, ui.Mods {}, .Zap { by: -1 })
@@ -84,7 +84,7 @@ priv fn cut_over(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size, calm:
 }
 
 /// The panel with the sounds, the subtitles, the quality and the speed.
-priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64, finds: bool, speed: Option<u64>) {
+priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64, finds: bool, speed: Option<u64>, sleep: [Button], rest: str) {
     v.row("choices-place", ui.Box { justify: .End, align: .End, pad: ui.Insets { left: PLAYER_SIDE, top: 0.0, right: PLAYER_SIDE, bottom: 104.0, specified: true }, ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(LIFT2), radius: R_CARD, blocks_input: true, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.6, fade_enter: true, fade_exit: true })
         v.col("panel", ui.Box { w: .Hug, gap: 18.0, pad: ui.Insets.all(20.0), style: st }) { mut v => v.row("choices", ui.Box { w: .Hug, gap: 26.0, align: .Start }) { mut v =>
@@ -109,7 +109,8 @@ priv fn choices(mut v: ui.View<Msg>, f: Playing, lines: u64, finds: bool, speed:
                 }
             }
         }
-        if speed is .Some(now) { speeds(mut v, now) } }
+        if speed is .Some(now) { speeds(mut v, now) }
+        if sleep.len() > 0 { sleeps(mut v, sleep, rest) } }
     }
 }
 
@@ -199,8 +200,9 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                 write(mut v, "clock", "${clock_text(f.position)} / ${clock_text(f.length)}", face(BOLD, T_LABEL), INK)
                 if chapter_at(f.marks.chapters, f.position) is .Some(n) { write(mut v, "chapter", f.marks.chapters[n].title, face(MEDIUM, T_LABEL), TEXT) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                if s.sleep.until > 0.0 || s.sleep.at_end { write(mut v, "sleep", sleep_text(s), face(BOLD, T_LABEL), PINK) }
                 if s.speed != 100 && has_speed(s) { write(mut v, "speed", speed_name(s.speed), face(BOLD, T_LABEL), PINK) }
-                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 || can_find(s, f) || has_speed(s) { key_button(mut v, "choices", "Sound, subtitles, quality and speed", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 || can_find(s, f) || has_speed(s) || can_sleep(s) { key_button(mut v, "choices", "Sound, subtitles, quality, speed and sleep timer", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
                 v.spacer("air", .Fixed { pt: KEY }, .Fixed { pt: KEY })
                 if can_cast(s) { key_button(mut v, "cast", "Play on a TV", "tv", .Ask { ask: .Cast { id: f.item.id } }) }
                 key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)

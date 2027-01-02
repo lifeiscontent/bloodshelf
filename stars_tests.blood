@@ -1,0 +1,31 @@
+namespace bloodshelf
+
+test "each person has their own stars, and a file that moves keeps them" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        for (path, title) in [("/v/Ant.mp4", "Ant"), ("/v/Cove 1.mp4", "Cove"), ("/v/Cove 2.mp4", "Cove")] { put_video(path, title)? }
+        let _ = sql"UPDATE items SET season = 1, episode = id WHERE title = 'Cove'".exec()?
+        add_song("/v/a/Tide.mp3", "Tide.mp3", Tags { title: "Tide", artist: "Bo", album: "Glass" }, "1", "")?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let ids: Vec<i64> = [i.id for i in list_items(1)?]
+        let song = list_music(1)?[0].id
+        assert s.call(ask(.Put, "/api/items/${ids[0]}/stars", "", "{\"stars\":3}")).status == 401
+        for (path, body, status) in [("items/99", "3", 404u16), ("music/99", "3", 404), ("items/${ids[0]}", "6", 400), ("items/${ids[0]}", "-1", 400), ("items/${ids[0]}", "3", 204), ("items/${ids[2]}", "5", 204), ("music/$song", "4", 204)] {
+            assert s.call(ask(.Put, "/api/$path/stars", ada, "{\"stars\":$body}")).status == status
+        }
+        // The stars of one episode are for the complete show.
+        assert [i.stars for i in list_items(1)?] == [3i64, 5, 5] && list_music(1)?[0].songs[0].stars == 4
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        assert [i.stars for i in list_items(kid.id)?] == [0i64, 0, 0]
+
+        let _ = sql"UPDATE songs SET missing = 1".exec()?
+        add_song("/v/b/Tide.mp3", "Tide.mp3", Tags { title: "Tide", artist: "Bo", album: "Glass" }, "1", "")?
+        assert list_music(1)?[0].songs[0].stars == 4
+        assert s.call(ask(.Put, "/api/items/${ids[0]}/stars", ada, "{\"stars\":0}")).status == 204
+        assert list_items(1)?[0].stars == 0
+    }
+}

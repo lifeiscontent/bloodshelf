@@ -27,6 +27,8 @@
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
 /// only with a stand-in for OpenSubtitles.
+/// With `SHOTS_STARS`, which is a song, it gives stars to a film, a show and that song, and looks at the library and the music after that.
+/// With `SHOTS_SLEEP`, the sleep timer pauses a film of more than a minute.
 /// With `SHOTS_PARTS`, a film goes from its first file to its second.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
@@ -439,6 +441,38 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/photo-next.png", msg: .Some(.Slides) },
                 bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_SLEEP") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Ask { ask: .Sleep }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/sleep-form.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Sleep { minutes: 1, at_end: false }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/sleep-on.png", msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 54.0, shot: "$dir/sleep-before.png" },
+                bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/sleep-after.png" },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/sleep-still.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0 },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_STARS") is .Some(song) {
+            let id: Option<i64> = try std.num.parse_i64(song)
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/stars-none.png", msg: .Some(.Stars { id: film ?? 0, stars: 5 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/stars-film.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Stars { id: show ?? 0, stars: 3 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/stars-show.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Library) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Arrange { by: .Stars }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/stars-library.png", msg: .Some(.Music) },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.SongStars { id: id ?? 0, stars: 4 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/stars-music.png", msg: .Some(.Favourites) },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/stars-song.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0 },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_PARTS") is .Some(_) {
             for step in [

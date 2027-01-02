@@ -73,6 +73,10 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
             }
             if rare_deeds(s, i, play).len() > 0 { icon_button(mut v, "others", "More", "ellipsis", high, VEIL, .Menu { open: .More }) }
         }
+        if !s.away && !i.home { v.row("rating", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            write(mut v, "label", "Your rating", face(MEDIUM, T_LABEL), QUIET)
+            draw_stars(mut v, i.stars, if phone || s.touch { 42.0 } else { 30.0 }, { n => .Stars { id: i.id, stars: n } })
+        } }
         let all = if i.season.is_some() { [] } else { versions_of(s.home, i.id) }
         if all.len() > 0 && !s.away { v.spacer("files-space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 }); draw_versions(mut v, all, i.id, size.w - side_of(size) * 2.0, if phone || s.touch { 40.0 } else { 32.0 }, false) }
     }
@@ -84,6 +88,7 @@ priv fn rare_deeds(s: State, i: Item, play: Item) -> Vec<(str, Msg)> {
     if !s.away { out.push(("Add to playlist", .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } })) }
     if play.resume_ms > 0 { out.push(("Start over", .Play { id: play.id, fresh: true })) }
     if extras_of(s.home, i.id).find({ x => x.extra == "trailer" }) is .Some(x) { out.push(("Play trailer", .Play { id: x.id, fresh: true })) }
+    if can_sleep(s) { out.push(("Sleep timer", .Ask { ask: .Sleep })) }
     if s.account.role != "guest" && !s.away && !play.home { out.push(("Find subtitles", .Ask { ask: .Words { id: play.id } })) }
     if !is_owner(s) { return out }
     if !i.home { out.push(("Wrong title?", .Fix { id: i.id })) }

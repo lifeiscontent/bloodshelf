@@ -52,6 +52,8 @@ pub enum Msg {
     Quality { lines: u64 }
     /// Plays at this part of the usual speed, in percent.
     Speed { percent: u64 }
+    /// Starts the sleep timer, or ends it. See `sleep.blood`.
+    Sleep { minutes: i64, at_end: bool }
     /// Plays all songs equally loud, or as they are.
     Even
     /// The page on top plays this file of the title.
@@ -88,6 +90,10 @@ pub enum Msg {
     Sing { on: bool }
     /// Saves a title for later, or takes it off that list.
     Later { id: i64, yes: bool }
+    /// The stars of a film or a show, and those of a song.
+    Stars { id: i64, stars: i64 }
+    SongStars { id: i64, stars: i64 }
+    Favourites
     See { n: u64 }
     /// The part of a show on the page `Form`.
     Part { n: u64 }
@@ -209,7 +215,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Even, Speed, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
+pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Even, Speed, Sleep, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -409,6 +415,7 @@ pub struct State {
     pub lines: u64 = 0,
     /// The speed of films and shows in percent. It stays for the next one.
     pub speed: u64 = 100,
+    pub sleep: Sleep = Sleep {},
     /// The file that the person chose on the page of a title, or 0.
     pub version: i64 = 0,
     /// Songs play as loud as they are.
@@ -934,6 +941,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             wake(mut s)
         },
         .Speed { percent } => set_speed(mut s, percent),
+        .Sleep { minutes, at_end } => set_sleep(mut s, minutes, at_end),
         .Even => {
             s.uneven = !s.uneven
             s.orders.push(.Even)
@@ -992,6 +1000,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.deeds.push(.Later { id, yes })
             s.orders.push(.Deeds)
         },
+        .Stars { id, stars } => give_stars(mut s, id, stars),
+        .SongStars { id, stars } => give_song_stars(mut s, id, stars),
+        .Favourites => play_favourites(mut s),
         .HomeVideo { id, yes } => {
             s.deeds.push(.HomeVideo { id, yes })
             s.orders.push(.Deeds)
