@@ -27,6 +27,10 @@ priv struct TmdbHit { id: i64, overview: Option<str>, poster_path: Option<str>, 
 @derive(std.Json)
 priv struct TmdbAnswer { results: Vec<TmdbHit> }
 
+/// What TMDB knows about a number of IMDb.
+@derive(std.Json)
+priv struct TmdbFound { movie_results: Vec<TmdbHit>, tv_results: Vec<TmdbHit> }
+
 @derive(std.Json)
 priv struct TmdbEpisode { episode_number: i64, name: Option<str>, overview: Option<str> }
 
@@ -105,6 +109,8 @@ priv struct Wanted {
     work: Work,
     /// The id of the work at TMDB, if the catalogue has it.
     known: Option<i64>,
+    /// The number of the work at IMDb, or nothing.
+    imdb: str,
     /// The catalogue needs the plot and the pictures.
     details: bool,
     /// The catalogue needs the genres and the actors.
@@ -121,7 +127,7 @@ priv const ASK_TOGETHER: u64 = 8
 
 priv fn ask_tmdb(w: Wanted, token: str) -> Told needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let nothing = TmdbDetails { plot: "", poster: [], backdrop: [] }
-    let id = w.known ?? (if search(w.work, token)? is .Some(hit) { hit.id } else { 0i64 })
+    let id = w.known ?? find_work(w, token)?
     if id == 0 { return Told { id, details: nothing, facts: no_facts() } }
     let facts = get_facts(w.work, id, token)?
     if !w.details { return Told { id, details: nothing, facts } }
@@ -134,6 +140,15 @@ priv fn reply_of(w: Wanted, token: str) -> Reply needs { http.Client } {
         http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => .Failed { text: "the token for TMDB is not correct", refused: true },
         e => .Failed { text: e.describe(), refused: e.status() == .Some(401) },
     }
+}
+
+/// Finds the work with its number at IMDb, or with its name.
+priv fn find_work(w: Wanted, token: str) -> i64 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    if w.imdb.len() > 0 {
+        let found = http.Client.execute(request("$TMDB_API/find/${w.imdb}?external_source=imdb_id").with_bearer(token)?)?.filter_status_ok()?.json<TmdbFound>()?
+        for hit in if w.work.is_show { found.tv_results.clone() } else { found.movie_results.clone() } { return hit.id }
+    }
+    if search(w.work, token)? is .Some(hit) { hit.id } else { 0 }
 }
 
 /// Gets all episodes of a season. `known` is the id of the show, if the catalogue has it. The first
@@ -190,7 +205,7 @@ priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.E
         }
         let known = sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()?
         let _ = places.put(move key, out.len())
-        out.push(Wanted { work: w.clone(), known, details, facts })
+        out.push(Wanted { work: w.clone(), known, imdb: if own_note(w)? is .Some(n) { n.imdb.clone() } else { "" }, details, facts })
     }
     out
 }

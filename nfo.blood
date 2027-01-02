@@ -35,6 +35,8 @@ pub struct Note {
     pub age: i64 = -1,
     /// The number of the work at TMDB, or 0.
     pub tmdb: i64 = 0,
+    /// The number of the work at IMDb, such as `tt0123456`. TMDB finds the work with it.
+    pub imdb: str = "",
 }
 
 /// A tag that is open now. `kind` is its attribute `type` or `name`.
@@ -50,6 +52,12 @@ priv fn tmdb_in(text: str) -> i64 {
         return first_number(text[at + kind.len()..text.len()]) ?? 0
     }
     0
+}
+
+/// Finds the number in an address such as `https://www.imdb.com/title/tt0133093/`.
+priv fn imdb_in(text: str) -> str {
+    let found: Option<u64> = try text.find("imdb.com/title/")
+    if found is .Some(at) { imdb_at(text[at + 15..text.len()]) } else { "" }
 }
 
 fn Note.keep(mut n: Note, open: [OpenTag], text: str) {
@@ -87,7 +95,8 @@ fn Note.keep(mut n: Note, open: [OpenTag], text: str) {
         "rating" => { let rating: Option<f64> = try std.num.parse_f64(value.replace(",", ".")); n.rating = rating ?? 0.0 },
         "mpaa" | "certification" => if n.age < 0 { n.age = age_in(value) },
         "tmdbid" => { n.tmdb = whole_number(value) ?? 0 },
-        "uniqueid" => if tag.kind == "tmdb" { n.tmdb = whole_number(value) ?? 0 },
+        "uniqueid" => if tag.kind == "tmdb" { n.tmdb = whole_number(value) ?? 0 } else if tag.kind == "imdb" { n.imdb = imdb_at(value) },
+        "imdbid" | "imdb_id" | "id" => if n.imdb.is_empty() { n.imdb = imdb_at(value) },
         _ => (),
     }
 }
@@ -138,6 +147,8 @@ pub fn read_note(text: str) -> Vec<Note> {
     // A file can have only the address of the work, or the address after the other facts.
     let id = tmdb_in(text)
     if id > 0 { if out.is_empty() { out.push(Note { tmdb: id }) } else if out[0].tmdb == 0 && out[0].kind != "episodedetails" { out[0].tmdb = id } }
+    let imdb = imdb_in(text)
+    if imdb.len() > 0 { if out.is_empty() { out.push(Note { imdb }) } else if out[0].imdb.is_empty() && out[0].kind != "episodedetails" { out[0].imdb = imdb } }
     out
 }
 
@@ -185,8 +196,7 @@ fn Notes.show_of(n: Notes, path: str) -> Option<Note> {
     let dir = (std.path.parent(path) ?? "").clone()
     for _ in 0..2 {
         for note in n.at(dir, "tvshow.nfo") { return .Some(note.clone()) }
-        let mark = tmdb_mark(std.path.file_name(dir) ?? "")
-        if mark > 0 { return .Some(Note { tmdb: mark }) }
+        if mark_in(std.path.file_name(dir) ?? "") is .Some(note) { return .Some(note) }
         dir = (std.path.parent(dir) ?? "").clone()
     }
     .None
@@ -200,7 +210,7 @@ fn Notes.video_at(n: Notes, path: str, p: ParsedName) -> Option<Note> {
     if own.len() > 0 { return .Some(own[0].clone()) }
     if p.season.is_some() { return .None }
     for note in n.at(dir, "movie.nfo") { return .Some(note.clone()) }
-    for name in [std.path.file_name(path) ?? "", std.path.file_name(dir) ?? ""] { let mark = tmdb_mark(name); if mark > 0 { return .Some(Note { tmdb: mark }) } }
+    for name in [std.path.file_name(path) ?? "", std.path.file_name(dir) ?? ""] { if mark_in(name) is .Some(note) { return .Some(note) } }
     .None
 }
 
@@ -237,10 +247,15 @@ priv fn use_notes(notes: Notes) needs { sql.Db } fails { sql.Error } {
     let told: std.Map<str, str> = std.Map.new()
     let works: std.Map<str, Work> = std.Map.new()
     let _ = sql"DELETE FROM own_episodes".exec()?
+    let _ = sql"DELETE FROM named_episodes".exec()?
     for v in sql"SELECT id, path, title, year, season, episode FROM items WHERE missing = 0 AND home = 0 ORDER BY path".query_as<NamedVideo>()? {
         let p = ParsedName { title: v.title.clone(), year: v.year, season: v.season, episode: v.episode }
         let own = notes.video_at(v.path, p)
         if v.season.is_some() && own is .Some(o) && (o.title.len() > 0 || o.plot.len() > 0) { let _ = sql"INSERT INTO own_episodes(item, name, plot) VALUES(${v.id}, ${o.title}, ${o.plot})".exec()? }
+        if v.season.is_some() {
+            let name = episode_name_in(v.path)
+            if name.len() > 0 { let _ = sql"INSERT INTO named_episodes(item, name) VALUES(${v.id}, $name)".exec()? }
+        }
         let about = if v.season.is_some() { notes.show_of(v.path) } else { own }
         let .Some(note) = about else { continue }
         let w = Work { path: v.path.clone(), title: v.title.clone(), year: v.year, is_show: v.season.is_some() }
@@ -263,15 +278,26 @@ priv fn use_notes(notes: Notes) needs { sql.Db } fails { sql.Error } {
         if before.get_cloned(key) == .Some(text.clone()) { continue }
         let .Some(w) = works.get_cloned(key) else { continue }
         let _ = sql"INSERT OR REPLACE INTO own_works(work, told, asked) VALUES($key, $text, 0)".exec()?
-        if own_note(w)? is .Some(note) && note.tmdb > 0 && sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()? != .Some(note.tmdb) {
+        let past: Option<Note> = try std.json.decode<Note>(before.get_cloned(key) ?? "")
+        let now = own_note(w)?
+        if now is .Some(note) && note.tmdb == 0 && note.imdb.len() > 0 && (if past is .Some(p) { p.imdb != note.imdb } else { true }) {
+            forget_answers(key)?
+            let _ = sql"DELETE FROM shows WHERE work = $key".exec()?
+        }
+        if now is .Some(note) && note.tmdb > 0 && sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()? != .Some(note.tmdb) {
             // The work that the server found before can be a different one.
-            let _ = sql"DELETE FROM tmdb WHERE work = $key".exec()?
-            let _ = sql"DELETE FROM seasons WHERE work = $key".exec()?
-            let _ = sql"DELETE FROM episodes WHERE work = $key".exec()?
+            forget_answers(key)?
             let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, ${note.tmdb})".exec()?
         }
         keep_facts(w, no_facts())?
     }
+}
+
+/// Forgets what TMDB told about the work.
+priv fn forget_answers(key: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM tmdb WHERE work = $key".exec()?
+    let _ = sql"DELETE FROM seasons WHERE work = $key".exec()?
+    let _ = sql"DELETE FROM episodes WHERE work = $key".exec()?
 }
 
 /// What the file of the person tells about the work `w`.

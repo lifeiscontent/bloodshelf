@@ -45,3 +45,11 @@ test "an episode without a title gets the name of the directory of its show" {
     assert parse_path("/v/Low Tide/Specials/03.mkv").season == .Some(0)
     assert parse_path("/v/Films/12 Boats.mkv").season.is_none()
 }
+
+test "the name of a file tells the name of the episode" {
+    for (file, name) in [
+        ("Low Tide - S01E02 - Nets", "Nets"), ("Low Tide S01E02E03 - Mr. Salt - Part 2 (1080p) [Group]", "Mr. Salt - Part 2"), ("Low.Tide.S01E02.The.Long.Net.1080p.WEB-DL.x264-GROUP", "The Long Net"),
+        ("Low.Tide.S01E02.MULTi.1080p", ""), ("Low.Tide.S01E02.HDTV-GROUP", ""), ("Low Tide Season 1 Episode 2 - Nets", "Nets"), ("Late Show 2024-05-03 - Ada", "Ada"), ("S01E02", ""), ("02 - Nets", "Nets"), ("02. Nets", "Nets"), ("Episode 2", ""),
+    ] { assert episode_name_in("/v/Low Tide/Season 1/$file.mkv") == name }
+    assert episode_name_in("/v/Low Tide/Long Beach.mkv").is_empty()
+}

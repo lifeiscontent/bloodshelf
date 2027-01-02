@@ -176,6 +176,65 @@ priv fn parse_path(path: str) -> ParsedName {
     out
 }
 
+/// The words that a release without the name of the episode has after its number.
+priv const RELEASE_WORDS: [str; 33] = ["multi", "german", "french", "italian", "spanish", "nordic", "dutch", "dl", "dual", "dubbed", "subbed", "repack", "proper", "internal", "extended", "uncut", "uncensored", "remastered", "web", "amzn", "nf", "dsnp", "hmax", "hulu", "atvp", "pcok", "max", "10bit", "hdr", "hdr10", "dv", "avc", "aac"]
+
+/// How many words the mark of the episode at the word `i` has.
+priv fn mark_length(words: [str], i: u64) -> u64 {
+    if episode_of(words[i]).is_some() { return 1 }
+    if marked(words[i], ["s"]).is_some() { return 2 }
+    if std.text.eq_ignore_ascii_case(words[i], "season") { 4 } else if words[i].contains("-") { 1 } else { 3 }
+}
+
+/// The name of an episode after its number, such as `Nets` in `Low Tide - S01E02 - Nets`. It is empty when there is none.
+priv fn episode_name_in(path: str) -> str {
+    let name = without_brackets(stem(std.path.file_name(path) ?? "")).trim().clone()
+    // In a name with spaces, a dot is a part of the text.
+    let all: Vec<str> = [w.clone() for w in (if name.contains(" ") { name } else { name.replace(".", " ").replace("_", " ") }).split(" ") if w.len() > 0]
+    let words: Vec<str> = [w.replace("(", "").replace(")", "").replace(".", "") for w in all if w != "-"]
+    let skip: u64 = 0
+    for i in 0..words.len() { if skip == 0 && episode_at(words, i).is_some() { skip = i + mark_length(words, i) } }
+    if skip == 0 {
+        // In the directory of a season, the number alone is the mark.
+        if words.is_empty() || parse_path(path).episode.is_none() || season_of_directory(std.path.file_name(std.path.parent(path) ?? "") ?? "").is_none() { return "" }
+        skip = if std.text.eq_ignore_ascii_case(words[0], "episode") || std.text.eq_ignore_ascii_case(words[0], "ep") { 2 } else { 1 }
+    }
+    let at: u64 = 0
+    while at < all.len() && skip > 0 { if all[at] != "-" { skip -= 1 }; at += 1 }
+    let sure = at < all.len() && all[at] == "-"
+    if sure { at += 1 }
+    let out: Vec<str> = []
+    while at < all.len() {
+        let w = std.text.ascii_lower_str(all[at].replace("(", "").replace(")", ""))
+        let first = w.split("-")[0].clone()
+        if FILE_WORDS.any({ x => x == w || x == first }) || !sure && RELEASE_WORDS.any({ x => x == w || x == first }) { break }
+        out.push(all[at].clone())
+        at += 1
+    }
+    while out.len() > 0 && out[out.len() - 1] == "-" { out.truncate(out.len() - 1) }
+    std.text.join(out, " ")
+}
+
+/// The number of a work at IMDb, such as `tt0123456`, at the start of `text`. It is empty when there is none.
+priv fn imdb_at(text: str) -> str {
+    let end: u64 = 2
+    if !text.starts_with("tt") { return "" }
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    if end < 7 || end > 12 { "" } else { text[0..end].clone() }
+}
+
+/// What a name such as `Long Beach (2001) {imdb-tt0123456}` or `{tmdb-42}` tells about the work.
+priv fn mark_in(name: str) -> Option<Note> {
+    let tmdb = tmdb_mark(name)
+    if tmdb > 0 { return .Some(Note { tmdb }) }
+    let n = std.text.ascii_lower_str(name)
+    for mark in ["{imdb-", "[imdb-", "[imdbid-", "{imdbid-", "[imdbid=", "{imdbid="] {
+        let found: Option<u64> = try n.find(mark)
+        if found is .Some(at) { let imdb = imdb_at(n[at + mark.len()..n.len()]); if imdb.len() > 0 { return .Some(Note { imdb }) } }
+    }
+    .None
+}
+
 /// The number of a work at TMDB in a name such as `Long Beach (2001) {tmdb-42}`, or 0.
 priv fn tmdb_mark(name: str) -> i64 {
     let n = std.text.ascii_lower_str(name)

@@ -16,6 +16,7 @@ test "an NFO file tells all facts of a film" {
     assert n == (Note { kind: "movie", title: "The Long Beach", year: .Some(2001), plot: "Tom & Ada walk.", rating: 7.4, age: 13, genres: ["Drama", "Sea"], collection: "Beaches", makers: ["Eve"], actors: [Actor { name: "Tom", role: "Walker & cook" }, Actor { name: "Ada", role: "" }], tmdb: 42 })
     assert read_note("https://www.themoviedb.org/movie/603-the-matrix")[0].tmdb == 603
     assert read_note("<movie><title>Cut</title><plot>no end")[0].title == "Cut"
+    assert read_note("https://www.imdb.com/title/tt0133093/")[0].imdb == "tt0133093"
     assert read_note("a poem").is_empty()
 }
 
@@ -45,5 +46,26 @@ test "the files of the person come before TMDB, which gives the other parts" {
         std.sys.Fs.remove("/v/beach.nfo")?
         assert scan("/v")?.changed == 1
         assert list_items(1)?[0].title == "beach" || list_items(1)?[1].title == "beach"
+    }
+}
+
+test "the number of a work at IMDb finds it at TMDB, and the file names the episode until TMDB does" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory, http.Client.Stub(.empty()) } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v/Low Tide {imdb-tt0000002}/Season 1")?
+        std.sys.Fs.write("/v/beach.mp4", tiny_mp4(10))?
+        std.sys.Fs.write("/v/beach.nfo", [b for b in std.bytes.of_str("<movie><title>Beach</title><uniqueid type=\"imdb\">tt0000001</uniqueid></movie>")])?
+        for n in ["S01E01 - Nets", "S01E02 - Ropes"] { std.sys.Fs.write("/v/Low Tide {imdb-tt0000002}/Season 1/$n.mp4", tiny_mp4(10))? }
+        let _ = scan("/v")?
+        assert std.text.join([i.episode_name.clone() for i in list_items(1)?], "|") == "|Nets|Ropes"
+        http.ClientStubCtrl.on_get("/3/find/tt0000001", 200, r#"{"movie_results":[{"id":42}],"tv_results":[]}"#)
+        http.ClientStubCtrl.on_get("/3/find/tt0000002", 200, r#"{"movie_results":[],"tv_results":[{"id":7}]}"#)
+        http.ClientStubCtrl.on_get("/3/movie/42", 200, r#"{"overview":"A beach.","genres":[]}"#)
+        http.ClientStubCtrl.on_get("/3/tv/7", 200, r#"{"overview":"A harbour.","genres":[]}"#)
+        http.ClientStubCtrl.on_get("/3/tv/7/season/1", 200, r#"{"episodes":[{"episode_number":1,"name":"The Nets"}]}"#)
+        fill_from_tmdb("token")?
+        let items = list_items(1)?
+        assert item_details(items[0].id, "/v/beach.mp4")?.plot == "A beach."
+        assert std.text.join([i.episode_name.clone() for i in items], "|") == "|The Nets|Ropes"
     }
 }
