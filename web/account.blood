@@ -154,6 +154,7 @@ priv fn draw_now(s: State, mut v: web.View<Msg>) {
             if p.season > 0 { what.push(", season ${p.season}") }
             if p.episode > 0 { what.push(", episode ${p.episode}") }
             if p.artist.len() > 0 { what.push(" by ${p.artist}") }
+            if p.paused { what.push(", paused") }
             let way = p.device.clone()
             if p.lines > 0 { way.push(if way.is_empty() { "Converted to ${p.lines}p" } else { ", converted to ${p.lines}p" }) }
             let key = "now$n"; v.li(key: key) { v =>
@@ -261,6 +262,14 @@ priv fn draw_services(s: State, mut v: web.View<Msg>) {
             if k.subtitles && k.user.is_empty() { v.button("user", "Add account", .Open(.WordsUser), class: "small") }
             if k.user.len() > 0 { v.button("user", "Remove account", .NoWordsUser, class: "small", disabled: s.is_busy()) }
             v.button("key", if k.subtitles { "Change" } else { "Add" }, .Open(.WordsKey), class: "small", label: "The key for OpenSubtitles")
+        }
+        v.li(key: "hooks") { v =>
+            v.div { v =>
+                v.span(class: "name") { v => v.text("Other programs") }
+                v.span(class: "facts") { v => v.text(if k.hooks.is_empty() { "Off. A program can learn when something plays, for example to make the room dark for a film." } else if k.hooks_trouble.len() > 0 { "On, but ${k.hooks_trouble}" } else { "On. They learn who plays what, and on which device: ${k.hooks}" }) }
+            }
+            if k.hooks.len() > 0 { v.button("off", "Turn off", .NoHooks, class: "small", label: "Tell other programs nothing", disabled: s.is_busy()) }
+            v.button("key", if k.hooks.is_empty() { "Add" } else { "Change" }, .Open(.Hooks), class: "small", label: "The addresses of other programs")
         }
     }
     v.p(class: "hint") { v => v.text("This product uses the TMDB API but is not endorsed or certified by TMDB.") }
@@ -510,6 +519,13 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.h2 { v => v.text("Key for OpenSubtitles") }
                     v.p { v => v.text("Make a free account at opensubtitles.com. Then open “API consumers” in your profile, make a consumer, and copy its key.") }
                     v.input("key", "Key", autocomplete: "off", required: true, autofocus: true)
+                    "Save"
+                },
+                .Hooks => {
+                    v.h2 { v => v.text("Tell other programs what plays") }
+                    v.p { v => v.text("Give the address of a program that accepts webhooks, such as Home Assistant. Put a space between two addresses. The server sends the name of the person, the device and the title.") }
+                    let now = if s.keys is .Some(k) { k.hooks.clone() } else { "" }
+                    v.input("key", "Address", value: now, autocomplete: "off", required: true, autofocus: true)
                     "Save"
                 },
                 .WordsUser => {

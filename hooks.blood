@@ -1,0 +1,172 @@
+/// Tells other programs what people play, for example to make the room dark when a film starts.
+///
+/// The owner gives one or more addresses. The server sends a small JSON message to each of them. It compares what plays
+/// now with what played one second ago, thus a player never waits for a different program.
+namespace bloodshelf
+
+/// The most messages about new media for each look. The first scan of a library finds thousands.
+priv const MOST_NEW: i64 = 20
+priv const MOST_ADDRESSES: u64 = 8
+priv const HOOK_WAITS: http.ClientTimeout = http.ClientTimeout { total_ms: 10_000 }
+
+@derive(std.Json, Eq, Show)
+pub struct HookMedia {
+    /// `video`, `song` or `channel`.
+    pub kind: str,
+    pub id: i64,
+    pub title: str,
+    pub artist: str = "",
+    /// These are 0 for a film, and for the stars of a complete show.
+    pub season: i64 = 0,
+    pub episode: i64 = 0,
+    pub position_ms: i64 = 0,
+    /// It is 0 when the server does not know the place.
+    pub duration_ms: i64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HookMessage {
+    /// `play`, `pause`, `resume`, `stop`, `watched`, `rated`, `added` or `test`.
+    pub event: str,
+    /// Seconds since 1970.
+    pub at: i64,
+    pub person: str = "",
+    pub device: str = "",
+    /// From 1 to 5, for `rated`.
+    pub stars: i64 = 0,
+    pub media: Option<HookMedia> = .None,
+}
+
+/// What the server saw at the last look.
+priv struct Seen { playing: Vec<NowPlaying>, item: i64, song: i64, star: i64, rated: str }
+
+@derive(sql.Row)
+priv struct NewMedia { id: i64, title: str, artist: str, season: i64, episode: i64, duration_ms: i64 }
+
+@derive(sql.Row)
+priv struct NewRating { at: i64, name: str, work: str, stars: i64 }
+
+@derive(sql.Row)
+priv struct RatedWork { kind: str, id: i64, title: str, artist: str }
+
+priv fn message_of(event: str, n: NowPlaying, at: i64) -> HookMessage {
+    HookMessage {
+        event: event.clone(), at, person: n.person.clone(), device: n.device.clone(),
+        media: .Some(HookMedia { kind: n.medium.clone(), id: n.id, title: n.title.clone(), artist: n.artist.clone(), season: n.season, episode: n.episode, position_ms: n.position_ms, duration_ms: n.duration_ms }),
+    }
+}
+
+priv fn is_same_play(a: NowPlaying, b: NowPlaying) -> bool { a.at == b.at && a.who == b.who && a.medium == b.medium && a.id == b.id }
+
+/// What happened between two looks.
+priv fn changes_of(before: [NowPlaying], now: [NowPlaying], at: i64) -> Vec<HookMessage> {
+    let out: Vec<HookMessage> = []
+    // The end of one title comes before the start of the next one.
+    for b in before { if !now.any({ n => is_same_play(b, n) }) { out.push(message_of("stop", b, at)) } }
+    for n in now {
+        let old = before.find_index({ b => is_same_play(b, n) })
+        let .Some(o) = old else { out.push(message_of("play", n, at)); continue }
+        if before[o].paused != n.paused { out.push(message_of(if n.paused { "pause" } else { "resume" }, n, at)) }
+        if before[o].duration_ms > 0 && !is_finished(before[o].position_ms, before[o].duration_ms) && is_finished(n.position_ms, n.duration_ms) { out.push(message_of("watched", n, at)) }
+    }
+    out
+}
+
+priv fn hook_addresses() -> Vec<str> needs { sql.Db } fails { sql.Error } { [a.clone() for a in stored_key("hooks")?.split(" ") if a.len() > 0] }
+
+/// The newest entries, before the first look.
+priv fn start_seeing(now: u64) -> Seen needs { sql.Db, Together } fails { sql.Error } {
+    Seen {
+        playing: now_playing(now)?,
+        item: sql"SELECT coalesce(max(id), 0) FROM items".scalar<i64>()?,
+        song: sql"SELECT coalesce(max(id), 0) FROM songs".scalar<i64>()?,
+        star: sql"SELECT coalesce(max(rowid), 0) FROM stars".scalar<i64>()?,
+        rated: "",
+    }
+}
+
+priv fn added(list: [NewMedia], kind: str, at: i64) -> Vec<HookMessage> {
+    [HookMessage { event: "added", at, media: .Some(HookMedia { kind: kind.clone(), id: m.id, title: m.title.clone(), artist: m.artist.clone(), season: m.season, episode: m.episode, duration_ms: m.duration_ms }) } for m in list]
+}
+
+/// Compares the server with the last look, and keeps what it sees now.
+priv fn look_again(mut seen: Seen, now: u64) -> Vec<HookMessage> needs { sql.Db, std.sys.Clock, Together } fails { sql.Error } {
+    let at = now_seconds()
+    let playing = now_playing(now)?
+    let out: Vec<HookMessage> = []
+    for n in 0..seen.playing.len() {
+        let old = seen.playing[n].clone()
+        if old.medium != "video" || old.duration_ms == 0 || playing.any({ p => is_same_play(old, p) }) { continue }
+        // An app tells the last place when it closes, and that can be after the end of the film.
+        let .Some(last) = Together.last_place(old.at, old.who, Played { medium: .Video, id: old.id }) else { continue }
+        seen.playing[n].position_ms = last
+        out.append_move(move changes_of([old], [seen.playing[n].clone()], at))
+    }
+    out.append_move(move changes_of(seen.playing, playing, at))
+    seen.playing = move playing
+
+    let films = sql"SELECT id, title, '' AS artist, coalesce(season, 0) AS season, coalesce(episode, 0) AS episode, duration_ms FROM items WHERE id > ${seen.item} AND missing = 0 AND home = 0 AND extra = '' ORDER BY id DESC LIMIT $MOST_NEW".query_as<NewMedia>()?
+    out.append_move(move added(films, "video", at))
+    seen.item = sql"SELECT coalesce(max(id), 0) FROM items".scalar<i64>()?
+    let songs = sql"SELECT id, title, artist, 0 AS season, 0 AS episode, duration_ms FROM songs WHERE id > ${seen.song} AND missing = 0 ORDER BY id DESC LIMIT $MOST_NEW".query_as<NewMedia>()?
+    out.append_move(move added(songs, "song", at))
+    seen.song = sql"SELECT coalesce(max(id), 0) FROM songs".scalar<i64>()?
+
+    // New stars for the same work can get the same row again.
+    for r in sql"SELECT stars.rowid AS at, people.name AS name, work, stars FROM stars JOIN people ON people.id = stars.person WHERE stars.rowid >= ${seen.star} ORDER BY stars.rowid".query_as<NewRating>()? {
+        let mark = "${r.at} ${r.name} ${r.work} ${r.stars}"
+        if r.at == seen.star && (seen.rated.is_empty() || mark == seen.rated) { seen.rated = move mark; continue }
+        seen.star = r.at
+        seen.rated = move mark
+        if rated_work(r.work)? is .Some(w) { out.push(HookMessage { event: "rated", at, person: r.name.clone(), stars: r.stars, media: .Some(HookMedia { kind: w.kind.clone(), id: w.id, title: w.title.clone(), artist: w.artist.clone() }) }) }
+    }
+    out
+}
+
+priv fn rated_work(work: str) -> Option<RatedWork> needs { sql.Db } fails { sql.Error } {
+    if work.starts_with("song|") { return sql"SELECT 'song' AS kind, id, title, artist FROM songs WHERE missing = 0 AND 'song|' || lower(artist) || '|' || lower(album) || '|' || lower(title) = $work LIMIT 1".query_opt<RatedWork>()? }
+    sql"SELECT 'video' AS kind, id, title, '' AS artist FROM items WHERE missing = 0 AND home = 0 AND extra = '' AND CASE WHEN season IS NULL THEN 'movie|' || lower(title) || '|' || coalesce(year, 0) ELSE 'show|' || lower(title) END = $work ORDER BY season, episode LIMIT 1".query_opt<RatedWork>()?
+}
+
+/// The result is the trouble, or an empty text.
+priv fn post_hook(address: str, body: str) -> str needs { http.Client } {
+    let trouble = ""
+    // A network can lose one message.
+    for _ in 0..2 {
+        let ask = http.ClientRequest.post(address).with_json_body(body).with_timeout(HOOK_WAITS)
+        let res = http.Client.execute(ask) catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { trouble = "$address did not answer."; continue } }
+        return if res.status < 300 { "" } else { "$address answered with the error ${res.status}." }
+    }
+    trouble
+}
+
+/// Keeps the addresses of the owner when each of them answers. An empty text removes them.
+priv fn keep_hooks(text: str) needs { http.Client, sql.Db, std.sys.Clock } fails { NoAnswer, sql.Error } {
+    let all: Vec<str> = [a.clone() for a in text.replace("\n", " ").replace(",", " ").split(" ") if a.len() > 0]
+    if all.len() > MOST_ADDRESSES { fail NoAnswer { reason: "Give at most $MOST_ADDRESSES addresses." } }
+    for a in all {
+        if !a.starts_with("http://") && !a.starts_with("https://") { fail NoAnswer { reason: "$a is not an address. It starts with http:// or https://." } }
+        let trouble = post_hook(a, std.json.encode(HookMessage { event: "test", at: now_seconds() }))
+        if trouble.len() > 0 { fail NoAnswer { reason: move trouble } }
+    }
+    store_key("hooks", std.text.join(all, " "))?
+    store_key("hooks_trouble", "")?
+}
+
+/// One look and its messages. `seen` is absent while the owner has no address.
+priv fn tell_hooks(mut seen: Option<Seen>) needs { http.Client, sql.Db, std.sys.Clock, std.tasks.Tasks, Together } fails { sql.Error } {
+    let addresses = hook_addresses()?
+    let now = std.sys.Clock.now()
+    if addresses.is_empty() { seen = .None; return }
+    let .Some(last) = std.mem.replace(mut seen, .None) else { seen = .Some(start_seeing(now)?); return }
+    let state = move last
+    let messages = look_again(mut state, now)?
+    seen = .Some(move state)
+    for m in messages {
+        let body = std.json.encode(m)
+        let troubles = std.tasks.par_map(addresses, { a => post_hook(a, body) })
+        let trouble = ""
+        for t in troubles { if t.len() > 0 { trouble = t.clone() } }
+        if trouble != stored_key("hooks_trouble")? { store_key("hooks_trouble", trouble)? }
+    }
+}

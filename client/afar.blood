@@ -312,6 +312,7 @@ pub fn watch_way(mut s: State, mut l: Line) {
     }
     watch_now(mut s, mut l)
     watch_stop(mut s, mut l)
+    watch_hold(mut s, mut l)
     if watch_sleep(mut s) { wake(mut s) }
     if l.to.key.is_empty() || s.sign.open { return }
     note_player(mut s, l)

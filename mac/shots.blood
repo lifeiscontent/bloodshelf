@@ -30,6 +30,7 @@
 /// With `SHOTS_STARS`, which is a song, it gives stars to a film, a show and that song, and looks at the library and the music after that.
 /// With `SHOTS_SLEEP`, the sleep timer pauses a film of more than a minute.
 /// With `SHOTS_PARTS`, a film goes from its first file to its second.
+/// With `SHOTS_PAUSED`, a film pauses, goes on and closes, and the page with the other programs comes.
 /// With `SHOTS_STOPPED`, a film plays until the owner stops it on a different device.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
@@ -489,6 +490,17 @@ pub fn main() -> u8 {
             script.push(bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) })
             script.push(bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/stop-plays.png" })
             script.push(bloodshelf_mac.Step { seconds: 14.0, shot: "$dir/stop-after.png" })
+        } else if std.sys.Env.var("SHOTS_PAUSED") is .Some(_) {
+            script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.Open { id: film ?? 0 }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Play { id: film ?? 0, fresh: true }) })
+            script.push(bloodshelf_mac.Step { seconds: 6.0, msg: .Some(.Toggle) })
+            script.push(bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Toggle) })
+            script.push(bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.Seek { part: 0.97 }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Back) })
+            script.push(bloodshelf_mac.Step { seconds: 4.0, msg: .Some(.People) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, wheel: 900.0 })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-row.png", msg: .Some(.Ask { ask: .Hooks }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-form.png" })
         } else if std.sys.Env.var("SHOTS_NOW") is .Some(_) {
             script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
             script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/now.png" })

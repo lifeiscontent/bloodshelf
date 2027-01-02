@@ -179,6 +179,15 @@ priv fn keep_loudness() needs { Reels, std.sys.Fs, std.sys.Stdio, std.tasks.Task
     }
 }
 
+/// Tells the programs of the owner what people play.
+priv fn keep_hooks_told() needs { http.Client, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Together } {
+    let seen: Option<Seen> = .None
+    loop {
+        std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        tell_hooks(mut seen) catch { e => say("error: cannot tell the other programs what plays: ${std.text.show(e)}") }
+    }
+}
+
 /// Stops this program when the program `pid` is gone, also when that one crashed. An app that has the
 /// server inside it uses this. The process id 0 is no program.
 priv fn stop_with(pid: u64) needs { std.sys.Process, std.tasks.Tasks } {
@@ -241,6 +250,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
             defer std.tasks.Task.cancel(move tuners)
             let porter = fork { if args.certificate.is_empty() { keep_afar(args.port) } }
             defer std.tasks.Task.cancel(move porter)
+            let teller = fork { keep_hooks_told() }
+            defer std.tasks.Task.cancel(move teller)
             let watcher = fork { stop_with(args.with) }
             defer std.tasks.Task.cancel(move watcher)
             if pair.chain.len() > 0 {

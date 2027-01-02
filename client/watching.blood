@@ -19,11 +19,16 @@ pub struct NowPlaying {
     pub position_ms: i64 = 0,
     pub duration_ms: i64 = 0,
     pub lines: i64 = 0,
+    pub paused: bool = false,
 }
 
 /// `next_at` is the time of the next question, while the page is open. `stop_at` is the same for a player: the owner can
 /// stop it.
-pub struct Watching { pub list: Vec<NowPlaying> = [], pub next_at: f64 = 0.0, pub stop_at: f64 = 0.0 }
+pub struct Watching { pub list: Vec<NowPlaying> = [], pub next_at: f64 = 0.0, pub stop_at: f64 = 0.0, pub held: Option<Held> = .None, pub hold_at: f64 = 0.0 }
+
+/// What the server knows about the player of this app. `how` is `plays`, `paused` or `over`.
+@derive(std.Json, Eq, Show)
+pub struct Held { pub medium: str, pub id: i64, pub how: str }
 
 @derive(std.Json, Copy)
 pub struct Stopped { pub stopped: bool }
@@ -32,6 +37,8 @@ pub struct Stopped { pub stopped: bool }
 priv struct WantedStop { device: i64, person: i64 }
 
 priv const NOW_EVERY: f64 = 5.0
+/// A paused player asks for nothing. Without this, the server thinks that it is closed.
+priv const HOLD_EVERY: f64 = 20.0
 
 /// What plays, where, and how the server sends it.
 priv fn facts_of_now(n: NowPlaying) -> str {
@@ -39,6 +46,7 @@ priv fn facts_of_now(n: NowPlaying) -> str {
     if n.season > 0 { out.push(", season ${n.season}") }
     if n.episode > 0 { out.push(", episode ${n.episode}") }
     if n.artist.len() > 0 { out.push(" by ${n.artist}") }
+    if n.paused { out.push(", paused") }
     if n.device.len() > 0 { out.push("\n${n.device}") }
     if n.lines > 0 { out.push(if n.device.len() > 0 { ", converted to ${n.lines}p" } else { "\nConverted to ${n.lines}p" }) }
     out
@@ -56,6 +64,35 @@ priv fn watch_stop(mut s: State, mut l: Line) {
     if s.now < s.watching.stop_at { return }
     s.watching.stop_at = s.now + NOW_EVERY
     l.ask(.Stopped)
+}
+
+/// What the player of this app does now.
+priv fn held_now(s: State) -> Option<Held> {
+    if s.film.len() > 0 {
+        let f = s.film[0]
+        if !f.ready { return .None }
+        // At its end, a film stands still, and nobody paused it.
+        let still = !f.playing && !(f.channel == 0 && f.length > 0.0 && f.position > f.length - 1.0)
+        return .Some(Held { medium: if f.channel != 0 { "channel" } else { "video" }, id: if f.channel != 0 { f.channel } else { f.item.id }, how: if still { "paused" } else { "plays" } })
+    }
+    if s.ear.is_empty() || s.ear[0].over { return .None }
+    let .Some(t) = tune_now(s) else { return .None }
+    .Some(Held { medium: "song", id: t.song.id, how: if s.ear[0].playing { "plays" } else { "paused" } })
+}
+
+/// Tells the server at once when the person pauses, goes on or closes the player. Call it often.
+priv fn watch_hold(mut s: State, mut l: Line) {
+    // A TV tells the server nothing, and this app does not know its player well enough.
+    if s.away || s.sign.open || is_casting(s) { s.watching.held = .None; return }
+    let now = held_now(s)
+    if s.watching.held is .Some(old) {
+        if !(now is .Some(n) && n.medium == old.medium && n.id == old.id) { l.ask(.Hold { held: Held { how: "over", ..old.clone() } }) }
+    }
+    if now is .Some(n) && (s.watching.held != now || n.how == "paused" && s.now >= s.watching.hold_at) {
+        l.ask(.Hold { held: n.clone() })
+        s.watching.hold_at = s.now + HOLD_EVERY
+    }
+    if s.watching.held != now { s.watching.held = move now }
 }
 
 /// Closes the players, because the owner stopped them.

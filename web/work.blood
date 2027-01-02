@@ -79,6 +79,7 @@ pub enum Msg {
     FindTv
     /// The server forgets the account at OpenSubtitles.
     NoWordsUser
+    NoHooks
     /// The short message goes away.
     Told
     /// Shows more photos.
@@ -125,7 +126,10 @@ priv struct StartPasskey { password: str }
 
 /// An absent part does not change, and an empty part removes the key.
 @derive(std.Json)
-priv struct NewKeys { tmdb: Option<str> = .None, subtitles: Option<str> = .None, user: Option<str> = .None, password: Option<str> = .None }
+priv struct NewKeys { tmdb: Option<str> = .None, subtitles: Option<str> = .None, user: Option<str> = .None, password: Option<str> = .None, hooks: Option<str> = .None }
+
+@derive(std.Json, Eq)
+priv struct Held { medium: str, id: i64, how: str }
 
 @derive(std.Json)
 priv struct Named { name: str }
@@ -343,10 +347,27 @@ priv fn find_match(mut s: State, mut c: web.Cmds<Msg>, id: i64, name: str) {
 
 priv fn field(f: web.Form, name: str) -> str { f.get(name) ?? "" }
 
+/// What this page plays. The page does not know if the person paused it.
+priv fn held_now(s: State) -> Option<Held> {
+    if s.route is .Watch(id) { return .Some(Held { medium: "video", id, how: "over" }) }
+    if s.route is .Channel(id) { return .Some(Held { medium: "channel", id, how: "over" }) }
+    if track_now(s) is .Some(t) { .Some(Held { medium: "song", id: t.song.id, how: "over" }) } else { .None }
+}
+
+/// Tells the server that the player of `old` is closed when the page plays something different now.
+priv fn end_old(mut s: State, mut c: web.Cmds<Msg>, old: Option<Held>) {
+    let now = held_now(s)
+    if now == old { return }
+    if old is .Some(h) { send(mut s, mut c, .Held, web.Request.put_json("/api/now", h.clone())) }
+    // The person can go back at once.
+    if now is .Some(n) { send(mut s, mut c, .Held, web.Request.put_json("/api/now", Held { how: "plays", ..n.clone() })) }
+}
+
 pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
     match move msg {
         .Go(route) => {
             if route == s.route { return }
+            let old = held_now(s)
             let searching = route is .Search(_) && s.route is .Search(_)
             let from: Option<(i64, i64)> = if s.route is .Photo(set, id) { .Some((set, id)) } else { .None }
             let beside = route is .Photo(_, _) && from.is_some()
@@ -355,6 +376,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if route is .Watch(_) { s.tune = .None; if s.route is .Playlist(id) { s.list = id } } else { s.list = 0 }
             s.arranging = false
             s.route = move route
+            end_old(mut s, mut c, old)
             s.ask = .None
             c.set_title(title_of(s))
             if from is .Some(p) && !beside && set_of(s.route) == .Some(p.0) {
@@ -487,9 +509,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .FindMatch(f) => {
             if s.route is .Fix(id) { s.problem = ""; find_match(mut s, mut c, id, field(f, "name")) }
         },
-        .Tune(t) => { s.tune = .Some(t); ask_sung(mut s, mut c) },
-        .Skip(by) => if tune_beside(s, by) is .Some(t) { s.tune = .Some(t); ask_sung(mut s, mut c) },
-        .Quiet => { s.tune = .None },
+        .Tune(t) => { let old = held_now(s); s.tune = .Some(t); end_old(mut s, mut c, old); ask_sung(mut s, mut c) },
+        .Skip(by) => if tune_beside(s, by) is .Some(t) { let old = held_now(s); s.tune = .Some(t); end_old(mut s, mut c, old); ask_sung(mut s, mut c) },
+        .Quiet => { let old = held_now(s); s.tune = .None; end_old(mut s, mut c, old) },
         .Heard(id) => send(mut s, mut c, .Heard, web.Request.put_json("/api/music/$id/heard", Chosen { id })),
         .MusicGenre(name) => { s.music_genre = move name },
         .Arrange => {
@@ -539,6 +561,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .NoFollow(id) => send(mut s, mut c, .TvChange, web.Request.delete("/api/tv/rules/$id")),
         .Love { id, yes } => send(mut s, mut c, .TvChange, web.Request.put_json("/api/tv/channels/$id", Loved { loved: yes })),
         .Hide { id, yes } => send(mut s, mut c, .TvChange, web.Request.put_json("/api/tv/channels/$id", Hidden { hidden: yes })),
+        .NoHooks => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { hooks: .Some("") })),
         .NoWordsUser => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { user: .Some(""), password: .Some("") })),
         .FindTv => if s.route is .Search(text) { send(mut s, mut c, .TvFound, web.Request.get("/api/tv/programs/${encoded(text.trim())}")) },
         .More => { s.portion += PORTION },
@@ -627,6 +650,7 @@ priv fn reply(mut s: State, mut c: web.Cmds<Msg>, f: web.Form) {
         },
         .TmdbKey => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { tmdb: .Some(field(f, "key")) })),
         .WordsKey => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { subtitles: .Some(field(f, "key")) })),
+        .Hooks => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { hooks: .Some(field(f, "key")) })),
         .WordsUser => send(mut s, mut c, .Change, web.Request.put_json("/api/keys", NewKeys { user: .Some(field(f, "name")), password: .Some(field(f, "password")) })),
         .Program(p) => match act_of(s, p) {
             .Watch => { shut(mut s, mut c); c.navigate(address_of(.Channel(p.channel))) },
@@ -748,7 +772,7 @@ priv fn answer(mut s: State, mut c: web.Cmds<Msg>, job: Job, move result: Result
         },
         .Actor => if r.json<Vec<i64>>() is .Ok(ids) { s.actor_items = ids.clone() },
         .Music => if r.json<Vec<Record>>() is .Ok(m) { s.music = m.clone(); c.set_title(title_of(s)) },
-        .Heard => (),
+        .Heard | .Held => (),
         .Playlists => if r.json<Vec<Playlist>>() is .Ok(p) { s.playlists = p.clone(); c.set_title(title_of(s)) },
         // The person can play a different song already.
         .Sung { id } => if track_now(s) is .Some(x) && x.song.id == id && r.json<Vec<SungLine>>() is .Ok(w) { s.sung = w.clone() },

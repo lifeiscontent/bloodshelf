@@ -87,6 +87,17 @@ For photos, each directory is an album. The date comes from the camera, or from 
 
 To get more artwork and descriptions from TMDB, open You in the app, then “Other services”, and give an API read access token. The variable `TMDB_TOKEN` does the same. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
+## Tell other programs what plays
+
+A program can learn when something plays, for example to make the room dark for a film. Open You, then “Other services”, and give the address to “Other programs”. Home Assistant gives such an address for an automation with a webhook. The server sends a `POST` with JSON:
+
+```json
+{"event":"play","at":1767225600,"person":"Ada","device":"iPhone","stars":0,
+ "media":{"kind":"video","id":5,"title":"Harbour","artist":"","season":0,"episode":0,"position_ms":0,"duration_ms":0}}
+```
+
+`event` is `play`, `pause`, `resume`, `stop`, `watched`, `rated` or `added`. When you save the address, the server sends `test`, which has no `media`. `kind` is `video`, `song` or `channel`. `duration_ms` is 0 when the server does not know the place in the film. A browser does not tell when a person pauses.
+
 ## Live TV
 
 Open your account page and push "Add channels". Bloodshelf finds an [HDHomeRun](https://www.silicondust.com) tuner in your home network without an address. For other channels, give the address of an M3U list. The guide comes from the tuner, from the list, or from an XMLTV address, which can end with `.gz`. Only the owner can add channels, and guests do not see them.

@@ -79,7 +79,7 @@ pub struct Device { pub id: i64, pub name: str, pub idle: i64, pub here: bool }
 
 /// One device that plays something. See `watching.blood`.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct NowPlaying { pub at: i64, pub who: i64, pub person: str, pub device: str, pub medium: str, pub id: i64, pub title: str, pub artist: str, pub season: i64, pub episode: i64, pub position_ms: i64, pub duration_ms: i64, pub lines: i64 }
+pub struct NowPlaying { pub at: i64, pub who: i64, pub person: str, pub device: str, pub medium: str, pub id: i64, pub title: str, pub artist: str, pub season: i64, pub episode: i64, pub position_ms: i64, pub duration_ms: i64, pub lines: i64, pub paused: bool = false }
 
 /// What the owner can put back. See `removed.blood` for the meaning of 0.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -257,6 +257,8 @@ pub enum Ask {
     TmdbKey
     WordsKey
     WordsUser
+    /// The addresses of the programs that learn what plays.
+    Hooks
     Program(TvProgram)
     /// Asks which episodes of a series the server records.
     Follow(TvProgram)
@@ -266,7 +268,7 @@ pub enum Ask {
 
 /// The keys for other services that the server has. It never shows the keys themselves.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "" }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "" }
 
 /// A line of the words of a song. The page does not know where the song is, thus it does not use the time.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -283,6 +285,7 @@ pub enum Job {
     NowPlaying
     Stopped
     StopSent
+    Held
     Removed
     Keys
     /// The film or the episodes went away.

@@ -136,6 +136,7 @@ pub enum Msg {
     /// Adds the subtitles number `n` of the list.
     GetWords { n: u64 }
     NoWordsUser
+    NoHooks
     /// The devices in a different home cannot use the server any more.
     NoAfar
     CopyInvitation
@@ -1025,6 +1026,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Ask { ask } => {
             if ask is .Age { id } && find_item(s.home, id) is .Some(i) { s.account.limits = Limits { age: i.age } }
             open_form(mut s, ask)
+            if ask == .Hooks { s.form.one = s.account.keys.hooks.clone() }
             if ask is .Words { id } { open_finds(mut s, id) }
             if ask is .Fetch { id, .. } { s.wish.sounds.clear(); s.orders.push(.Wish { id }) }
         },
@@ -1168,6 +1170,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CopyInvitation => {
             s.account.copied = true
             s.orders.push(.Copy)
+        },
+        .NoHooks => {
+            s.deeds.push(.Keys { new: NewKeys { hooks: .Some("") } })
+            s.orders.push(.Deeds)
         },
         .NoWordsUser => {
             s.deeds.push(.Keys { new: NewKeys { user: .Some("") } })

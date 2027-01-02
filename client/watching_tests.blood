@@ -1,0 +1,17 @@
+namespace bloodshelf_client
+
+test "the server learns a pause one time in twenty seconds, and the next film ends this one" {
+    let l = line_for_test()
+    let s = State { film: [Playing { item: film_for_test(1, "Harbour", "", 2020), ready: true }] }
+    watch_hold(mut s, mut l)
+    watch_hold(mut s, mut l)
+    s.film[0].playing = false
+    watch_hold(mut s, mut l)
+    s.now = HOLD_EVERY + 1.0
+    watch_hold(mut s, mut l)
+    s.film = [Playing { item: film_for_test(2, "Copper", "", 2020), ready: true }]
+    watch_hold(mut s, mut l)
+    let hows: Vec<str> = []
+    for a in l.waiting { if a.ask is .Hold { held } { hows.push("${held.id} ${held.how}") } }
+    assert hows == ["1 plays", "1 paused", "1 paused", "1 over", "2 plays"]
+}

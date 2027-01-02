@@ -329,6 +329,10 @@ priv fn tick(mut a: App, place: i32, about: i32) needs { Phone } {
         if a.glance_at > 0.0 { bloodshelf_client.watch_player(mut a.s, a.glance, now, a.s.now - a.glance_at, a.steered) }
         // The person decided: this is not a difference from what the app wants any more.
         if a.s.together.acts.len() > 0 { a.steered = now.rate }
+        // The person uses the buttons of the phone. Before its first picture, a player does not play, and it is not paused.
+        if a.s.together.id == 0 {
+            if now.rate > 0.0 { a.s.film[0].playing = true } else if a.glance_at > 0.0 && a.glance.rate > 0.0 { a.s.film[0].playing = false }
+        }
         rate = now.rate
         a.glance = now
         a.glance_at = a.s.now

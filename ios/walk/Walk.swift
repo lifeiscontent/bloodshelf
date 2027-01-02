@@ -997,7 +997,25 @@ final class Walk: XCTestCase {
     }
 
     /// The owner stops the film on a different device while it plays. The person "Ada" has the password in `PASSWORD`.
-    func testStopped() throws {
+    /// The server learns the pause and the end at once. A receiver of its messages shows them.
+    func testHeld() throws {
+        try signIn()
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        touch("Play", whole: true)
+        sleep(7)
+        press("Play/Pause")
+        sleep(4)
+        press("Play/Pause")
+        sleep(4)
+        press("Close Button")
+        sleep(4)
+        picture("held after")
+    }
+
+    private func signIn() throws {
         let password = try XCTUnwrap(ProcessInfo.processInfo.environment["PASSWORD"])
         app.launch()
         touch("For example")
@@ -1008,6 +1026,10 @@ final class Walk: XCTestCase {
         app.typeText("Ada\n")
         sleep(1)
         app.typeText(password + "\n")
+    }
+
+    func testStopped() throws {
+        try signIn()
         touch("Library", whole: true)
         sleep(1)
         touch("Harbour")

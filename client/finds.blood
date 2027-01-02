@@ -38,11 +38,11 @@ pub struct Finds { pub id: i64 = 0, pub language: str = "", pub found: Vec<Found
 
 /// The keys that the server has. Only the owner gets them, and never the keys themselves.
 @derive(std.Json, Eq, Show)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "" }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "" }
 
 /// An absent part does not change, and an empty part removes the key.
 @derive(std.Json, Eq, Show)
-pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None }
+pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None, pub hooks: Option<str> = .None }
 
 priv fn ask_words(to: Server, id: i64, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let res = send(to, http.ClientRequest.get("${to.at()}/api/items/$id/words/$language"))?
@@ -194,6 +194,18 @@ priv fn draw_finds(mut v: ui.View<Msg>, s: State, size: ui.Size, wide: f32) {
     }
 }
 
+/// The programs that learn what people play.
+priv fn hook_row(k: Keys) -> Row {
+    let row = Row {
+        name: "Other programs", facts: "Off. A program can learn when something plays, for example to make the room dark for a film.",
+        all: [Button { text: if k.hooks.is_empty() { "Add address" } else { "Change" }, msg: .Ask { ask: .Hooks } }],
+    }
+    if k.hooks.is_empty() { return row }
+    row.facts = if k.hooks_trouble.len() > 0 { "On, but ${k.hooks_trouble}" } else { "On. They learn who plays what, and on which device:\n${k.hooks.replace(" ", "\n")}" }
+    row.all.push(Button { text: "Turn off", msg: .NoHooks })
+    row
+}
+
 /// The services that the server asks on the Internet, for the account page of the owner.
 priv fn key_rows(s: State) -> Vec<Row> {
     let k = s.account.keys
@@ -208,5 +220,6 @@ priv fn key_rows(s: State) -> Vec<Row> {
         },
     ]
     if k.subtitles { out[1].all.push(if k.user.is_empty() { Button { text: "Add account", msg: .Ask { ask: .WordsUser } } } else { Button { text: "Remove account", msg: .NoWordsUser } }) }
+    out.push(hook_row(k))
     out
 }

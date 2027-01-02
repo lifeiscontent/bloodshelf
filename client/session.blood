@@ -105,7 +105,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Denied { note } => {
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } {
                 // A wrong secret goes away. A name stays, thus the person can correct it.
-                let one = if s.pages[s.pages.len() - 1] is .Form { ask: .Add | .Keep { .. } | .NameList { .. } | .TmdbKey | .WordsKey | .WordsUser } { s.form.one.clone() } else { "" }
+                let one = if s.pages[s.pages.len() - 1] is .Form { ask: .Add | .Keep { .. } | .NameList { .. } | .TmdbKey | .WordsKey | .WordsUser | .Hooks } { s.form.one.clone() } else { "" }
                 s.form = Form { one, note: move note }
                 s.orders.push(.Focus)
             } else {

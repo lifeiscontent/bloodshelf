@@ -204,6 +204,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE | SUNG_ROUTE => answer_music(req, v)?,
         NOW_ROUTE => if v.role == "owner" { http.Response.json(200, now_playing(std.sys.Clock.now())?) } else { only_owner() },
         SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
+        HOLD_ROUTE => answer_hold(req, v),
         STOP_ROUTE | STOPPED_ROUTE => answer_stop(req, v),
         STARS_ROUTE | SONG_STARS_ROUTE => answer_stars(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,

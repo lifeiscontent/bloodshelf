@@ -162,6 +162,10 @@ pub shareable service Together {
     /// See `watching.blood`. `lines` is -1 when the part has no picture.
     fn part(device: i64, person: i64, what: Played, lines: i64)
     fn place(device: i64, person: i64, what: Played, position_ms: i64)
+    /// See `note_hold`.
+    fn hold(device: i64, person: i64, what: Played, how: str)
+    /// The last place in a video that an app told, also after its player closed.
+    fn last_place(device: i64, person: i64, what: Played) -> Option<i64>
     /// What plays now.
     fn uses() -> Vec<Use>
     /// Stops what the person plays on the device. The result is false when nothing plays there.
@@ -236,6 +240,18 @@ pub layer TogetherLive: Together needs { std.sys.Clock } {
     fn place(device: i64, person: i64, what: Played, position_ms: i64) {
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(used, { mut u => note_place(mut u, device, person, what, position_ms, now) })
+    }
+
+    fn hold(device: i64, person: i64, what: Played, how: str) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(used, { mut u => note_hold(mut u, device, person, what, how, now) })
+    }
+
+    fn last_place(device: i64, person: i64, what: Played) -> Option<i64> {
+        std.sync.Shared.with_mutex(used, { mut u =>
+            let .Some(n) = u.find_index({ x => x.device == device && x.person == person && x.what == what }) else { return .None }
+            if u[n].position_ms < 0 { .None } else { .Some(u[n].position_ms) }
+        })
     }
 
     fn uses() -> Vec<Use> {

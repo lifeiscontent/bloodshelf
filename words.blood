@@ -70,11 +70,11 @@ priv struct WantedWords { id: i64, sounds: bool }
 
 /// Tells which keys the server has.
 @derive(std.Json, Eq, Show)
-priv struct KeysNow { tmdb: bool, subtitles: bool, user: str }
+priv struct KeysNow { tmdb: bool, subtitles: bool, user: str, hooks: str, hooks_trouble: str }
 
 /// An absent part does not change. An empty part removes the key.
 @derive(std.Json)
-priv struct NewKeys { tmdb: Option<str>, subtitles: Option<str>, user: Option<str>, password: Option<str> }
+priv struct NewKeys { tmdb: Option<str>, subtitles: Option<str>, user: Option<str>, password: Option<str>, hooks: Option<str> }
 
 priv fn stored_key(name: str) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT value FROM keys WHERE name = $name".scalar_opt<str>()? ?? "" }
 
@@ -272,6 +272,7 @@ priv fn keep_keys(new: NewKeys) needs { http.Client, sql.Db, std.sys.Clock } fai
         }
         store_key("tmdb", t)?
     }
+    if new.hooks is .Some(h) { keep_hooks(h)? }
     if new.subtitles is .Some(k) {
         if k.len() > 0 { let _ = ask_words(http.ClientRequest.get("$SUBTITLES_API/infos/formats"), k, "OpenSubtitles does not accept this key.")? }
         store_key("opensubtitles", k)?
@@ -293,7 +294,7 @@ priv fn answer_keys(req: http.Request, v: Visitor) -> http.Response needs { http
         // The server then asks TMDB about the library immediately.
         if new.tmdb is .Some(t) && t.len() > 0 { Shelf.put() }
     }
-    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")? })
+    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")?, hooks: stored_key("hooks")?, hooks_trouble: stored_key("hooks_trouble")? })
 }
 
 priv fn add_words_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

@@ -1,0 +1,47 @@
+namespace bloodshelf
+
+priv fn names_of(a: [NowPlaying], b: [NowPlaying]) -> Vec<str> { [m.event.clone() for m in changes_of(a, b, 1)] }
+
+test "a program learns the start, the pause, the end and the last minutes of a film" {
+    let film = NowPlaying { at: 7, who: 1, person: "Ada", device: "iPhone", medium: "video", id: 5, title: "Harbour", position_ms: 10_000, duration_ms: 600_000 }
+    let paused = NowPlaying { paused: true, ..film.clone() }
+    let end = NowPlaying { position_ms: 590_000, ..film.clone() }
+    let next = NowPlaying { id: 6, ..film.clone() }
+    assert names_of([], [film.clone()]) == ["play"] && names_of([film.clone()], [film.clone()]) == []
+    assert names_of([film.clone()], [paused.clone()]) == ["pause"] && names_of([paused], [film.clone()]) == ["resume"]
+    assert names_of([film.clone()], [end.clone()]) == ["watched"] && names_of([end.clone()], [end.clone()]) == []
+    assert names_of([end], [next]) == ["stop", "play"]
+    assert changes_of([film], [], 1)[0].person == "Ada"
+}
+
+test "a closed player is away at once, also when its last parts come later" {
+    let all: Vec<Use> = []
+    let second: u64 = 1_000_000_000
+    note_part(mut all, 7, 1, ANT, 0, second)
+    note_hold(mut all, 7, 1, ANT, "paused", 2 * second)
+    assert all[0].is_on(40 * second) && all[0].paused
+    note_hold(mut all, 7, 1, ANT, "over", 3 * second)
+    note_part(mut all, 7, 1, ANT, 0, 4 * second)
+    assert !all[0].is_on(4 * second)
+    // The person starts it again.
+    note_hold(mut all, 7, 1, ANT, "plays", 5 * second)
+    assert all[0].is_on(5 * second) && !all[0].paused
+}
+
+test "new media and new stars are news one time" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, TogetherLive } {
+        open_library()?
+        put_video("/v/Harbour.mp4", "Harbour")?
+        let seen = start_seeing(1)?
+        assert look_again(mut seen, 1)?.is_empty()
+        put_video("/v/Copper.mp4", "Copper")?
+        let _ = sql"INSERT INTO stars(person, work, stars) VALUES(1, 'movie|copper|0', 4)".exec()?
+        let news = look_again(mut seen, 1)?
+        assert [n.event.clone() for n in news] == ["added", "rated"]
+        assert news[1].stars == 4 && news[1].media is .Some(m) && m.title == "Copper"
+        assert look_again(mut seen, 1)?.is_empty()
+        // SQLite gives the new stars the same row.
+        let _ = sql"INSERT OR REPLACE INTO stars(person, work, stars) VALUES(1, 'movie|copper|0', 2)".exec()?
+        assert look_again(mut seen, 1)?.len() == 1
+    }
+}
