@@ -25,13 +25,13 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta, Stream, Mka, Dsd, Musepack, Shorten }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta, Stream, Mka, Dsd, Musepack, Shorten, Amr }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
     let n = std.text.ascii_lower_str(name)
     if n.ends_with(".mp3") { return .Some(.Mp3) }
-    if n.ends_with(".m4a") || n.ends_with(".m4b") || n.ends_with(".m4r") { return .Some(.M4a) }
+    if n.ends_with(".m4a") || n.ends_with(".m4b") || n.ends_with(".m4r") || n.ends_with(".3ga") { return .Some(.M4a) }
     if n.ends_with(".flac") { return .Some(.Flac) }
     if n.ends_with(".wav") { return .Some(.Wav) }
     if n.ends_with(".aif") || n.ends_with(".aiff") || n.ends_with(".aifc") { return .Some(.Aiff) }
@@ -46,6 +46,7 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if is_dsd(n) { return .Some(.Dsd) }
     if is_musepack(n) { return .Some(.Musepack) }
     if is_shorten(n) { return .Some(.Shorten) }
+    if is_amr(n) { return .Some(.Amr) }
     .None
 }
 
@@ -54,8 +55,8 @@ pub fn is_far_song(name: str) -> bool {
     match song_kind(name) { .Some(.Mp3 | .M4a | .Flac | .Wav | .Aiff | .Aac) | .None => false, _ => true }
 }
 
-/// Tells if the server changes the song to AAC. A WAV or AIFF file can have the sound of an old codec.
-priv fn must_change(path: str, codec: str) -> bool { is_far_song(path) || song_kind(path) is .Some(.Wav | .Aiff) && codec != "pcm" }
+/// Tells if the server changes the song to AAC. A WAV, AIFF or M4A file can have the sound of an old codec.
+priv fn must_change(path: str, codec: str) -> bool { is_far_song(path) || codec.starts_with("amr") || song_kind(path) is .Some(.Wav | .Aiff) && codec != "pcm" }
 
 /// Reads the number at the start of a text such as `3/12` or `1997-05-21`.
 priv fn first_number(text: str) -> Option<i64> {
@@ -632,7 +633,7 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
         .Flac => read_flac(fd, size)?,
         _ => provide { remux.file.OnDisk(path) } {
             let tape = Tape.open()?
-            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, .Stream => stream_tags(mut tape)?, .Mka => mka_tags()?, .Dsd => dsd_tags(mut tape)?, .Musepack => mpc_tags(mut tape)?, .Shorten => shn_tags(mut tape)?, _ => ogg_tags(mut tape)? }
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, .Stream => stream_tags(mut tape)?, .Mka => mka_tags()?, .Dsd => dsd_tags(mut tape)?, .Musepack => mpc_tags(mut tape)?, .Shorten => shn_tags(mut tape)?, .Amr => amr_tags(mut tape)?, _ => ogg_tags(mut tape)? }
         },
     }
 }

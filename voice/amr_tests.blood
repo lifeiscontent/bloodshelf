@@ -1,0 +1,48 @@
+namespace voice
+
+/// Two frames of 7.95 kbit/s, and 34 frames of AMR-WB with 12.65 kbit/s. The correct samples come from a different decoder.
+priv const FRAMES: str = "LGJJ0M74AUNMhhnsOpySC+gBTuBOLGkrc+BwGqQBUQzvCKEeKMyz31EO"
+priv const WIDE_FRAMES: str = "FDEAQUKC0LH2cQqvbMt0cEXCdJ5F/lRFaPfg99Tk7cRAFEAIL++0aEl3skyXvHqnPTqf/GHGh1HOWRMNT+r5kjgoFABKNe1+eJelaoYJhoNChCTFpxk4gSifsvVbl7e1J2q4FERAUtDRpAV3umMukUJt7ES1Rb1BkiZLGSUbCJi8J5lgFHEGOezv0/FCH//8n9qWy2+oMM1CyruqlWYEoCIsStGIFHNOxCK3yCMgWkR35R4ArbM4nJrFFKNFbveQ9N1sWmy4FEhLhLK5rF0hTyprG1KQVn65z1QfAHm5JoHw4dgeGD3YFGkANObvyFDje+ybDetIAZ7vxdi++pn/meTxHayhKorQFEo8EI1LNLpW5Y5YmQf9x+3FGNySLtDJ7Qzv2nzdGJMAFEDAKLsyzgEwXSmBqwq37EmMXMTXihlZYQAIUwIUwa+YFGz69lUS0o1WWCkg20vELp7eqxZsdtxulEBT79MCW/zYFOcAM5GWwSehkXptygrkcbSxkTCCmxDgtBfCQs8i1QGQFEN+EQAEQiyA37oXQdX6Vi8Qtt045bjVdZRpUqY8MXaAFFFAKFBfBG2QXblMyJaVFttvbs9Wjgi8qaUiUeZJF2VoFEl+JLizLAJVUSiO0AYeJqMu2t03cWYufCl+B4HMryTIFFBEGlZ/0nXwfkfaT28MSbo1kcyaAyfXbrcAP9uox9foFEEAeF3XUHek9YlShTebImps71QyfWXX+eja3vHLsyAAFEQ+EMDpo0fxs6mTqqKp3JBLKeU91Q3jTYv4g+3qXbzgFHLEEVDTRRtxMYaSL78l50++jpKJnJXNEkR+pQ3UWkCIFOXAA8RBwktEW0D3EwTAbxf3fEbaunNXWOa9CKfZfLngFOU/8nNr5l2GfJ3cX/CmBZXBP7B9EsKDER/BwW2ihzAYFPsADKy/FDPE31NqrzSRebezFofHLyR17kpZDe0RPPIAFNEGCH5mcm6BeKPF9KA8SFzWijALktiDO39MTPL7hi3wFNd/zH7aLB/FxobcDA1FqFhtuEC3nQEdhhcx8WBDG8SYFLNtZBvdWvWxdU9YAWyBRZi7fFshFp5yko1/wCDD2njQFMlElGsU0gWFQwjB9AfYzNjEQWqR/Yj+paByAtbMobCAFIF8MOIRpqsEV0Kix0rUKDgtP62U4nw6u8hf/lcAfPhoFMFPCmC/BGOAxOxZBuADBObf6GEQMdmMqhWPxbpptDA4FMV/qbH2aD+RQMJtrFSjD+ax51xpVW1ORngObYh4Fin4FNV4saVpehaBZw9mUi2gViJa0tgi+ygApiDR7K8uPOUAFMVAAAj4MseBoVLghmKZETYmUwcW9Sb3dF7BbJsZxa/AFMk9mgfajVo1UslohX0GzO2MP9RZMBA+x74uG61LlOrQFKBXRNFsaPWVGIT7TLUPi743pqWOIuTrcslhbD94Abd4FIRMSzU9WfniVnYOYMmCeOxx+UJkXT9QNJiXAUGx9nSI"
+
+/// Tells if the last frame has the correct samples. A decoder can have small differences, because the standard for fractions permits them.
+priv fn is_near(sound: [f32], correct: [i64], step: u64) -> bool {
+    let from = sound.len() - correct.len() * step
+    [n for n in 0..correct.len() if ((sound[from + n * step].to_f64() * 32768.0).round().to_i64() - correct[n]).abs() > 240].is_empty()
+}
+
+test "AMR and AMR-WB have the samples of the standard" {
+    let d = std.enc.base64_decode_vec(std.bytes.of_str(FRAMES), .Standard)?
+    let (a, sound): (Amr, Vec<f32>) = (Amr.new(), [])
+    for (from, to) in amr_frames(d) { sound.append_move(a.decode(d[from..to])) }
+    assert sound.len() == 320 && is_near(sound, [-1707, 5309, 7472, -3220, -4028, 851, 2080, -4030, -2349, 2731, 3288, 1216, -1707, 414, -666, -3116, -72, 3399, -98, -5141], 8)
+    let d = std.enc.base64_decode_vec(std.bytes.of_str(WIDE_FRAMES), .Standard)?
+    let (a, sound): (AmrWide, Vec<f32>) = (AmrWide.new(), [])
+    for (from, to) in amr_wide_frames(d) { sound.append_move(a.decode(d[from..to])) }
+    assert sound.len() == 34 * 320 && is_near(sound, [-1206, -1712, 790, 531, -199, -1124, 222, 805, -18, -814, -953, 319, 989, -2773, -1286, 1975, 4931, 774, -4735, 192], 16)
+}
+
+test "damaged frames, absent frames and pauses of AMR do not stop it" {
+    let (a, b) = (Amr.new(), AmrWide.new())
+    for n in 0u64..600 {
+        let kind = [0u64, 7, 8, 15, 4, 9, 14, 2, 8, 6, 1, 3, 5, 9, 15, 15][(n * 7 + n / 16) % 16]
+        let d: Vec<u8> = [((n * 31 + k * k * 97 + k * 13) % 256).to_u8() for k in 0..n % 70]
+        if d.len() > 0 { d[0] = (kind << 3 | (if n % 5 == 0 { 0 } else { 4 })).to_u8() }
+        let (x, y) = (a.decode(d), b.decode(d))
+        assert x.len() == 160 && y.len() == 320
+        assert x.all({ s => s >= -1.0 && s <= 1.0 }) && y.all({ s => s >= -1.0 && s <= 1.0 })
+    }
+}
+
+test "the noise of a pause has the level that its frame tells" {
+    let d: Vec<u8> = [9 << 3 | 4, 0x51, 0x45, 0x14, 0xA9, 0x12]
+    // The level has six bits. Here it is 24, thus the noise before the filter has 24 / 5.25 powers of two.
+    d[4] = d[4] & 0xF0 | 6
+    d[5] = 0x10
+    let a = AmrWide.new()
+    let sound: Vec<f32> = []
+    for _ in 0..20 { sound.append_move(a.decode(d)) }
+    let sum: f64 = 0.0
+    for s in sound[3200..] { let x = s.to_f64() * 32768.0; sum += x * x }
+    let level = (sum / (sound.len() - 3200).to_f64()).sqrt()
+    assert level > 24.0 && level < 400.0
+}

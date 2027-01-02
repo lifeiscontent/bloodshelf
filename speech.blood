@@ -1,4 +1,5 @@
-/// Finds the sound of old telephones in files: GSM 06.10 and QCELP, which QuickTime calls PureVoice.
+/// Finds the sound of old telephones in files: GSM 06.10, QCELP, which QuickTime calls PureVoice, and AMR.
+/// It also opens songs that are only AMR.
 namespace bloodshelf
 
 priv fn is_windows_gsm(w: Wave) -> bool { (w.tag == 0x31 || w.tag == 0x32) && w.channels == 1 }
@@ -12,4 +13,44 @@ priv fn gsm_packing(t: remux.Track) -> Option<voice.Packing> {
 /// This sound always has one channel, but some files tell two.
 priv fn is_qcelp(t: remux.Track) -> bool {
     (t.codec_id == "Qclp" || t.codec_id == "sqcp" || t.codec_id == "mp4a" && t.codec is .Other && t.codec_private.len() > 4 && t.codec_private[0..4] == b"QLCM")
+}
+
+pub fn is_amr(name: str) -> bool { ends_in(name, [".amr", ".awb"]) }
+
+/// The start of an AMR file, and if its sound is the clear one with 16000 samples in one second. Files with many channels have
+/// a different start, and nobody makes them.
+priv fn amr_start(d: [u8]) -> Option<(u64, bool)> {
+    if d.len() > 9 && d[0..9] == b"#!AMR-WB\n" { return .Some((9, true)) }
+    if d.len() > 6 && d[0..6] == b"#!AMR\n" { .Some((6, false)) } else { .None }
+}
+
+/// The frames in a packet of a song. A frame has 20 ms.
+priv const AMR_FRAMES: u64 = 10
+
+priv fn index_amr(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let .Some((skip, clear)) = amr_start(t.bytes(base, std.num.min(t.size - base, 16))?) else { fail bad_reel("the file is not AMR") }
+    let (rate, samples): (u64, u64) = if clear { (16_000, 320) } else { (8000, 160) }
+    let clips: Vec<Clip> = []
+    let (at, from, frames): (u64, u64, u64) = (base + skip, base + skip, 0)
+    while at < t.size {
+        let here = t.reach(at, 1)?
+        let end = at + voice.amr_size(t.window[here], clear)
+        if end > t.size { break }
+        at = end
+        frames += 1
+        if frames % AMR_FRAMES == 0 {
+            clips.push(Clip { from, size: at - from, at: ((frames - AMR_FRAMES) * samples).to_i64(), key: true })
+            from = at
+        }
+        if clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
+    }
+    let left = frames % AMR_FRAMES
+    if left > 0 { clips.push(Clip { from, size: at - from, at: ((frames - left) * samples).to_i64(), key: true }) }
+    if clips.is_empty() { fail bad_reel("the file has no sound") }
+    [Strip { is_video: false, entry: sound_entry(if clear { "sawb" } else { "samr" }, 1, 16, rate, []), rate: rate.to_i64(), last: ((if left > 0 { left } else { AMR_FRAMES }) * samples).to_i64(), size: at, runs: [Run { from: 0, at: 0 }], clips }]
+}
+
+priv fn amr_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let s = index_amr(mut t, past_id3(mut t)?)?
+    Tags { codec: if s[0].rate == 16_000 { "amr-wb" } else { "amr" }, duration_ms: (s[0].clips[s[0].clips.len() - 1].at + s[0].last) * 1000 / s[0].rate }
 }

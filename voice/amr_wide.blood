@@ -1,0 +1,589 @@
+/// Decodes AMR-WB, the clear speech of newer mobile phones with 16000 samples in one second. See 3GPP TS 26.190, 26.192 and 26.201.
+///
+/// It works like AMR in `amr.blood`, with 12800 samples in one second and four parts of 64. The sounds above 6400 Hz are only
+/// noise with the correct form, and they come last.
+namespace voice
+
+const WIDE_PART: u64 = 64
+/// The sound before the part that the pitch can use: the longest lag, and the half of the filter between samples.
+const WIDE_MEMORY: u64 = 248
+/// The bytes of a frame after its first byte. Number 9 is the noise of a pause. Numbers 14 and 15 have nothing.
+const WIDE_BYTES: [u64; 16] = [17, 23, 32, 36, 40, 46, 50, 58, 60, 5, 0, 0, 0, 0, 0, 0]
+const WIDE_BITS: [u64; 10] = [132, 177, 253, 285, 317, 365, 397, 461, 477, 35]
+const WIDE_START: [f64; 16] = [1024.0, 2048.0, 3072.0, 4096.0, 5120.0, 6144.0, 7168.0, 8192.0, 9216.0, 10240.0, 11264.0, 12288.0, 13312.0, 14336.0, 15360.0, 3840.0]
+/// How much of the new filter each part has.
+const WIDE_STEPS: [f64; 4] = [0.45, 0.8, 0.96, 1.0]
+const WIDE_PITCH_LEFT: [f64; 7] = [1.0, 0.95, 0.9, 0.75, 0.23, 0.05, 0.01]
+const WIDE_PULSES_LEFT: [f64; 7] = [1.0, 0.5, 0.25, 0.25, 0.25, 0.15, 0.1]
+const QUIET: [f64; 16] = [0.0; 16]
+
+pub struct AmrWide {
+    past: Vec<f64>,
+    /// The frequencies of the frames before, and the difference that the next frame learns from.
+    lines: [f64; 16], waves: [f64; 16], told: [f64; 16], older: [[f64; 16]; 3], fresh: bool,
+    /// The gains of the pulses before, in decibels. The last one is first.
+    levels: [f64; 4], pitches: [f64; 5], pulses: [f64; 5], last: f64,
+    lag: i64, tilt: f64, steady: f64,
+    spread: u64, before: f64, weak: [f64; 6],
+    mouth: [f64; 16], dark: f64, low: [f64; 4], ends: [f64; 24],
+    /// The sounds above 6400 Hz.
+    slope: [f64; 4], top: [f64; 20], band: [f64; 31], limit: [f64; 31],
+    still: u64, lost: u64, was_lost: bool, seed: u64, rate: u64,
+    pause: WidePause,
+}
+
+/// The noise in a pause. `from` and `to` are its level in powers of two, and `age` counts the frames after `to` came.
+struct WidePause { on: bool, from: f64, to: f64, old: [f64; 16], new: [f64; 16], age: u64, length: u64, shaky: bool, levels: [f64; 8], shapes: Vec<[f64; 16]> }
+
+pub fn AmrWide.new() -> AmrWide {
+    AmrWide {
+        past: Vec.filled(WIDE_MEMORY + WIDE_PART + 1, 0.0), lines: WIDE_START, waves: QUIET, told: QUIET, older: [WIDE_START, WIDE_START, WIDE_START], fresh: true,
+        levels: [-14.0; 4], pitches: [0.0; 5], pulses: [0.0; 5], last: 0.0, lag: 64, tilt: 0.0, steady: 0.0, spread: 0, before: 0.0, weak: [0.0; 6],
+        mouth: QUIET, dark: 0.0, low: [0.0; 4], ends: [0.0; 24], slope: [0.0; 4], top: [0.0; 20], band: [0.0; 31], limit: [0.0; 31],
+        still: 0, lost: 0, was_lost: false, seed: 1, rate: 2,
+        pause: WidePause { on: false, from: 3.4, to: 3.4, old: WIDE_START, new: WIDE_START, age: 0, length: 4, shaky: false, levels: [2.4; 8], shapes: Vec.filled(8, WIDE_START) },
+    }
+}
+
+/// The start and the end of each frame of a packet, with its first byte.
+pub fn amr_wide_frames(d: [u8]) -> Vec<(u64, u64)> { frames_with(d, WIDE_BYTES) }
+
+/// The bits of a frame in the order of the numbers.
+struct Numbers { bits: [u8; 477], at: u64 }
+
+fn Numbers.take(mut b: Numbers, count: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..count { out = out << 1 | (if b.at < 477 { b.bits[b.at] } else { 0 }).to_u64(); b.at += 1 }
+    out
+}
+
+/// The important bits of a frame are first. This puts them back.
+fn wide_numbers(d: [u8], kind: u64) -> Numbers {
+    let b = Numbers { bits: [0; 477], at: 0 }
+    let first: u64 = 0
+    for k in 0..kind { first += WIDE_BITS[k] }
+    for n in 0..WIDE_BITS[kind] { b.bits[WIDE_PLACES_OF_BITS[first + n].to_u64()] = d[n >> 3] >> (7 - (n & 7)).to_u8() & 1 }
+    b
+}
+
+/// Decodes one frame with its first byte. The result has 320 samples.
+pub fn AmrWide.decode(mut a: AmrWide, d: [u8]) -> Vec<f32> {
+    let kind = if d.is_empty() { 15 } else { (d[0] >> 3 & 15).to_u64() }
+    let whole = d.len() > WIDE_BYTES[kind] && kind < 10 && d[0] & 4 != 0
+    if kind == 9 || a.pause.on && !whole {
+        let news: Vec<u8> = if whole { d[1..].to_vec() } else { [] }
+        return a.rest(news)
+    }
+    if whole { a.rate = kind }
+    a.lost = if whole { a.lost / 2 } else { std.num.min(a.lost + 1, 6) }
+    if a.pause.on { a.lost = 2 }
+    a.pause.on = false
+    let out = a.speak(if whole { wide_numbers(d[1..], kind) } else { Numbers { bits: [0; 477], at: 0 } }, !whole)
+    a.was_lost = !whole
+    out
+}
+
+fn AmrWide.chance(mut a: AmrWide) -> f64 {
+    a.seed = (a.seed * 1103515245 + 12345) % 2147483648
+    (a.seed >> 15).to_f64() / 32768.0 - 1.0
+}
+
+fn wide_order(mut lines: [f64; 16]) {
+    let least: f64 = 128.0
+    for n in 0..15u64 {
+        if lines[n] < least { lines[n] = least }
+        least = lines[n] + 128.0
+    }
+}
+
+fn AmrWide.read_lines(mut a: AmrWide, mut b: Numbers, lost: bool) -> [f64; 16] {
+    let out = QUIET
+    if lost {
+        for n in 0..16u64 {
+            let usual = (WIDE_LINES[n].to_f64() + a.older[0][n] + a.older[1][n] + a.older[2][n]) / 4.0
+            out[n] = a.lines[n] * 0.9 + usual * 0.1
+            a.told[n] = (out[n] - usual - a.told[n] / 3.0) / 2.0
+        }
+        wide_order(mut out)
+        return out
+    }
+    let (one, two) = (b.take(8) * 9, b.take(8) * 7)
+    for n in 0..9u64 { out[n] = WIDE_A[one + n].to_f64() }
+    for n in 0..7u64 { out[n + 9] = WIDE_B[two + n].to_f64() }
+    if a.rate == 0 {
+        let (x, y, z) = (b.take(7) * 5, b.take(7) * 4, b.take(6) * 7)
+        for n in 0..5u64 { out[n] = out[n] + SLOW_A1[x + n].to_f64() }
+        for n in 0..4u64 { out[n + 5] = out[n + 5] + SLOW_A2[y + n].to_f64() }
+        for n in 0..7u64 { out[n + 9] = out[n + 9] + SLOW_B1[z + n].to_f64() }
+    } else {
+        let (x, y, z) = (b.take(6) * 3, b.take(7) * 3, b.take(7) * 3)
+        let (v, w) = (b.take(5) * 3, b.take(5) * 4)
+        for n in 0..3u64 {
+            out[n] = out[n] + WIDE_A1[x + n].to_f64()
+            out[n + 3] = out[n + 3] + WIDE_A2[y + n].to_f64()
+            out[n + 6] = out[n + 6] + WIDE_A3[z + n].to_f64()
+            out[n + 9] = out[n + 9] + WIDE_B1[v + n].to_f64()
+        }
+        for n in 0..4u64 { out[n + 12] = out[n + 12] + WIDE_B2[w + n].to_f64() }
+    }
+    for n in 0..16u64 {
+        let now = out[n]
+        out[n] = now + WIDE_LINES[n].to_f64() + a.told[n] / 3.0
+        a.told[n] = now
+    }
+    a.older = [out, a.older[0], a.older[1]]
+    wide_order(mut out)
+    out
+}
+
+/// The last number of a filter is not a frequency. It has the half of the scale of the others.
+fn wide_waves(lines: [f64; 16]) -> [f64; 16] {
+    let out = QUIET
+    for n in 0..16u64 { out[n] = std.f64.cos(PI * lines[n] * (if n == 15 { 2.0 } else { 1.0 }) / 16384.0) }
+    out
+}
+
+/// Makes the filter from the cosines of its frequencies. The first number of the filter is one, and it is not here.
+fn wide_mouth(w: [f64]) -> Vec<f64> {
+    let (size, half) = (w.len(), w.len() / 2)
+    let (p, q) = (half_mouth(w, 0, half), half_mouth(w, 1, half - 1))
+    let end = w[size - 1]
+    for n in 0..half - 2 { let i = half - 1 - n; q[i] = q[i] - q[i - 2] }
+    let out: Vec<f64> = Vec.filled(size, end)
+    for i in 1..half {
+        let (x, y) = (p[i] * (1.0 + end), q[i] * (1.0 - end))
+        out[i - 1] = (x + y) / 2.0
+        out[size - i - 1] = (x - y) / 2.0
+    }
+    out[half - 1] = p[half] * (1.0 + end) / 2.0
+    out
+}
+
+/// Multiplies `1 - 2 w z + z²` for each second number. The result has the first half, because both halves are the same.
+fn half_mouth(w: [f64], first: u64, count: u64) -> Vec<f64> {
+    let f: Vec<f64> = Vec.filled(count * 2 + 3, 0.0)
+    f[2] = 1.0
+    for j in 0..count {
+        let c = w[first + j * 2] * 2.0
+        for i in 0..count * 2 + 1 { let k = count * 2 + 2 - i; f[k] = f[k] - c * f[k - 1] + f[k - 2] }
+    }
+    f[2..count + 3].to_vec()
+}
+
+/// Puts the sound of the time before into the part, and one sample more.
+fn AmrWide.repeat(mut a: AmrWide, lag: i64, fourths: i64) {
+    let from = WIDE_MEMORY - lag.to_u64() - 15 - (if fourths > 0 { 1 } else { 0 })
+    let row = (if fourths > 0 { fourths - 1 } else { 3 }).to_u64() * 32
+    for n in 0..WIDE_PART + 1 {
+        let sum: f64 = 0.0
+        for i in 0..32u64 { sum += a.past[from + n + i] * FOURTHS[row + i].to_f64() }
+        a.past[WIDE_MEMORY + n] = sum / 16384.0
+    }
+}
+
+/// These read the places of one to six pulses. A place has `bits` bits, and the bit above place 15 tells that the pulse goes down.
+fn one_pulse(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    out.push((x & (1u64 << bits) - 1) + from + (x >> bits & 1) * 16)
+}
+
+fn two_pulses(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    let mask = (1u64 << bits) - 1
+    let (one, two, down) = ((x >> bits & mask) + from, (x & mask) + from, (x >> bits * 2 & 1) * 16)
+    out.push(one + down)
+    out.push(two + (if two < one { 16 - down } else { down }))
+}
+
+fn three_pulses(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    two_pulses(x, bits - 1, from + (x >> bits * 2 - 1 & 1) * (1u64 << bits - 1), mut out)
+    one_pulse(x >> bits * 2, bits, from, mut out)
+}
+
+fn four_pulses(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    let less = bits - 1
+    let high = from + (1u64 << less)
+    match x >> bits * 4 - 2 & 3 {
+        0 => {
+            let side = if x >> less * 4 + 1 & 1 == 1 { high } else { from }
+            two_pulses(x, less - 1, side + (x >> less * 2 - 1 & 1) * (1u64 << less - 1), mut out)
+            two_pulses(x >> less * 2, less, side, mut out)
+        },
+        1 => { one_pulse(x >> less * 3 + 1, less, from, mut out); three_pulses(x, less, high, mut out) },
+        2 => { two_pulses(x >> less * 2 + 1, less, from, mut out); two_pulses(x, less, high, mut out) },
+        _ => { three_pulses(x >> less + 1, less, from, mut out); one_pulse(x, less, high, mut out) },
+    }
+}
+
+fn five_pulses(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    three_pulses(x >> bits * 2 + 1, bits - 1, from + (x >> bits * 5 - 1 & 1) * (1u64 << bits - 1), mut out)
+    two_pulses(x, bits, from, mut out)
+}
+
+fn six_pulses(x: u64, bits: u64, from: u64, mut out: Vec<u64>) {
+    let less = bits - 1
+    let high = from + (1u64 << less)
+    let (one, two) = if x >> bits * 6 - 5 & 1 == 0 { (from, high) } else { (high, from) }
+    match x >> bits * 6 - 4 & 3 {
+        0 => { five_pulses(x >> bits, less, one, mut out); one_pulse(x, less, one, mut out) },
+        1 => { five_pulses(x >> bits, less, one, mut out); one_pulse(x, less, two, mut out) },
+        2 => { four_pulses(x >> less * 2 + 1, less, one, mut out); two_pulses(x, less, two, mut out) },
+        _ => { three_pulses(x >> less * 3 + 1, less, from, mut out); three_pulses(x, less, high, mut out) },
+    }
+}
+
+fn wide_pulses(mut b: Numbers, rate: u64) -> [f64; 64] {
+    let code: [f64; 64] = [0.0; 64]
+    if rate == 0 {
+        let x = b.take(12)
+        code[(x >> 6 & 31) * 2] = if x >> 11 & 1 == 0 { 1.0 } else { -1.0 }
+        code[(x & 31) * 2 + 1] = if x >> 5 & 1 == 0 { 1.0 } else { -1.0 }
+        return code
+    }
+    let sizes: [u64; 4] = match rate { 1 => [5; 4], 2 => [9; 4], 3 => [13, 13, 9, 9], 4 => [13; 4], 5 => [2; 4], 6 => [10, 10, 2, 2], _ => [11; 4] }
+    let more: [u64; 4] = match rate { 5 => [14; 4], 6 => [10, 10, 14, 14], 7 | 8 => [11; 4], _ => [0; 4] }
+    let words: [u64; 4] = [0; 4]
+    for n in 0..4u64 { words[n] = b.take(sizes[n]) }
+    for n in 0..4u64 {
+        let x = words[n] << more[n] | b.take(more[n])
+        let places: Vec<u64> = []
+        match sizes[n] + more[n] {
+            5 => { one_pulse(x, 4, 0, mut places) },
+            9 => { two_pulses(x, 4, 0, mut places) },
+            13 => { three_pulses(x, 4, 0, mut places) },
+            16 => { four_pulses(x, 4, 0, mut places) },
+            20 => { five_pulses(x, 4, 0, mut places) },
+            _ => { six_pulses(x, 4, 0, mut places) },
+        }
+        for p in places { let k = (p & 15) * 4 + n; code[k] = code[k] + (if p & 16 == 0 { 1.0 } else { -1.0 }) }
+    }
+    code
+}
+
+fn strength(wave: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for w in wave { sum += w * w }
+    sum
+}
+
+/// Makes the pulses wider if the pitch is weak. Only the two slowest rates have so few pulses that they need this.
+fn AmrWide.spread_pulses(mut a: AmrWide, code: [f64; 64], pitch: f64, gain: f64) -> [f64; 64] {
+    let way: u64 = if pitch < 0.6 { 0 } else if pitch < 0.9 { 1 } else { 2 }
+    for n in 0..5u64 { a.weak[5 - n] = a.weak[4 - n] }
+    a.weak[0] = pitch
+    if gain > a.before * 3.0 { way = std.num.min(way + 1, 2) } else {
+        let count: u64 = 0
+        for g in a.weak { if g < 0.6 { count += 1 } }
+        if count > 2 { way = 0 }
+        if way > a.spread + 1 { way -= 1 }
+    }
+    a.before = gain
+    a.spread = way
+    way += a.rate
+    if way > 1 { return code }
+    let out: [f64; 64] = [0.0; 64]
+    for n in 0..64u64 {
+        if code[n] == 0.0 { continue }
+        for i in 0..64u64 { let k = (n + i) % 64; out[k] = out[k] + code[n] * (if way == 0 { WIDE_SPREAD[i] } else { WIDE_HALF_SPREAD[i] }).to_f64() / 32768.0 }
+    }
+    out
+}
+
+/// Reads the gains of the pitch and of the pulses.
+fn AmrWide.gains(mut a: AmrWide, mut b: Numbers, lost: bool, code: [f64; 64]) -> (f64, f64) {
+    let even = 1.0 / std.f64.max(strength(code) / 64.0, 0.000001).sqrt()
+    let (pitch, gain): (f64, f64) = (0.0, 0.0)
+    if lost {
+        pitch = std.f64.min(middle(a.pitches), 0.95)
+        gain = middle(a.pulses) * (if a.still > 2 { 1.0 } else { WIDE_PULSES_LEFT[a.lost] })
+        let level = std.f64.max((a.levels[0] + a.levels[1] + a.levels[2] + a.levels[3]) / 4.0 - 3.0, -14.0)
+        a.levels = [level, a.levels[0], a.levels[1], a.levels[2]]
+    } else {
+        let hope = 30.0 + 0.5 * a.levels[0] + 0.4 * a.levels[1] + 0.3 * a.levels[2] + 0.2 * a.levels[3]
+        let few = a.rate < 2
+        let k = b.take(if few { 6 } else { 7 }) * 2
+        pitch = (if few { WIDE_GAINS_LOW[k] } else { WIDE_GAINS_HIGH[k] }).to_f64() / 16384.0
+        let told = (if few { WIDE_GAINS_LOW[k + 1] } else { WIDE_GAINS_HIGH[k + 1] }).to_f64() / 2048.0
+        gain = told * std.f64.pow(10.0, hope / 20.0)
+        // A loud part after a lost one is often a mistake.
+        if a.was_lost && gain > 100.0 { gain = std.f64.min(gain, std.f64.max(a.last * 1.25, 100.0)) }
+        a.last = gain
+        a.levels = [20.0 * std.f64.log10(std.f64.max(told, 0.0005)), a.levels[0], a.levels[1], a.levels[2]]
+    }
+    for n in 0..4u64 { a.pitches[n] = a.pitches[n + 1]; a.pulses[n] = a.pulses[n + 1] }
+    a.pitches[4] = pitch
+    a.pulses[4] = gain
+    (if lost { pitch * WIDE_PITCH_LEFT[a.lost] } else { pitch }, gain * even)
+}
+
+fn AmrWide.speak(mut a: AmrWide, move b: Numbers, lost: bool) -> Vec<f32> {
+    if !lost { a.still = if b.take(1) == 0 { a.still + 1 } else { 0 } }
+    let was = a.lines
+    let lines = a.read_lines(mut b, lost)
+    let new = wide_waves(lines)
+    if a.fresh { a.waves = new }
+    a.fresh = false
+    let old = a.waves
+    a.waves = new
+    a.lines = lines
+    let change: f64 = 0.0
+    for n in 0..15u64 { change += (lines[n] - was[n]) * (lines[n] - was[n]) }
+    let calm = std.num.clamp(1.25 - change / 2621440.0, 0.0, 1.0)
+    let out: Vec<f32> = []
+    let least: i64 = 34
+    let sound: f64 = 0.0
+    for part in 0..4u64 {
+        let (w, now, step) = (QUIET, QUIET, WIDE_STEPS[part])
+        for n in 0..16u64 { w[n] = old[n] * (1.0 - step) + new[n] * step; now[n] = was[n] * (1.0 - step) + lines[n] * step }
+        let mouth = wide_mouth(w)
+        let (lag, fourths): (i64, i64) = (a.lag, 0)
+        if !lost {
+            let first = part == 0 || part == 2 && a.rate > 0
+            let x = b.take(if a.rate < 2 { if first { 8 } else { 5 } } else if first { 9 } else { 6 }).to_i64()
+            if !first {
+                if a.rate < 2 { lag = least + (x >> 1); fourths = (x & 1) * 2 } else { lag = least + (x >> 2); fourths = x & 3 }
+            } else {
+                if a.rate < 2 {
+                    if x < 116 { lag = 34 + (x >> 1); fourths = (x & 1) * 2 } else { lag = x - 24 }
+                } else if x < 376 { lag = 34 + (x >> 2); fourths = x & 3 } else if x < 440 { lag = 128 + (x - 376 >> 1); fourths = (x & 1) * 2 } else { lag = x - 280 }
+                least = std.num.min(std.num.max(lag - 8, 34), 216)
+            }
+        }
+        a.lag = lag
+        a.repeat(lag, fourths)
+        let smooth = if lost { false } else if a.rate < 2 { true } else { b.take(1) == 0 }
+        if smooth {
+            let left = a.past[WIDE_MEMORY - 1]
+            for n in WIDE_MEMORY..WIDE_MEMORY + WIDE_PART {
+                let own = a.past[n]
+                a.past[n] = 0.18 * (left + a.past[n + 1]) + 0.64 * own
+                left = own
+            }
+        }
+        let code: [f64; 64] = [0.0; 64]
+        if lost { for n in 0..64u64 { code[n] = a.chance() } } else { code = wide_pulses(mut b, a.rate) }
+        for n in 0..63u64 { code[63 - n] = code[63 - n] - code[62 - n] * a.tilt }
+        for n in lag.to_u64() + (if fourths > 2 { 1 } else { 0 })..64 { code[n] = code[n] + code[n - lag.to_u64() - (if fourths > 2 { 1 } else { 0 })] * 0.85 }
+        let (pitch, gain) = a.gains(mut b, lost, code)
+        let had: [f64; 64] = [0.0; 64]
+        for n in 0..64u64 { had[n] = a.past[WIDE_MEMORY + n] }
+        // This is one if all the sound comes from the pitch, and minus one if all of it comes from the pulses.
+        let (from_pitch, from_pulses) = (strength(had) * pitch * pitch, strength(code) * gain * gain)
+        let clear = if from_pitch + from_pulses > 0.0 { (from_pitch - from_pulses) / (from_pitch + from_pulses) } else { 0.0 }
+        a.tilt = 0.25 + clear / 4.0
+        for n in 0..64u64 {
+            let x = std.num.clamp(had[n] * pitch + code[n] * gain, -32768.0, 32767.0)
+            a.past[WIDE_MEMORY + n] = x
+            sound += x * x
+        }
+        let wide = a.spread_pulses(code, pitch, gain)
+        // Steady noise must not go up and down.
+        let calmer = if gain < a.steady { std.f64.min(gain * 1.19, a.steady) } else { std.f64.max(gain * 0.84, a.steady) }
+        a.steady = calmer
+        let mix = calm * (1.0 - clear) / 2.0
+        let even = gain * (1.0 - mix) + calmer * mix
+        let edge = (1.0 + clear) / 8.0
+        let wave: [f64; 64] = [0.0; 64]
+        for n in 0..64u64 {
+            let near = (if n > 0 { wide[n - 1] } else { 0.0 }) + (if n < 63 { wide[n + 1] } else { 0.0 })
+            wave[n] = (wide[n] - edge * near) * even + had[n] * pitch
+        }
+        if a.rate < 2 && pitch > 0.5 {
+            let level = strength(wave)
+            for n in 0..64u64 { wave[n] = wave[n] + had[n] * 0.25 * std.f64.min(pitch, 1.0) * pitch }
+            let has = strength(wave)
+            for n in 0..64u64 { wave[n] = wave[n] * (level / std.f64.max(has, 0.000001)).sqrt() }
+        }
+        let high: Option<u64> = if a.rate == 8 && !lost { .Some(b.take(4)) } else { .None }
+        for n in 0..WIDE_MEMORY { a.past[n] = a.past[n + WIDE_PART] }
+        a.finish(wave, mouth, high, if a.rate == 0 { .Some(now) } else { .None }, mut out)
+    }
+    let p = a.pause.clone()
+    for n in 0..7u64 { p.levels[n] = p.levels[n + 1]; p.shapes[n] = p.shapes[n + 1] }
+    p.levels[7] = std.f64.log2(std.f64.max(sound, 1.0) / 256.0) / 2.0
+    p.shapes[7] = lines
+    a.pause = move p
+    out
+}
+
+/// Makes the noise of a pause. `d` is empty if the frame is damaged or absent.
+fn AmrWide.rest(mut a: AmrWide, d: [u8]) -> Vec<f32> {
+    let fresh = !a.pause.on
+    let p = a.pause.clone()
+    p.age += 1
+    if d.len() >= 5 && d[4] >> 4 & 1 == 1 {
+        let b = wide_numbers(d, 9)
+        p.old = p.new
+        p.from = p.to
+        p.length = std.num.clamp(p.age, 2, 32)
+        let (v, w, x) = (b.take(6) * 2, b.take(6) * 3, b.take(6) * 3)
+        let (y, z) = (b.take(5) * 4, b.take(5) * 4)
+        for n in 0..2u64 { p.new[n] = PAUSE_1[v + n].to_f64() }
+        for n in 0..3u64 { p.new[n + 2] = PAUSE_2[w + n].to_f64(); p.new[n + 5] = PAUSE_3[x + n].to_f64() }
+        for n in 0..4u64 { p.new[n + 8] = PAUSE_4[y + n].to_f64(); p.new[n + 12] = PAUSE_5[z + n].to_f64() }
+        for n in 0..16u64 { p.new[n] = p.new[n] + PAUSE_LINES[n].to_f64() }
+        wide_order(mut p.new)
+        p.to = b.take(6).to_f64() / 5.25
+        p.shaky = b.take(1) == 1
+        p.age = 0
+        if fresh { p.old = p.new; p.from = p.to }
+    } else if fresh {
+        p.to = 1.0
+        p.new = QUIET
+        for k in 0..8u64 { p.to += p.levels[k] / 8.0; for n in 0..16u64 { p.new[n] = p.new[n] + p.shapes[k][n] / 8.0 } }
+        p.to = std.f64.max(p.to, 0.0)
+        p.old = p.new
+        p.from = p.to
+    } else if p.age > 50 {
+        // No news for one second: the sound goes away.
+        p.from = p.to
+        p.to -= 0.0625
+        p.old = p.new
+    }
+    p.on = true
+    let now = std.f64.min(p.age.to_f64() / p.length.to_f64(), 1.0)
+    let (lines, level) = (QUIET, p.from * (1.0 - now) + p.to * now)
+    for n in 0..16u64 { lines[n] = p.old[n] * (1.0 - now) + p.new[n] * now }
+    if p.shaky {
+        level = std.f64.max(level + (a.chance() + a.chance()) * 0.073, 0.0)
+        let least: f64 = 128.0
+        for n in 0..15u64 {
+            lines[n] = std.f64.max(lines[n] + (a.chance() + a.chance()) * (128.0 + n.to_f64()), least)
+            least = lines[n] + 448.0
+        }
+        lines[14] = std.f64.min(lines[14], 16384.0)
+    }
+    a.pause = move p
+    let clean = AmrWide.new()
+    a.past = move clean.past
+    a.told = QUIET
+    a.older = clean.older
+    a.fresh = true
+    a.levels = clean.levels
+    a.pitches = clean.pitches
+    a.pulses = clean.pulses
+    a.lag = 64
+    a.tilt = 0.0
+    a.steady = 0.0
+    a.spread = 0
+    a.before = 0.0
+    a.weak = clean.weak
+    a.was_lost = false
+    a.lines = lines
+    let mouth = wide_mouth(wide_waves(lines))
+    let out: Vec<f32> = []
+    let noise: Vec<f64> = Vec.filled(256, 0.0)
+    for n in 0..256u64 { noise[n] = a.chance() }
+    let scale = std.f64.pow(2.0, level) * 16.0 / std.f64.max(strength(noise), 0.000001).sqrt()
+    for part in 0..4u64 {
+        let wave: [f64; 64] = [0.0; 64]
+        for n in 0..64u64 { wave[n] = noise[part * 64 + n] * scale }
+        a.finish(wave, mouth, .None, .None, mut out)
+    }
+    out
+}
+
+/// Puts the sound through the filter, makes 80 samples from 64, and adds the sounds above 6400 Hz.
+///
+/// `high` is the gain of these sounds if the frame has it. `slow` has the frequencies of the filter for the slowest rate.
+fn AmrWide.finish(mut a: AmrWide, wave: [f64; 64], mouth: [f64], high: Option<u64>, slow: Option<[f64; 16]>, mut out: Vec<f32>) {
+    let speech = wave
+    let line: [f64; 88] = [0.0; 88]
+    for n in 0..24u64 { line[n] = a.ends[n] }
+    for n in 0..64u64 {
+        let y = wave[n]
+        for i in 0..16u64 { y -= mouth[i] * a.mouth[i] }
+        for i in 0..15u64 { a.mouth[15 - i] = a.mouth[14 - i] }
+        y = std.num.clamp(y, -524288.0, 524287.0)
+        a.mouth[0] = y
+        let dark = std.num.clamp(y + 0.68 * a.dark, -32768.0, 32767.0)
+        a.dark = dark
+        // This takes away the sounds below 50 Hz.
+        let clean = 0.989501953 * (dark - 2.0 * a.low[0] + a.low[1]) + 1.978881836 * a.low[2] - 0.979125977 * a.low[3]
+        a.low = [dark, a.low[0], clean, a.low[2]]
+        speech[n] = clean
+        line[24 + n] = clean
+    }
+    for n in 0..24u64 { a.ends[n] = line[64 + n] }
+    let top = a.high_sounds(wave, speech, mouth, high, slow)
+    for n in 0..80u64 {
+        let (at, part) = (n * 4 / 5, n * 4 % 5)
+        let sum: f64 = 0.0
+        if part == 0 { sum = line[12 + at] } else {
+            let row = (4 - part) * 24
+            for i in 0..24u64 { sum += line[at + 1 + i] * FIVE_FROM_FOUR[row + i].to_f64() / 16384.0 }
+        }
+        out.push(std.num.clamp((sum + top[n]) / 32768.0, -1.0, 1.0).to_f32())
+    }
+}
+
+fn AmrWide.high_sounds(mut a: AmrWide, wave: [f64; 64], speech: [f64; 64], mouth: [f64], high: Option<u64>, slow: Option<[f64; 16]>) -> [f64; 80] {
+    let out: [f64; 80] = [0.0; 80]
+    for n in 0..80u64 { out[n] = a.chance() }
+    // The gain is small if the speech has more low sounds than high ones.
+    let (flat, lean, left): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for n in 0..64u64 {
+        let x = speech[n]
+        let y = 0.893554688 * (x - 2.0 * a.slope[0] + a.slope[1]) + 1.787109375 * a.slope[2] - 0.864257812 * a.slope[3]
+        a.slope = [x, a.slope[0], y, a.slope[2]]
+        flat += y * y
+        if n > 0 { lean += y * left }
+        left = y
+    }
+    let less = 1.0 - (if flat > 0.0 { std.f64.max(lean / flat, 0.0) } else { 0.0 })
+    let gain = std.num.clamp(if a.still > 0 { less * 1.25 } else { less }, 0.1, 1.0)
+    if high is .Some(k) { gain = HIGH_GAINS[k].to_f64() / 16384.0 }
+    let scale = gain * (strength(wave) / std.f64.max(strength(out), 0.000001)).sqrt()
+    let shape: [f64; 20] = [0.0; 20]
+    let weight: f64 = 1.0
+    if slow is .Some(lines) {
+        let wider = wide_mouth(higher(lines))
+        for n in 0..20u64 { weight *= 0.9; shape[n] = wider[n] * weight }
+    } else {
+        for n in 0..16u64 { weight *= 0.6; shape[n] = mouth[n] * weight }
+        for n in 16..20u64 { a.top[n] = 0.0 }
+    }
+    for n in 0..80u64 {
+        let y = out[n] * scale
+        for i in 0..20u64 { y -= shape[i] * a.top[i] }
+        for i in 0..19u64 { a.top[19 - i] = a.top[18 - i] }
+        a.top[0] = y
+        y = between(mut a.band, y, ONLY_HIGH) / 131072.0
+        if high is .Some(_) { y = between(mut a.limit, y, NOT_TOO_HIGH) / 32768.0 }
+        out[n] = y
+    }
+    out
+}
+
+/// A filter of 31 numbers. Both sides are the same, thus `half` has only 16.
+fn between(mut memory: [f64; 31], x: f64, half: [i16; 16]) -> f64 {
+    for n in 0..30u64 { memory[n] = memory[n + 1] }
+    memory[30] = x
+    let sum = memory[15] * half[15].to_f64()
+    for n in 0..15u64 { sum += (memory[n] + memory[30 - n]) * half[n].to_f64() }
+    sum
+}
+
+/// Guesses the frequencies of the filter up to 8000 Hz from those up to 6400 Hz. The result has the cosines.
+fn higher(lines: [f64; 16]) -> [f64; 20] {
+    let h: [f64; 20] = [0.0; 20]
+    for n in 0..15u64 { h[n] = lines[n] }
+    let mean = (h[14] - h[2]) / 12.0
+    let (best, same): (u64, f64) = (2, -1.0)
+    for lag in 2..5u64 {
+        let sum: f64 = 0.0
+        for n in 7..14u64 { let x = (h[n + 1] - h[n] - mean) * (h[n + 1 - lag] - h[n - lag] - mean); sum += x * x }
+        if sum > same { best = lag; same = sum }
+    }
+    for n in 15..19u64 { h[n] = h[n - 1] + h[n - best] - h[n - 1 - best] }
+    let end = std.f64.min((h[2] - h[3] - h[4]) / 6.0 + 20390.0, 19456.0) - h[14]
+    let scale = end / std.f64.max(h[18] - h[14], 1.0)
+    let gaps: [f64; 4] = [0.0; 4]
+    for n in 0..4u64 { gaps[n] = (h[n + 15] - h[n + 14]) * scale }
+    for n in 1..4u64 {
+        if gaps[n] + gaps[n - 1] >= 1280.0 { continue }
+        if gaps[n] > gaps[n - 1] { gaps[n - 1] = 1280.0 - gaps[n] } else { gaps[n] = 1280.0 - gaps[n - 1] }
+    }
+    for n in 0..4u64 { h[n + 15] = h[n + 14] + gaps[n] }
+    for n in 0..19u64 { h[n] = std.f64.cos(PI * h[n] * 0.8 / 16384.0) }
+    h[19] = std.f64.cos(PI * lines[15] * 2.0 / 16384.0)
+    h
+}

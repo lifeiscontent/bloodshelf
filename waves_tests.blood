@@ -41,3 +41,26 @@ test "the samples of an old QuickTime movie can have each form" {
         assert pcm_samples(d[0..(bits / 8).to_u64()], kind) == [0.5f32]
     }
 }
+
+test "AMR has the rate of its codec, not the number in the file" {
+    for (name, codec, rate) in [("samr", SoundCodec.Amr, 8000u64), ("sawb", .AmrWide, 16_000)] {
+        let track = remux.Track { index: 0, id: 1, kind: .Audio, codec: .Other, codec_id: name.clone(), time_base: remux.TimeBase { num: 1, den: 1000 }, channels: 2, sample_rate: 44_100 }
+        assert sound_codec(track) == .Some(codec) && can_convert(track) && rate_of(track, []) == .Some(rate)
+    }
+}
+
+test "a song of AMR has its length, and the server changes it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // 25 frames. A cut frame at the end does not count.
+        for (name, head, first, size, codec) in [("a.amr", "#!AMR\n", 0x3Cu8, 32u64, "amr"), ("a.awb", "#!AMR-WB\n", 0x14, 33, "amr-wb")] {
+            let d = std.bytes.of_str(head)
+            for n in 0..25 * size + 9 { d.push(if n % size == 0 { first } else { (n * 37 % 256).to_u8() }) }
+            std.sys.Fs.write("/v/$name", d)?
+            assert read_tags("/v/$name", .Amr)? == Tags { duration_ms: 500, codec: codec.clone() }
+            assert must_change("/v/$name", codec) && left_side("/v/$name", if codec == "amr" { 8000 } else { 16_000 }, 4000)?.len() == 4000
+        }
+    }
+    assert must_change("/v/a.3ga", "amr") && !must_change("/v/a.3ga", "aac")
+}

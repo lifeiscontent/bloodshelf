@@ -334,6 +334,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
         "DSD." | "FRM8" => return index_dsd(mut t)?,
         _ => {},
     }
+    if amr_start(t.bytes(past, std.num.min(t.size - past, 16))?).is_some() { return index_amr(mut t, past)? }
     if four(d, 0) == "OGGS" { return index_ogg(mut t)? }
     if le(d, 0, 4) == ASF_HEAD { return index_asf(mut t)? }
     if (four(d, 0) == "RIFF" || four(d, 0) == "RF64") && four(d, 8) == "WAVE" { return index_wave(mut t)? }
