@@ -1,0 +1,49 @@
+namespace bloodshelf
+
+priv const FILM_NOTE: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<movie>
+  <title>The Long Beach</title><year>2001</year><plot><![CDATA[Tom & Ada]]> walk.</plot>
+  <ratings><rating name="imdb"><value>6.1</value></rating><rating name="tmdb" default="true"><value>7.4</value></rating></ratings>
+  <mpaa>US:PG-13 / DE:12</mpaa><genre>Drama</genre><genre>Sea</genre><set><name>Beaches</name></set><director>Eve</director>
+  <actor><name>Tom</name><role>Walker &amp; cook</role><thumb>http://localhost/t.jpg</thumb></actor><actor><name>Ada</name></actor>
+  <uniqueid type="imdb">tt1</uniqueid><uniqueid type="tmdb" default="true">42</uniqueid>
+</movie>
+"""
+
+test "an NFO file tells all facts of a film" {
+    let n = read_note(FILM_NOTE)[0]
+    assert n == (Note { kind: "movie", title: "The Long Beach", year: .Some(2001), plot: "Tom & Ada walk.", rating: 7.4, age: 13, genres: ["Drama", "Sea"], collection: "Beaches", makers: ["Eve"], actors: [Actor { name: "Tom", role: "Walker & cook" }, Actor { name: "Ada", role: "" }], tmdb: 42 })
+    assert read_note("https://www.themoviedb.org/movie/603-the-matrix")[0].tmdb == 603
+    assert read_note("<movie><title>Cut</title><plot>no end")[0].title == "Cut"
+    assert read_note("a poem").is_empty()
+}
+
+test "the files of the person come before TMDB, which gives the other parts" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, sql.sqlite.Memory, http.Client.Stub(.empty()) } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v/Tide/Season 1")?
+        std.sys.Fs.write("/v/beach.mp4", tiny_mp4(10))?
+        std.sys.Fs.write("/v/beach.nfo", [b for b in std.bytes.of_str("<movie><title>Long Beach</title><year>2001</year><genre>Sea</genre><mpaa>PG</mpaa><tmdbid>42</tmdbid></movie>")])?
+        for n in ["S01E01", "S01E02"] { std.sys.Fs.write("/v/Tide/Season 1/$n.mp4", tiny_mp4(10))? }
+        std.sys.Fs.write("/v/Tide/tvshow.nfo", [b for b in std.bytes.of_str("<tvshow><title>Low Tide</title><plot>A harbour.</plot></tvshow>")])?
+        std.sys.Fs.write("/v/Tide/Season 1/S01E02.nfo", [b for b in std.bytes.of_str("<episodedetails><title>Nets</title><season>1</season><episode>2</episode></episodedetails>")])?
+        let _ = scan("/v")?
+        let items = list_items(1)?
+        assert items[0].title == "Long Beach" && items[0].year == .Some(2001) && items[0].genres == "Sea" && items[0].age == 8
+        assert items[1].title == "Low Tide" && items[2].title == "Low Tide" && items[2].episode_name == "Nets"
+        assert item_details(items[1].id, "/v/Tide/Season 1/S01E01.mp4")? == Details { plot: "A harbour.", has_poster: false, has_backdrop: false }
+        // The number in the file tells which work it is, thus there is no search.
+        http.ClientStubCtrl.on_get("/3/movie/42", 200, r#"{"overview":"Theirs.","genres":[{"name":"Drama"}],"vote_average":6.5,"credits":{"cast":[{"name":"Tom","character":"Cook"}],"crew":[]}}"#)
+        http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"results":[]}"#)
+        fill_from_tmdb("token")?
+        let film = list_items(1)?[0].clone()
+        assert film.genres == "Sea" && film.rating == 6.5 && film.age == 8
+        let about = item_details(film.id, "/v/beach.mp4")?
+        assert about.plot == "Theirs." && about.actors.len() == 1 && about.from_tmdb
+        // Without the file, the name of the video counts again.
+        std.sys.Fs.remove("/v/beach.nfo")?
+        assert scan("/v")?.changed == 1
+        assert list_items(1)?[0].title == "beach" || list_items(1)?[1].title == "beach"
+    }
+}

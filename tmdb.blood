@@ -177,9 +177,10 @@ priv fn wanted_works() -> Vec<Wanted> needs { sql.Db, std.sys.Fs } fails { sql.E
         let details = stored_details(w)?.is_none()
         if details {
             let own = read_details(w.path) ?? Details { plot: "", has_poster: false, has_backdrop: false }
-            details = !(own.has_poster && own.has_backdrop && own.plot.len() > 0)
+            let told = if own_note(w)? is .Some(n) { n.plot.len() > 0 } else { false }
+            details = !(own.has_poster && own.has_backdrop && told)
         }
-        let facts = sql"SELECT count(*) FROM facts WHERE work = $key AND age IS NOT NULL".scalar<i64>()? == 0
+        let facts = sql"SELECT count(*) FROM facts WHERE work = $key AND age IS NOT NULL".scalar<i64>()? == 0 || sql"SELECT count(*) FROM own_works WHERE work = $key AND asked = 0".scalar<i64>()? > 0
         if !(details || facts) { continue }
         // The episodes of a show are one work. One of them can need the details when another does not.
         let place: Option<u64> = try places.get(key)
@@ -244,20 +245,36 @@ priv fn age_of_facts(f: TmdbFacts) -> i64 {
     if all.is_empty() { -1 } else { all[0].1 }
 }
 
-/// Keeps the genres, the collection, the actors and the age of `w`.
+/// Keeps what TMDB tells about `w`.
 priv fn store_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } {
+    keep_facts(w, f)?
+    let _ = sql"UPDATE own_works SET asked = 1 WHERE work = ${work_key(w)}".exec()?
+}
+
+/// Keeps the genres, the collection, the actors and the age of `w`. The file of the person comes before `f`.
+priv fn keep_facts(w: Work, f: TmdbFacts) needs { sql.Db } fails { sql.Error } {
     let key = work_key(w)
     let credits = f.credits.clone() ?? TmdbCredits { cast: [], crew: [] }
     let makers: Vec<str> = [m.name.clone() for m in f.created_by.clone() ?? []]
     for c in credits.crew { if !w.is_show && c.job == .Some("Director") { makers.push(c.name.clone()) } }
     let genres: Vec<str> = [g.name.clone() for g in f.genres]
     let collection = if f.belongs_to_collection is .Some(c) { c.name.clone() } else { "" }
-    let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
-    for n in 0..std.num.min(credits.cast.len(), MAX_ACTORS) {
-        let a = credits.cast[n]
-        let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.character.clone() ?? ""})".exec()?
+    let cast: Vec<Actor> = [Actor { name: a.name.clone(), role: a.character.clone() ?? "" } for a in credits.cast]
+    let (rating, age) = (f.vote_average ?? 0.0, age_of_facts(f))
+    if own_note(w)? is .Some(n) {
+        if n.genres.len() > 0 { genres = n.genres.clone() }
+        if n.collection.len() > 0 { collection = n.collection.clone() }
+        if n.makers.len() > 0 { makers = n.makers.clone() }
+        if n.actors.len() > 0 { cast = n.actors.clone() }
+        if n.rating > 0.0 { rating = n.rating }
+        if n.age >= 0 { age = n.age }
     }
-    let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating, age) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, ${f.vote_average ?? 0.0}, ${age_of_facts(f)})".exec()?
+    let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
+    for n in 0..std.num.min(cast.len(), MAX_ACTORS) {
+        let a = cast[n]
+        let _ = sql"INSERT INTO actors(work, place, name, role) VALUES($key, ${n.to_i64()}, ${a.name}, ${a.role})".exec()?
+    }
+    let _ = sql"INSERT OR REPLACE INTO facts(work, genres, collection, makers, rating, age) VALUES($key, ${std.text.join(genres, ", ")}, $collection, ${std.text.join(makers, ", ")}, $rating, $age)".exec()?
 }
 
 priv fn get_facts(w: Work, id: i64, token: str) -> TmdbFacts needs { http.Client } fails { http.ClientError, http.InvalidHeader } {

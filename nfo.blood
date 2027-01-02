@@ -1,0 +1,282 @@
+/// The facts that a person, or a program such as Kodi, wrote in `.nfo` files beside the videos.
+///
+/// `NAME.nfo` and `movie.nfo` tell about a film, `tvshow.nfo` tells about a show, and `NAME.nfo` beside an episode tells
+/// about that episode. What these files tell comes before TMDB. TMDB still gives the parts that they do not have.
+namespace bloodshelf
+
+priv const MAX_NFO_BYTES: u64 = 1_048_576
+
+/// `notes` has each file, and what it tells as JSON. `own_works` and `own_episodes` have the same for the works and the
+/// videos that the files are about. `asked` is 1 when TMDB gave the parts that the file does not have.
+priv const NOTES: str = """
+CREATE TABLE notes(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, told TEXT NOT NULL);
+CREATE TABLE own_works(work TEXT PRIMARY KEY, told TEXT NOT NULL, asked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE own_episodes(item INTEGER PRIMARY KEY, name TEXT NOT NULL, plot TEXT NOT NULL)
+"""
+
+/// What one file tells about a film, a show or an episode. The parts are empty when it does not tell them.
+@derive(std.Json, Eq, Show)
+pub struct Note {
+    /// The first tag: `movie`, `tvshow` or `episodedetails`.
+    pub kind: str = "",
+    pub title: str = "",
+    /// The name of the show, in the file of an episode.
+    pub show: str = "",
+    pub year: Option<i64> = .None,
+    pub season: Option<i64> = .None,
+    pub episode: Option<i64> = .None,
+    pub plot: str = "",
+    pub genres: Vec<str> = [],
+    pub collection: str = "",
+    pub makers: Vec<str> = [],
+    pub actors: Vec<Actor> = [],
+    /// From 0 to 10, or 0.
+    pub rating: f64 = 0.0,
+    pub age: i64 = -1,
+    /// The number of the work at TMDB, or 0.
+    pub tmdb: i64 = 0,
+}
+
+/// A tag that is open now. `kind` is its attribute `type` or `name`.
+priv struct OpenTag { name: str, kind: str, usual: bool }
+
+priv fn whole_number(text: str) -> Option<i64> { let n: Option<i64> = try std.num.parse_i64(text.trim()); n }
+
+/// Finds the number in an address such as `https://www.themoviedb.org/movie/603-the-matrix`.
+priv fn tmdb_in(text: str) -> i64 {
+    for kind in ["themoviedb.org/movie/", "themoviedb.org/tv/"] {
+        let found: Option<u64> = try text.find(kind)
+        let .Some(at) = found else { continue }
+        return first_number(text[at + kind.len()..text.len()]) ?? 0
+    }
+    0
+}
+
+fn Note.keep(mut n: Note, open: [OpenTag], text: str) {
+    let value = text.trim().clone()
+    if open.len() < 2 || value.is_empty() { return }
+    let tag = open[open.len() - 1]
+    let above = open[open.len() - 2].name.clone()
+    if above == "actor" {
+        if n.actors.is_empty() { return }
+        let at = n.actors.len() - 1
+        if tag.name == "name" { n.actors[at].name = value } else if tag.name == "role" { n.actors[at].role = value }
+        return
+    }
+    if above == "set" && tag.name == "name" { n.collection = value; return }
+    if above == "rating" && tag.name == "value" {
+        let rating: Option<f64> = try std.num.parse_f64(value)
+        if n.rating == 0.0 || open[open.len() - 2].usual { n.rating = rating ?? 0.0 }
+        return
+    }
+    if open.len() != 2 { return }
+    match tag.name {
+        "title" => { n.title = value },
+        "showtitle" => { n.show = value },
+        "year" => { n.year = whole_number(value) },
+        // A file without a year has the date.
+        "premiered" | "releasedate" | "aired" => if n.year.is_none() && value.len() >= 4 { n.year = whole_number(value[0..4]) },
+        "season" => { n.season = whole_number(value) },
+        "episode" => { n.episode = whole_number(value) },
+        "plot" => { n.plot = value },
+        "outline" => if n.plot.is_empty() { n.plot = value },
+        "genre" => for g in value.split("/") { add_genre(mut n.genres, g) },
+        "set" => { n.collection = value },
+        "director" => if n.kind == "movie" { n.makers.push(value) },
+        "creator" => if n.kind == "tvshow" { n.makers.push(value) },
+        "rating" => { let rating: Option<f64> = try std.num.parse_f64(value.replace(",", ".")); n.rating = rating ?? 0.0 },
+        "mpaa" | "certification" => if n.age < 0 { n.age = age_in(value) },
+        "tmdbid" => { n.tmdb = whole_number(value) ?? 0 },
+        "uniqueid" => if tag.kind == "tmdb" { n.tmdb = whole_number(value) ?? 0 },
+        _ => (),
+    }
+}
+
+/// Reads a rating such as `PG-13`, `Rated R` or `US:PG / DE:12`.
+priv fn age_in(text: str) -> i64 {
+    for part in text.split("/") {
+        let names = part.split(":")
+        if age_of_rating(names[names.len() - 1].replace("Rated ", "").trim()) is .Some(age) { return age }
+    }
+    -1
+}
+
+/// Reads the text of an `.nfo` file. One file can tell about more than one episode.
+pub fn read_note(text: str) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let open: Vec<OpenTag> = []
+    let said = ""
+    let scan = xml.Scanner.new()
+    scan.push(std.bytes.of_str(text))
+    scan.finish()
+    loop {
+        // A file that is not correct still tells what comes before the mistake.
+        let next: Option<xml.Step> = try scan.next()
+        let .Some(.Token { token }) = next else { break }
+        let own = token
+        match own.kind {
+            .StartTag | .EmptyTag => {
+                let buf = scan.buffer()
+                let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(own.local(buf)))
+                if open.is_empty() { out.push(Note { kind: name.clone() }) }
+                said = ""
+                if name == "actor" && open.len() == 1 && out.len() > 0 { let at = out.len() - 1; out[at].actors.push(Actor { name: "", role: "" }) }
+                if own.kind is .StartTag { open.push(OpenTag { name, kind: std.text.ascii_lower_str(tag_value(own, buf, "type")), usual: tag_value(own, buf, "default") == "true" }) }
+            },
+            .Text => said.push(xml.decode(own.content(scan.buffer()))),
+            .Cdata => said.push(std.text.from_utf8_lossy(own.content(scan.buffer()))),
+            .EndTag => {
+                if out.len() > 0 { let at = out.len() - 1; out[at].keep(open, said) }
+                said = ""
+                if open.len() > 0 { open.truncate(open.len() - 1) }
+            },
+            _ => {},
+        }
+    }
+    for n in 0..out.len() { out[n].actors.retain({ a => a.name.len() > 0 }) }
+    out.retain({ n => n.kind is "movie" | "tvshow" | "episodedetails" })
+    // A file can have only the address of the work, or the address after the other facts.
+    let id = tmdb_in(text)
+    if id > 0 { if out.is_empty() { out.push(Note { tmdb: id }) } else if out[0].tmdb == 0 && out[0].kind != "episodedetails" { out[0].tmdb = id } }
+    out
+}
+
+@derive(sql.Row)
+priv struct NoteRow { path: str, stamp: str, told: str }
+
+/// Reads the files at `paths` that are new or different, and forgets the files of `root` that are gone.
+priv fn keep_notes(root: str, paths: [str], closed: [str], mut report: ScanReport) needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let known: std.Map<str, str> = std.Map.new()
+    for r in sql"SELECT path, stamp, told FROM notes".query_as<NoteRow>()? { known.insert(r.path.clone(), r.stamp.clone()) }
+    let present: std.Set<str> = std.Set.new()
+    for path in paths {
+        let _ = present.insert(path.clone())
+        let stamp = file_stamp(path) ?? ""
+        if known.get_cloned(path) == .Some(stamp.clone()) { continue }
+        let text = ""
+        try { text = decode_text(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_NFO_BYTES)?) } catch { std.sys.IoError { .. } => { report.note(path, "the server cannot read this file"); continue } }
+        let _ = sql"INSERT OR REPLACE INTO notes(path, stamp, told) VALUES($path, $stamp, ${std.json.encode(read_note(text))})".exec()?
+        report.changed += 1
+    }
+    let inside = if root.ends_with("/") { root.clone() } else { "$root/" }
+    for path in known.keys() {
+        if !path.starts_with(inside) || present.contains(path) || closed.any({ d => path.starts_with(d) }) { continue }
+        let _ = sql"DELETE FROM notes WHERE path = $path".exec()?
+        report.changed += 1
+    }
+}
+
+/// What all files tell. The key is the path in lower case.
+priv struct Notes { all: std.Map<str, Vec<Note>> }
+
+priv fn read_notes() -> Notes needs { sql.Db } fails { sql.Error } {
+    let all: std.Map<str, Vec<Note>> = std.Map.new()
+    for r in sql"SELECT path, stamp, told FROM notes".query_as<NoteRow>()? {
+        let told = std.json.decode<Vec<Note>>(r.told) catch { std.json.Bad { .. } => continue }
+        all.insert(std.text.ascii_lower_str(r.path), told)
+    }
+    Notes { all }
+}
+
+fn Notes.at(n: Notes, dir: str, name: str) -> Vec<Note> { n.all.get_cloned(std.text.ascii_lower_str(std.path.join(dir, name))) ?? [] }
+
+/// The show that the video at `path` is an episode of. Its file is in the directory of the video, or in the one above.
+fn Notes.show_of(n: Notes, path: str) -> Option<Note> {
+    let dir = (std.path.parent(path) ?? "").clone()
+    for _ in 0..2 {
+        for note in n.at(dir, "tvshow.nfo") { return .Some(note.clone()) }
+        let mark = tmdb_mark(std.path.file_name(dir) ?? "")
+        if mark > 0 { return .Some(Note { tmdb: mark }) }
+        dir = (std.path.parent(dir) ?? "").clone()
+    }
+    .None
+}
+
+/// The film or the episode at `path`. A file about two episodes tells their numbers.
+fn Notes.video_at(n: Notes, path: str, p: ParsedName) -> Option<Note> {
+    let dir = std.path.parent(path) ?? ""
+    let own = n.at(dir, "${stem(std.path.file_name(path) ?? "")}.nfo")
+    for note in own { if p.episode.is_some() && note.season == p.season && note.episode == p.episode { return .Some(note.clone()) } }
+    if own.len() > 0 { return .Some(own[0].clone()) }
+    if p.season.is_some() { return .None }
+    for note in n.at(dir, "movie.nfo") { return .Some(note.clone()) }
+    for name in [std.path.file_name(path) ?? "", std.path.file_name(dir) ?? ""] { let mark = tmdb_mark(name); if mark > 0 { return .Some(Note { tmdb: mark }) } }
+    .None
+}
+
+/// The name of the video at `path`. The files beside it come before its own name.
+fn Notes.name_of(n: Notes, path: str) -> ParsedName {
+    let p = parse_path(path)
+    let own = n.video_at(path, p)
+    if own is .Some(o) && o.kind == "episodedetails" {
+        if o.season.is_some() && o.episode.is_some() { p.season = o.season; p.episode = o.episode }
+        if o.show.len() > 0 { p.title = o.show.clone() }
+    }
+    if p.season.is_some() {
+        if n.show_of(path) is .Some(s) {
+            if s.title.len() > 0 { p.title = s.title.clone() }
+            if s.year.is_some() { p.year = s.year }
+        }
+        return p
+    }
+    if own is .Some(o) && o.kind == "movie" {
+        if o.title.len() > 0 { p.title = o.title.clone() }
+        if o.year.is_some() { p.year = o.year }
+    }
+    p
+}
+
+@derive(sql.Row)
+priv struct NamedVideo { id: i64, path: str, title: str, year: Option<i64>, season: Option<i64>, episode: Option<i64> }
+
+@derive(sql.Row)
+priv struct OwnWork { work: str, told: str }
+
+/// Gives each film, show and episode what its file tells. It changes only the works whose files changed.
+priv fn use_notes(notes: Notes) needs { sql.Db } fails { sql.Error } {
+    let told: std.Map<str, str> = std.Map.new()
+    let works: std.Map<str, Work> = std.Map.new()
+    let _ = sql"DELETE FROM own_episodes".exec()?
+    for v in sql"SELECT id, path, title, year, season, episode FROM items WHERE missing = 0 AND home = 0 ORDER BY path".query_as<NamedVideo>()? {
+        let p = ParsedName { title: v.title.clone(), year: v.year, season: v.season, episode: v.episode }
+        let own = notes.video_at(v.path, p)
+        if v.season.is_some() && own is .Some(o) && (o.title.len() > 0 || o.plot.len() > 0) { let _ = sql"INSERT INTO own_episodes(item, name, plot) VALUES(${v.id}, ${o.title}, ${o.plot})".exec()? }
+        let about = if v.season.is_some() { notes.show_of(v.path) } else { own }
+        let .Some(note) = about else { continue }
+        let w = Work { path: v.path.clone(), title: v.title.clone(), year: v.year, is_show: v.season.is_some() }
+        let key = work_key(w)
+        if told.contains(key) { continue }
+        told.insert(key.clone(), std.json.encode(note))
+        works.insert(key, w)
+    }
+    let before: std.Map<str, str> = std.Map.new()
+    for o in sql"SELECT work, told FROM own_works".query_as<OwnWork>()? { before.insert(o.work.clone(), o.told.clone()) }
+    for key in before.keys() {
+        if told.contains(key) { continue }
+        // Without these, the server asks TMDB again.
+        let _ = sql"DELETE FROM own_works WHERE work = $key".exec()?
+        let _ = sql"DELETE FROM facts WHERE work = $key".exec()?
+        let _ = sql"DELETE FROM actors WHERE work = $key".exec()?
+    }
+    for key in told.keys() {
+        let text = told.get_cloned(key) ?? ""
+        if before.get_cloned(key) == .Some(text.clone()) { continue }
+        let .Some(w) = works.get_cloned(key) else { continue }
+        let _ = sql"INSERT OR REPLACE INTO own_works(work, told, asked) VALUES($key, $text, 0)".exec()?
+        if own_note(w)? is .Some(note) && note.tmdb > 0 && sql"SELECT tmdb_id FROM shows WHERE work = $key".scalar_opt<i64>()? != .Some(note.tmdb) {
+            // The work that the server found before can be a different one.
+            let _ = sql"DELETE FROM tmdb WHERE work = $key".exec()?
+            let _ = sql"DELETE FROM seasons WHERE work = $key".exec()?
+            let _ = sql"DELETE FROM episodes WHERE work = $key".exec()?
+            let _ = sql"INSERT OR REPLACE INTO shows(work, tmdb_id) VALUES($key, ${note.tmdb})".exec()?
+        }
+        keep_facts(w, no_facts())?
+    }
+}
+
+/// What the file of the person tells about the work `w`.
+priv fn own_note(w: Work) -> Option<Note> needs { sql.Db } fails { sql.Error } {
+    let .Some(told) = sql"SELECT told FROM own_works WHERE work = ${work_key(w)}".scalar_opt<str>()? else { return .None }
+    let note: Option<Note> = try std.json.decode<Note>(told)
+    note
+}

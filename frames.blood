@@ -209,6 +209,7 @@ priv struct Still { duration_ms: i64, stamp: str, stored: Option<str>, picture: 
 /// Gives the frame that represents the item `id`. The server makes it once and keeps it, until the
 /// file changes. An empty picture means that the server cannot decode this video.
 pub fn item_still(id: i64, path: str) -> Option<Vec<u8>> needs { Reels, std.sys.Fs, sql.Db, std.tasks.Tasks } fails { std.sys.IoError, sql.Error } {
+    if own_still(path)? is .Some(own) { return .Some(own) }
     let rows = sql"""
         SELECT i.duration_ms, i.stamp, s.stamp AS stored, s.picture FROM items i LEFT JOIN stills s ON s.item = i.id WHERE i.id = $id
         """.query_as<Still>()?

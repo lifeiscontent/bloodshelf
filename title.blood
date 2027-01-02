@@ -24,22 +24,77 @@ priv fn year_of(word: str) -> Option<i64> {
     if n >= 1900 && n <= 2099 { .Some(n) } else { .None }
 }
 
-/// Reads `S01E02` (any case) as `(1, 2)`.
+/// Reads `S01E02`, `S01E02E03`, `S01E02-03` or `1x02`, in any case, as `(1, 2)`.
 priv fn episode_of(word: str) -> Option<(i64, i64)> {
     let w = std.text.ascii_lower_str(word)
-    if !w.starts_with("s") { return .None }
-    let e = w.find("e") catch { NotFound {} => return .None }
-    let .Some(season) = number(w[1..e]) else { return .None }
-    let .Some(episode) = number(w[e + 1..w.len()]) else { return .None }
+    let is_short = !w.starts_with("s")
+    let found: Option<u64> = try w.find(if is_short { "x" } else { "e" })
+    let .Some(at) = found else { return .None }
+    let .Some(season) = number(w[(if is_short { 0 } else { 1 })..at]) else { return .None }
+    let end = at + 1
+    while end < w.len() && w.byte(end) >= '0' && w.byte(end) <= '9' { end += 1 }
+    let .Some(episode) = number(w[at + 1..end]) else { return .None }
+    // `1920x1080` is a size.
+    if is_short && (at > 2 || end - at < 3 || end - at > 4) { return .None }
+    if end < w.len() && w.byte(end) != 'e' && w.byte(end) != '-' { return .None }
     .Some((season, episode))
+}
+
+/// Reads the number after one of `marks`, such as 2 in `S02` or `E2`.
+priv fn marked(word: str, marks: [str]) -> Option<i64> {
+    let w = std.text.ascii_lower_str(word)
+    for m in marks { if w.starts_with(m) && number(w[m.len()..w.len()]) is .Some(n) { return .Some(n) } }
+    .None
+}
+
+/// Finds an episode that starts at the word `i`: `S01E02`, `S01 E02`, `Season 1 Episode 2`, or the date `2024-05-03`.
+/// The episode of a date is its month and its day, such as 503.
+priv fn episode_at(words: [str], i: u64) -> Option<(i64, i64)> {
+    if episode_of(words[i]) is .Some(e) { return .Some(e) }
+    if i + 1 < words.len() && marked(words[i], ["s"]) is .Some(s) && marked(words[i + 1], ["ep", "e"]) is .Some(e) { return .Some((s, e)) }
+    if i + 3 < words.len() && std.text.eq_ignore_ascii_case(words[i], "season") && std.text.eq_ignore_ascii_case(words[i + 2], "episode") && number(words[i + 1]) is .Some(s) && number(words[i + 3]) is .Some(e) { return .Some((s, e)) }
+    if i == 0 { return .None }
+    let date = words[i].split("-").map({ x => x.clone() })
+    if date.len() == 1 && i + 2 < words.len() { date = [w.clone() for w in words[i..i + 3]] }
+    if date.len() != 3 || date[1].len() != 2 || date[2].len() != 2 { return .None }
+    let (year, month, day) = (year_of(date[0]), number(date[1]) ?? 0, number(date[2]) ?? 0)
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    year.map({ move y => (y, month * 100 + day) })
+}
+
+/// A title does not have these words. What comes after one of them is about the file.
+priv const FILE_WORDS: [str; 24] = ["2160p", "1080p", "1080i", "720p", "576p", "480p", "4k", "uhd", "bluray", "blu-ray", "bdrip", "brrip", "webrip", "web-dl", "webdl", "hdtv", "dvdrip", "remux", "x264", "x265", "h264", "h265", "hevc", "xvid"]
+
+/// Takes the parts between brackets out of `name`. A year between brackets stays.
+priv fn without_brackets(name: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < name.len() {
+        let c = name.byte(at)
+        if c == '{' || c == '[' {
+            let found: Option<u64> = try name.find_from(if c == '{' { "}" } else { "]" }, at)
+            if found is .Some(end) {
+                let inside = name[at + 1..end]
+                out.push(if year_of(inside).is_some() { " $inside " } else { " " })
+                at = end + 1
+                continue
+            }
+        }
+        let next = at + 1
+        while next < name.len() && name.byte(next) != '{' && name.byte(next) != '[' { next += 1 }
+        out.push(name[at..next])
+        at = next
+    }
+    out
 }
 
 /// Parses `name`, which is a file name without its extension.
 ///
 /// The title ends at the episode mark, or at the last year that is not the first word. Thus
-/// `2001.A.Space.Odyssey.1968` and `1917.2019` both get the correct title.
-pub fn parse_name(name: str) -> ParsedName {
-    let clean = name.replace(".", " ").replace("_", " ").replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")
+/// `2001.A.Space.Odyssey.1968` and `1917.2019` both get the correct title. The title is empty when the name starts
+/// with the episode mark.
+priv fn parse_plain(name: str) -> ParsedName {
+    let clean = without_brackets(name).replace(".", " ").replace("_", " ").replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")
     let words: Vec<str> = []
     for w in clean.split(" ") {
         if !w.is_empty() && w != "-" { words.push(w.clone()) }
@@ -47,10 +102,14 @@ pub fn parse_name(name: str) -> ParsedName {
     let out = ParsedName {}
     let cut = words.len()
     for i in 0..words.len() {
-        if episode_of(words[i]) is .Some((s, e)) {
+        if episode_at(words, i) is .Some((s, e)) {
             out.season = .Some(s)
             out.episode = .Some(e)
             cut = i
+            break
+        }
+        if i > 0 && FILE_WORDS.any({ w => std.text.eq_ignore_ascii_case(w, words[i]) }) {
+            if out.year.is_none() { cut = i }
             break
         }
         if i > 0 && year_of(words[i]) is .Some(y) {
@@ -58,9 +117,71 @@ pub fn parse_name(name: str) -> ParsedName {
             cut = i
         }
     }
+    // `[Group] Show - 05`: a name that starts with a group has the number of the episode at its end.
+    if out.season.is_none() && name.starts_with("[") && cut > 1 && name.contains(" - ") && number(words[cut - 1]) is .Some(e) && out.year.is_none() {
+        out.season = .Some(1)
+        out.episode = .Some(e)
+        cut -= 1
+    }
     // `Show.2019.S01E02`: the year comes before the episode mark and is not part of the title.
     if out.season.is_some() && cut > 1 && year_of(words[cut - 1]).is_some() { cut -= 1 }
-    let title = std.text.join(words.slice(0, cut), " ")
-    out.title = if title.is_empty() { name.clone() } else { title }
+    out.title = std.text.join(words.slice(0, cut), " ")
     out
+}
+
+/// Parses the name of a file without its directories.
+pub fn parse_name(name: str) -> ParsedName {
+    let out = parse_plain(name)
+    if out.title.is_empty() { out.title = name.clone() }
+    out
+}
+
+/// The number of a directory such as `Season 01` or `S2`. `Specials` is 0.
+priv fn season_of_directory(name: str) -> Option<i64> {
+    let n = std.text.ascii_lower_str(name.trim())
+    if n == "specials" { return .Some(0) }
+    for mark in ["season", "series", "s"] {
+        if !n.starts_with(mark) { continue }
+        let rest = n[mark.len()..n.len()].trim()
+        let end: u64 = 0
+        while end < rest.len() && rest.byte(end) >= '0' && rest.byte(end) <= '9' { end += 1 }
+        // `Season 1 (2001)` is also the directory of a season.
+        if end > 0 && (end == rest.len() || mark != "s" && rest.byte(end) == ' ') { return number(rest[0..end]) }
+    }
+    .None
+}
+
+/// Parses the name of the video at `path`. In the directory of a season, a name such as `02 - The Storm` or `Episode 2`
+/// is an episode. An episode without a title gets the name of the directory of its show.
+priv fn parse_path(path: str) -> ParsedName {
+    let name = stem(std.path.file_name(path) ?? "")
+    let out = parse_plain(name)
+    let dir = (std.path.parent(path) ?? "").clone()
+    let season = season_of_directory(std.path.file_name(dir) ?? "")
+    if out.season.is_none() && season is .Some(s) {
+        let words: Vec<str> = [w.clone() for w in name.replace(".", " ").replace("_", " ").split(" ") if w.len() > 0]
+        let first = if words.is_empty() { "" } else { words[0].clone() }
+        let is_word = std.text.eq_ignore_ascii_case(first, "episode") || std.text.eq_ignore_ascii_case(first, "ep")
+        let n: Option<i64> = if is_word && words.len() > 1 { number(words[1]) } else if first.len() > 3 { .None } else if number(first) is .Some(plain) { .Some(plain) } else { marked(first, ["ep", "e"]) }
+        if n.is_some() { out = ParsedName { season: .Some(s), episode: n } }
+    }
+    if out.season.is_some() {
+        if season.is_some() { dir = (std.path.parent(dir) ?? "").clone() }
+        let show = parse_plain(std.path.file_name(dir) ?? "")
+        if out.title.is_empty() { out.title = show.title.clone() }
+        // All episodes of a show have one year, thus they stay together.
+        if out.year.is_none() && std.text.eq_ignore_ascii_case(out.title, show.title) { out.year = show.year }
+    }
+    if out.title.is_empty() { out.title = name }
+    out
+}
+
+/// The number of a work at TMDB in a name such as `Long Beach (2001) {tmdb-42}`, or 0.
+priv fn tmdb_mark(name: str) -> i64 {
+    let n = std.text.ascii_lower_str(name)
+    for mark in ["{tmdb-", "{tmdbid-", "[tmdb-", "[tmdbid-", "{tmdbid=", "[tmdbid="] {
+        let found: Option<u64> = try n.find(mark)
+        if found is .Some(at) { return first_number(n[at + mark.len()..n.len()]) ?? 0 }
+    }
+    0
 }

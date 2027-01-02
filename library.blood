@@ -159,6 +159,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 19, name: "clips", up: CLIPS.clone() },
         sql.Migration { version: 20, name: "tv", up: TV.clone() },
         sql.Migration { version: 21, name: "intros", up: INTROS.clone() },
+        sql.Migration { version: 22, name: "notes", up: NOTES.clone() },
     ]
 }
 
@@ -211,6 +212,7 @@ priv fn add_file(root: str, path: str, name: str, m: MediaInfo, stamp: str) need
     // The time in other files is often the time of a conversion.
     let camera: Option<i64> = if m.filmed { m.taken_at } else { .None }
     let taken = camera ?? date_in_name(name) ?? m.taken_at ?? changed_at(path)
+    // The end of the scan also looks at the directories and at the files beside the video. See `sort_out_clips`.
     let p = parse_name(stem(name))
     // The update keeps `id` and `position_ms`, thus a new scan keeps the watch history.
     let _ = sql"""
@@ -262,6 +264,7 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
     let songs: Vec<str> = []
     let pictures: Vec<str> = []
     let films: Vec<str> = []
+    let notes: Vec<str> = []
     let dirs: Vec<str> = [root.clone()]
     while dirs.len() > 0 {
         let dir = dirs.pop() ?? ""
@@ -282,7 +285,7 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
             if e.kind != .File { continue }
             let class = classify(e.name)
             if class is .Other {
-                if song_kind(e.name).is_some() { songs.push(path) } else if picture_kind(e.name).is_some() { pictures.push(path) }
+                if song_kind(e.name).is_some() { songs.push(path) } else if picture_kind(e.name).is_some() { pictures.push(path) } else if std.text.ascii_lower_str(e.name).ends_with(".nfo") { notes.push(path) }
                 continue
             }
             films.push(path.clone())
@@ -331,6 +334,7 @@ pub fn scan(root: str) -> ScanReport needs { Reels, std.sys.Fs, sql.Db } fails {
         let _ = sql"UPDATE items SET missing = 1 WHERE id = ${known[n].id}".exec()?
         report.changed += 1
     }
+    keep_notes(root, notes, closed, mut report)?
     keep_songs(root, songs, closed, mut report)?
     keep_photos(root, pictures, films, songs, closed, mut report)?
     report
@@ -342,10 +346,11 @@ pub fn list_items(person: i64) -> Vec<Item> needs { sql.Db } fails { sql.Error }
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
-        COALESCE(e.name, '') AS episode_name, COALESCE(e.plot, '') AS episode_plot,
+        COALESCE(NULLIF(o.name, ''), e.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
         COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age, items.home, items.turn
         FROM items JOIN shown s ON s.item = items.id AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
+        LEFT JOIN own_episodes o ON o.item = items.id
         LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)
         WHERE missing = 0 ORDER BY title COLLATE NOCASE, year, items.season, items.episode
         """.query_as<Item>()?

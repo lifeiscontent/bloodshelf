@@ -22,3 +22,26 @@ test "an episode name gives a show, a season and an episode" {
 test "a plain name is the title" {
     assert parse_name("home video") == ParsedName { title: "home video" }
 }
+
+test "the usual marks of an episode give its numbers" {
+    for name in ["Low.Tide.S01E02", "Low Tide - 1x02 - Nets", "Low Tide S01E02E03", "Low Tide s01e02-03", "Low Tide S01 E02", "Low Tide Season 1 Episode 2"] {
+        let p = parse_name(name)
+        assert p.title == "Low Tide" && p.season == .Some(1) && p.episode == .Some(2)
+    }
+    assert parse_name("[Group] Low Tide - 05 [1080p]") == ParsedName { title: "Low Tide", season: .Some(1), episode: .Some(5) }
+    for name in ["Late.Show.2024.05.03.1080p", "Late Show 2024-05-03"] { assert parse_name(name) == ParsedName { title: "Late Show", season: .Some(2024), episode: .Some(503) } }
+}
+
+test "a title does not have the words about the file" {
+    assert parse_name("Long.Beach.1080p.WEB-DL.x264").title == "Long Beach"
+    assert parse_name("Long Beach 1920x1080").season.is_none()
+    assert parse_name("Long Beach (2001) {tmdb-42} [BluRay]") == ParsedName { title: "Long Beach", year: .Some(2001) }
+    assert tmdb_mark("Long Beach (2001) {tmdb-42}") == 42 && tmdb_mark("Long Beach") == 0
+}
+
+test "an episode without a title gets the name of the directory of its show" {
+    let want = ParsedName { title: "Low Tide", year: .Some(2019), season: .Some(1), episode: .Some(2) }
+    for name in ["Season 01/S01E02 - Nets.mkv", "Season 1/02 - Nets.mkv", "S1/E02.mkv", "S1/Low.Tide.1x02.mkv", "Low Tide S01E02.mkv", "Season 1/Episode 2.mkv", "S01E02.mkv"] { assert parse_path("/v/Low Tide (2019)/$name") == want }
+    assert parse_path("/v/Low Tide/Specials/03.mkv").season == .Some(0)
+    assert parse_path("/v/Films/12 Boats.mkv").season.is_none()
+}

@@ -55,7 +55,7 @@ If you forget your password, start the server with `--recover YOUR_NAME`. It sho
 
 ## Names of files
 
-Bloodshelf reads names such as `Alien.1979.mp4` and `The.Wire.S01E02.mkv`. It uses artwork, `.nfo` files and subtitles (`.srt`, `.vtt`, `.ass`, `.ssa`, `.smi`, `.sup`, `.idx`) that are beside a video. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it.
+Bloodshelf reads names such as `Alien.1979.mp4`, `The.Wire.S01E02.mkv` and `The Wire/Season 1/02 - The Detail.mkv`. A mark such as `{tmdb-348}` in the name of a file or a directory tells which work it is. It uses artwork, `.nfo` files and subtitles (`.srt`, `.vtt`, `.ass`, `.ssa`, `.smi`, `.sup`, `.idx`) that are beside a video. The `.nfo` files of Kodi, also `movie.nfo` and `tvshow.nfo`, come before TMDB: the title, the year, the plot, the genres, the age, the rating, the collection, the director and the actors. TMDB gives the parts that they do not have. For music, it reads the tags in the files. A song without tags gets the name of its file, and the name of its directory is the album. The cover comes from the song, or from a picture such as `cover.jpg` beside it.
 
 For photos, each directory is an album. The date comes from the camera, or from the name or the time of the file. Pictures beside a film are its artwork, unless a camera made them. A video from a phone or a camera is a home video, and so is a video in a directory such as `Home videos`. It appears between the photos of its day. If the server is wrong, the owner can move the video with "Home video" or "Not a home video" on its page.
 

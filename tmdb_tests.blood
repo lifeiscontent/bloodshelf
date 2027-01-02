@@ -9,7 +9,7 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         std.sys.Fs.make_dir_all("/v")?
         std.sys.Fs.write("/v/Pilot.Light.S01E01.mp4", tiny_mp4(10))?
         std.sys.Fs.write("/v/Pilot.Light.S01E02.mp4", tiny_mp4(10))?
-        std.sys.Fs.write("/v/Pilot.Light.S01E02.nfo", [b for b in std.bytes.of_str("<plot>Mine.</plot>")])?
+        std.sys.Fs.write("/v/Pilot.Light.S01E02.nfo", [b for b in std.bytes.of_str("<episodedetails><plot>Mine.</plot></episodedetails>")])?
         let _ = scan("/v")?
         http.ClientStubCtrl.on_get("/3/search/tv", 200, r#"{"page":1,"results":[{"id":7},{"id":8}]}"#)
         http.ClientStubCtrl.on_get("/t/p/w500/p.jpg", 200, "picture")
@@ -25,12 +25,11 @@ test "all episodes of a show share one lookup, and the files of the user come fi
         for r in sent { assert r.headers.contains("Authorization") == r.url.contains("/3/") }
         let items = list_items(1)?
         assert items[0].episode_name == "First Light" && items[0].episode_plot == "A lamp."
-        assert items[1].episode_name == "Dusk" && items[1].episode_plot == ""
+        assert items[1].episode_name == "Dusk" && items[1].episode_plot == "Mine."
         assert items[1].genres == "Drama, Crime" && items[1].rating == 8.5 && items[1].age == 14
         assert items_with("Tom", 1)? == [items[0].id, items[1].id]
         assert sql"SELECT count(*) FROM tmdb".scalar<i64>()? == 1
         assert item_details(items[0].id, "/v/Pilot.Light.S01E01.mp4")? == Details { plot: "Theirs.", has_poster: true, has_backdrop: true, from_tmdb: true, makers: "Ada", actors: [Actor { name: "Tom", role: "Keeper" }, Actor { name: "Eve", role: "" }] }
-        assert item_details(items[1].id, "/v/Pilot.Light.S01E02.mp4")?.plot == "Mine."
         assert item_poster(items[1].id, "/v/Pilot.Light.S01E02.mp4")? == .Some(std.bytes.of_str("picture"))
         assert item_backdrop(items[1].id, "/v/Pilot.Light.S01E02.mp4")? == .Some(std.bytes.of_str("wide picture"))
     }

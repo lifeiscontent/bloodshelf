@@ -1,14 +1,14 @@
 namespace bloodshelf
 
-test "the poster of the video comes before the poster of the directory" {
-    assert poster_name(["Poster.JPG", "Film-poster.png", "Film.mp4"], "Film.mp4") == .Some("Film-poster.png")
-    assert poster_name(["Poster.JPG", "Film.mp4"], "Film.mp4") == .Some("Poster.JPG")
-    assert poster_name(["Other-poster.jpg", "Film.mp4"], "Film.mp4") == .None
-}
-
-test "the plot of an NFO file is plain text" {
-    assert plot_of("<movie><plot> Tom &amp; Ada&apos;s &lt;day&gt; </plot></movie>") == "Tom & Ada's <day>"
-    assert plot_of("<plot><![CDATA[A & B]]></plot>") == "A & B"
-    assert plot_of("<movie><plot>cut") == ""
-    assert plot_of("https://example.com/") == ""
+test "the pictures of a video come before those of its directory, and a season uses the show" {
+    provide { std.sys.MemFs } {
+        for dir in ["/v/Film", "/v/Low Tide/Season 01"] { std.sys.Fs.make_dir_all(dir)? }
+        for name in ["Film/Poster.JPG", "Film/Film.jpg", "Film/fanart.png", "Low Tide/folder.jpg", "Low Tide/Season 01/poster.jpg", "Low Tide/Season 01/Low Tide S01E01.jpg"] { std.sys.Fs.write("/v/$name", [b for b in std.bytes.of_str(name)])? }
+        assert poster_path("/v/Film/Film.mp4")? == .Some("/v/Film/Film.jpg")
+        assert poster_path("/v/Film/Other.mp4")? == .Some("/v/Film/Poster.JPG")
+        assert backdrop_path("/v/Film/Film.mp4")? == .Some("/v/Film/fanart.png")
+        // The picture with the name of an episode is a frame of it.
+        assert poster_path("/v/Low Tide/Season 01/Low Tide S01E01.mkv")? == .Some("/v/Low Tide/folder.jpg")
+        assert own_still("/v/Low Tide/Season 01/Low Tide S01E01.mkv")?.is_some() && own_still("/v/Film/Film.mp4")?.is_none()
+    }
 }
