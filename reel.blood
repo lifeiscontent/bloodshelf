@@ -320,6 +320,8 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
         "WVPK" => return index_wavpack(mut t, past)?,
         "MAC." | "MACF" => return index_ape(mut t, past)?,
         "TTA1" => return index_tta(mut t, past)?,
+        "MPCK" => return index_new_mpc(mut t, past)?,
+        "MP+." => return index_old_mpc(mut t, past)?,
         "DSD." | "FRM8" => return index_dsd(mut t)?,
         _ => {},
     }

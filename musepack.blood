@@ -1,0 +1,163 @@
+/// Songs of Musepack. Files of version 7 are one long row of bits, and files of version 8 have packets.
+namespace bloodshelf
+
+pub fn is_musepack(name: str) -> bool { ends_in(name, [".mpc", ".mp+", ".mpp"]) }
+
+/// What the decoder needs for the packets of a song. `late` is how much sound comes before the song. For version 7, each
+/// packet also has its first bit and the last level of each band before it.
+priv struct MpcFacts { form: mpc.Form, frames: u64, all: u64, late: u64, starts: Vec<u8> }
+
+/// The frames of version 7 in one packet.
+priv const MPC_FRAMES: u64 = 32
+/// The first bit, and two bytes for each of the 64 levels.
+priv const MPC_START: u64 = 129
+/// The head of version 7, in bits.
+priv const MPC_HEAD: u64 = 200
+/// More than the head of a frame can have.
+priv const MPC_FRAME_HEAD: u64 = 1024
+
+priv fn mpc_facts(t: remux.Track) -> Option<MpcFacts> {
+    let d = packed_facts(t)
+    if t.codec_id != "mpc " || d.len() < 32 { return .None }
+    let n: [u64; 8] = [0; 8]
+    for k in 0..8u64 { n[k] = std.bytes.load_u32_be(d, k * 4).to_u64() }
+    if n[3] == 0 || n[3] > 2 || n[4] == 0 || n[5] == 0 { return .None }
+    .Some(MpcFacts { form: mpc.Form { version: n[0], top: n[1], pairs: n[2] == 1, channels: n[3], rate: n[4] }, frames: n[5], all: n[6], late: n[7], starts: d[32..].to_vec() })
+}
+
+priv fn mpc_strip(t: Tape, f: MpcFacts, move clips: Vec<Clip>) -> Vec<Strip> fails { BadMedia } {
+    if clips.is_empty() { fail bad_reel("the file has no sound") }
+    let pack: Vec<u8> = []
+    for n in [f.form.version, f.form.top, if f.form.pairs { 1 } else { 0 }, f.form.channels, f.form.rate, f.frames, f.all, f.late] { pack.push_u32_be(std.num.min(n, 0xffff_ffff).to_u32()) }
+    pack.push_bytes(f.starts)
+    // The filter gives the sound late, thus the song ends before the last packet does.
+    let end = (f.all + mpc.LATE).saturating_sub(f.late).to_i64()
+    let last = std.num.max(end - clips[clips.len() - 1].at, 1)
+    [Strip { is_video: false, entry: sound_entry("mpc ", f.form.channels, 16, f.form.rate, [mp4_box("pack", [pack])]), rate: f.form.rate.to_i64(), last, size: t.size, runs: [Run { from: 0, at: 0 }], clips }]
+}
+
+/// The head of version 7. The last number is the number of frames.
+priv fn read_old_mpc(mut t: Tape, base: u64) -> (MpcFacts, u64) needs { remux.Source } fails { BadMedia } {
+    if base + 28 > t.size { fail bad_reel("the file is too small") }
+    let d = t.bytes(base, 28)?
+    if d[3] & 15 != 7 { fail bad_reel("the server does not know this old version of Musepack") }
+    let (count, kind, end) = (le(d, 4, 4), le(d, 8, 4), le(d, 20, 4))
+    let form = mpc.Form { version: 7, top: kind >> 24 & 63, pairs: kind >> 30 & 1 == 1, channels: 2, rate: mpc.RATES[kind >> 16 & 3] }
+    if count == 0 || form.top == 0 || form.top > 31 { fail bad_reel("the head of the song is damaged") }
+    // Newer files tell the length of the last frame.
+    let (exact, last) = (end >> 31 == 1, end >> 20 & 0x7ff)
+    let all = count * mpc.FRAME - (if exact && last > 0 && last < mpc.FRAME { mpc.FRAME - last } else { 0 })
+    (MpcFacts { form, frames: MPC_FRAMES, all, late: mpc.LATE, starts: [] }, count)
+}
+
+priv fn index_old_mpc(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (f, count) = read_old_mpc(mut t, base)?
+    if count > MAX_CLIPS * MPC_FRAMES { fail bad_reel("the file has too many packets") }
+    let (clips, at, levels): (Vec<Clip>, u64, Vec<i64>) = ([], MPC_HEAD, Vec.filled(64, 0))
+    let (from, done) = (at, 0u64)
+    for n in 0..count {
+        if n % MPC_FRAMES == 0 {
+            from = at
+            f.starts.push((at % 32).to_u8())
+            for v in levels { f.starts.push_u16_be((v & 0xffff).to_u16()) }
+        }
+        let word = base + at / 32 * 4
+        if word + 4 > t.size { break }
+        let size: Option<u64> = try mpc.skip_frame(f.form, t.bytes(word, std.num.min(MPC_FRAME_HEAD, t.size - word))?, at % 32, mut levels)
+        // A cut or damaged song plays up to there.
+        let .Some(long) = size else { break }
+        if base + (at + long + 7) / 8 > t.size { break }
+        at += long
+        done = n + 1
+        if done % MPC_FRAMES == 0 || done == count {
+            let (start, end) = (base + from / 32 * 4, base + (at + 31) / 32 * 4)
+            // One more frame can follow the last one.
+            if done == count { end += 8192 }
+            clips.push(Clip { from: start, size: std.num.min(end, t.size) - start, at: (n / MPC_FRAMES * MPC_FRAMES * mpc.FRAME).to_i64(), key: true })
+        }
+    }
+    if done < count {
+        f.all = std.num.min(f.all, clips.len() * MPC_FRAMES * mpc.FRAME)
+        f.starts.truncate(clips.len() * MPC_START)
+    }
+    mpc_strip(t, f, move clips)?
+}
+
+/// A number of version 8 has seven bits in each byte. The second number of the result is the place after it.
+priv fn mpc_number(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let (out, n): (u64, u64) = (0, at)
+    while n < d.len() && n < at + 9 {
+        out = out << 7 | (d[n] & 127).to_u64()
+        n += 1
+        if d[n - 1] & 128 == 0 { return .Some((out, n)) }
+    }
+    .None
+}
+
+/// The next packet of version 8: its name, where its body starts and where it ends.
+priv fn mpc_packet(mut t: Tape, at: u64) -> Option<(str, u64, u64)> needs { remux.Source } fails { BadMedia } {
+    if at + 3 > t.size { return .None }
+    let d = t.bytes(at, std.num.min(t.size - at, 12))?
+    let .Some((size, body)) = mpc_number(d, 2) else { return .None }
+    if d[0] < 'A' || d[0] > 'Z' || d[1] < 'A' || d[1] > 'Z' || size < body || size > t.size - at { return .None }
+    .Some((four(d, 0)[0..2].clone(), at + body, at + size))
+}
+
+/// The head of version 8. The last number is the place after it.
+priv fn read_new_mpc(mut t: Tape, base: u64) -> (MpcFacts, u64) needs { remux.Source } fails { BadMedia } {
+    let at = base + 4
+    while mpc_packet(mut t, at)? is .Some((name, from, end)) {
+        at = end
+        if name != "SH" { continue }
+        let d = t.bytes(from, std.num.min(end - from, 64))?
+        if d.len() < 9 || d[4] != 8 { break }
+        let .Some((count, a)) = mpc_number(d, 5) else { break }
+        let .Some((quiet, b)) = mpc_number(d, a) else { break }
+        if b + 2 > d.len() || count == 0 || count > 1 << 40 || quiet >= count || d[b] >> 5 > 3 { break }
+        let form = mpc.Form { version: 8, top: (d[b] & 31).to_u64() + 1, pairs: d[b + 1] >> 3 & 1 == 1, channels: (d[b + 1] >> 4).to_u64() + 1, rate: mpc.RATES[(d[b] >> 5).to_u64()] }
+        if form.channels > 2 { break }
+        return (MpcFacts { form, frames: 1u64 << ((d[b + 1] & 7).to_u64() * 2), all: count, late: mpc.LATE + quiet, starts: [] }, end)
+    }
+    fail bad_reel("the head of the song is damaged")
+}
+
+priv fn index_new_mpc(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (f, at) = read_new_mpc(mut t, base)?
+    let (clips, step): (Vec<Clip>, u64) = ([], f.frames * mpc.FRAME)
+    while mpc_packet(mut t, at)? is .Some((name, from, end)) {
+        at = end
+        if name == "SE" { break }
+        if name != "AP" || clips.len() * step >= f.all { continue }
+        clips.push(Clip { from, size: end - from, at: (clips.len() * step).to_i64(), key: true })
+        if clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
+    }
+    f.all = std.num.min(f.all, clips.len() * step)
+    mpc_strip(t, f, move clips)?
+}
+
+/// The frames of the packet that starts at the sample `since`.
+priv fn mpc_frames(f: MpcFacts, since: i64) -> u64 {
+    let step = f.frames * mpc.FRAME
+    (frame_samples(frame_number(since, step), step, f.all) + mpc.FRAME - 1) / mpc.FRAME
+}
+
+/// Decodes one packet of a song.
+priv fn mpc_sound(mut x: mpc.Decoder, f: MpcFacts, d: [u8], since: i64) -> Vec<f32> fails { BadMedia } {
+    let (n, step) = (frame_number(since, f.frames * mpc.FRAME), f.frames * mpc.FRAME)
+    let end = (n + 1) * step >= f.all
+    if f.form.version == 8 { return x.decode(d, mpc_frames(f, since), end) catch { mpc.Error { reason } => fail bad_sound(reason) } }
+    if (n + 1) * MPC_START > f.starts.len() { fail bad_sound("the packet has no facts") }
+    let start = f.starts[n * MPC_START..(n + 1) * MPC_START]
+    let levels: Vec<i64> = [std.bytes.load_u16_be(start, 1 + k * 2).to_i16().to_i64() for k in 0..64u64]
+    x.decode_old(d, start[0].to_u64(), mpc_frames(f, since), levels, end) catch { mpc.Error { reason } => fail bad_sound(reason) }
+}
+
+priv fn mpc_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let at = past_id3(mut t)?
+    if at + 4 > t.size { fail bad_reel("the file is too small") }
+    let f = if four(t.bytes(at, 4)?, 0) == "MPCK" { read_new_mpc(mut t, at)?.0 } else { read_old_mpc(mut t, at)?.0 }
+    let samples = (f.all + mpc.LATE).saturating_sub(f.late)
+    let out = Tags { codec: "musepack", duration_ms: (samples.to_f64() * 1000.0 / f.form.rate.to_f64()).to_i64() }
+    let _: Option<()> = try tail_tags(mut t, mut out)
+    out
+}

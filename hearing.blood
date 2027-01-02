@@ -4,7 +4,7 @@
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm, Old, Flac, Aac, Alac, Wavpack, Ape, Tta, Dsd }
+priv enum SoundCodec { Ac3, Dts, TrueHd, Mp3, Mp2, Opus, Vorbis, Wma, Pcm, Old, Flac, Aac, Alac, Wavpack, Ape, Tta, Dsd, Mpc }
 
 /// The `WAVEFORMATEX` of a track. MKV calls such a track `A_MS/ACM`. The index of an old file has it in the box `wfex`.
 priv fn wave_format(t: remux.Track) -> Vec<u8> {
@@ -27,7 +27,7 @@ priv fn sound_codec(t: remux.Track) -> Option<SoundCodec> {
         .Flac => if flac_format(t).is_some() { .Some(.Flac) } else { .None },
         .Aac => if aac_core(t.codec_private).is_some() { .Some(.Aac) } else { .None },
         .Alac => { let f: Option<alac.Format> = try alac.read_format(t.codec_private); if f.is_some() { .Some(.Alac) } else { .None } },
-        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "wvpk" | "A_WAVPACK4" => .Some(.Wavpack), "dsd " => if dsd_facts(t).is_some() { .Some(.Dsd) } else { .None }, "ape " => if ape_facts(t).is_some() { .Some(.Ape) } else { .None }, "tta1" | "A_TTA1" => if tta_facts(t).is_some() { .Some(.Tta) } else { .None }, "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else if old_wave(t).is_some() { .Some(.Old) } else { .None }, _ => if old_wave(t).is_some() { .Some(.Old) } else { .None } },
+        _ => match t.codec_id { "mp2 " => .Some(.Mp2), "wvpk" | "A_WAVPACK4" => .Some(.Wavpack), "dsd " => if dsd_facts(t).is_some() { .Some(.Dsd) } else { .None }, "mpc " => if mpc_facts(t).is_some() { .Some(.Mpc) } else { .None }, "ape " => if ape_facts(t).is_some() { .Some(.Ape) } else { .None }, "tta1" | "A_TTA1" => if tta_facts(t).is_some() { .Some(.Tta) } else { .None }, "dvd " => .Some(.Pcm), "wma " | "A_MS/ACM" => if wma.read_head(wave_format(t)).is_some() { .Some(.Wma) } else if old_wave(t).is_some() { .Some(.Old) } else { .None }, _ => if old_wave(t).is_some() { .Some(.Old) } else { .None } },
     }
 }
 
@@ -43,7 +43,7 @@ priv fn aac_core(d: [u8]) -> Option<(u64, u64)> {
 
 /// The name of the codec for the catalogue and for the player.
 priv fn sound_codec_name(t: remux.Track) -> str {
-    match sound_codec(t) { .Some(.Mp2) => "mp2", .Some(.Pcm) => "pcm", .Some(.Wma) => "wma", .Some(.Wavpack) => "wavpack", .Some(.Ape) => "ape", .Some(.Tta) => "tta", .Some(.Dsd) => "dsd", .Some(.Old) => if old_wave(t) is .Some(w) { match w.kind { .Alaw => "alaw", .Mulaw => "ulaw", _ => "adpcm" } } else { "" }, _ => codec_label(t) }
+    match sound_codec(t) { .Some(.Mp2) => "mp2", .Some(.Pcm) => "pcm", .Some(.Wma) => "wma", .Some(.Wavpack) => "wavpack", .Some(.Ape) => "ape", .Some(.Tta) => "tta", .Some(.Dsd) => "dsd", .Some(.Mpc) => "musepack", .Some(.Old) => if old_wave(t) is .Some(w) { match w.kind { .Alaw => "alaw", .Mulaw => "ulaw", _ => "adpcm" } } else { "" }, _ => codec_label(t) }
 }
 
 /// The samples of sound that the decoder needs before its sound is correct.
@@ -63,11 +63,13 @@ priv fn early_samples(c: SoundCodec, rate: u64) -> i64 {
         .Pcm | .Old | .Flac | .Alac | .Wavpack | .Ape | .Tta => 0,
         .Aac => 2048,
         .Dsd => 512,
+        // The filter needs the samples of the frame before.
+        .Mpc => 1152,
     }
 }
 
 /// A packet starts at a multiple of this number of samples.
-priv fn grid_of(c: SoundCodec, length: i64) -> i64 { match c { .Opus => 120, .Vorbis => 64, .Pcm | .Old | .Flac | .Wma | .Wavpack | .Ape | .Tta | .Dsd => 1, _ => length } }
+priv fn grid_of(c: SoundCodec, length: i64) -> i64 { match c { .Opus => 120, .Vorbis => 64, .Pcm | .Old | .Flac | .Wma | .Wavpack | .Ape | .Tta | .Dsd | .Mpc => 1, _ => length } }
 
 /// How sound without compression is in the file.
 @derive(Copy)
@@ -155,6 +157,7 @@ priv fn rate_of(t: remux.Track, d: [u8]) -> Option<u64> {
         .Ape => .Some(ape_facts(t)?.form.rate),
         .Dsd => .Some(t.time_base.den.to_u64()),
         .Tta => .Some(tta_facts(t)?.form.rate),
+        .Mpc => .Some(mpc_facts(t)?.form.rate),
         .Wavpack => .Some(wavpack.read_format(whole_wavpack(t, d)).map({ move f => f.rate }).filter({ r => r > 0 }) ?? t.time_base.den.to_u64()),
         .Flac => .Some(flac_format(t)?.sample_rate.to_u64()),
         .Aac => .Some(aac_core(t.codec_private)?.0),
@@ -167,6 +170,7 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8], since: i64) -> Op
     match c {
         .Wavpack => if t.codec_id == "A_WAVPACK4" { if d.len() < 4 { .None } else { .Some(le(d, 0, 4).to_i64()) } } else { .Some(wavpack.read_head(d)?.samples.to_i64()) },
         .Ape => { let f = ape_facts(t)?; .Some(frame_samples(frame_number(since, f.frame), f.frame, f.samples).to_i64()) },
+        .Mpc => .Some((mpc_frames(mpc_facts(t)?, since) * mpc.FRAME).to_i64()),
         .Dsd => { let f = dsd_facts(t)?; .Some((d.len() / f.channels * 8 / f.step).to_i64()) },
         .Tta => { let f = tta_facts(t)?; .Some(frame_samples(frame_number(since, f.frame), f.frame, f.samples).to_i64()) },
         .Ac3 => {
@@ -194,7 +198,7 @@ priv fn packet_samples(t: remux.Track, c: SoundCodec, d: [u8], since: i64) -> Op
     }
 }
 
-priv enum Ear { Old(OldWave), Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 }, Flac(flac.Decoder), Aac { core: (u64, u64), config: Vec<u8>, decoder: Option<aac.Decoder> }, Alac(alac.Decoder), Wavpack(remux.Track), Ape(ApeFacts), Tta(TtaFacts), Dsd { decoder: dsd.Decoder, channels: u64, apart: bool } }
+priv enum Ear { Old(OldWave), Ac3(ac3.Decoder), Dts(dts.Decoder), TrueHd(truehd.Decoder), Mp3(mp3dec.Decoder), Mp2(mp2dec.Decoder), Opus { decoder: opusdec.Decoder, channels: u64 }, Vorbis { decoder: vorbis.Decoder, channels: u64 }, Wma { decoder: wma.Decoder, channels: u64 }, Pcm { kind: PcmKind, channels: u64 }, Flac(flac.Decoder), Aac { core: (u64, u64), config: Vec<u8>, decoder: Option<aac.Decoder> }, Alac(alac.Decoder), Wavpack(remux.Track), Ape(ApeFacts), Tta(TtaFacts), Dsd { decoder: dsd.Decoder, channels: u64, apart: bool }, Mpc { decoder: mpc.Decoder, facts: MpcFacts } }
 
 priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
     match c {
@@ -203,6 +207,10 @@ priv fn open_ear(t: remux.Track, c: SoundCodec) -> Ear fails { BadMedia } {
         .Dsd => {
             let .Some(f) = dsd_facts(t) else { fail bad_sound("the header is damaged") }
             .Dsd { decoder: dsd.Decoder.new(f.channels, f.step, f.low_first), channels: f.channels, apart: f.apart }
+        },
+        .Mpc => {
+            let .Some(f) = mpc_facts(t) else { fail bad_sound("the header is damaged") }
+            .Mpc { decoder: mpc.Decoder.new(f.form), facts: f }
         },
         .Ape => .Ape(ape_facts(t) ?? { fail bad_sound("the header is damaged") }),
         .Tta => .Tta(tta_facts(t) ?? { fail bad_sound("the header is damaged") }),
@@ -432,6 +440,12 @@ fn Ear.hear(move e: Ear, d: [u8], since: i64, wide: bool = false) -> (Ear, Vec<f
             let x = move mine
             let sound = x.decode(d, apart)
             (.Dsd { decoder: move x, channels, apart }, to_speakers(wide, sound, vorbis.channel_mask(channels), channels))
+        },
+        .Mpc { decoder: mine, facts } => {
+            let x = move mine
+            let sound = mpc_sound(mut x, facts, d, since)?
+            let channels = facts.form.channels
+            (.Mpc { decoder: move x, facts }, to_speakers(wide, sound, vorbis.channel_mask(channels), channels))
         },
         .Ape(f) => {
             let n = frame_number(since, f.frame)

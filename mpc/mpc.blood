@@ -1,0 +1,358 @@
+/// Musepack splits the sound into 32 bands. Each frame has 36 samples of each band, which make 1152 samples of sound.
+/// Version 7 is from 1999. Version 8 is from 2007, and it has better codes for the same numbers.
+namespace mpc
+
+pub struct Error { pub reason: str }
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// The samples of one channel in a frame.
+pub const FRAME: u64 = 1152
+/// The filter gives the sound this number of samples late.
+pub const LATE: u64 = 481
+
+/// `top` is the last band that the file uses. `pairs` tells that the two channels can be a sum and a difference.
+@derive(Copy, Eq, Show)
+pub struct Form { pub version: u64, pub top: u64, pub pairs: bool, pub channels: u64, pub rate: u64 }
+
+pub const RATES: [u64; 4] = [44_100, 48_000, 37_800, 32_000]
+
+/// One frame of numbers before the filter.
+priv struct Frame { bands: Vec<Vec<f32>>, used: u64 }
+
+pub struct Decoder {
+    priv form: Form
+    /// The last level of each band: 32 for the left side and 32 for the right one.
+    priv levels: Vec<i64>
+    /// The bands of the frame before. Only version 8 uses it.
+    priv used: u64
+    priv noise: (u64, u64)
+    priv past: Vec<Vec<f32>>
+    priv newest: u64
+    priv waves: Vec<f32>
+    priv window: Vec<f32>
+}
+
+pub fn Decoder.new(form: Form) -> Decoder {
+    let waves: Vec<f32> = [std.f64.cos((n / 32).to_f64() * (2 * (n % 32) + 1).to_f64() * std.f64.PI / 64.0).to_f32() for n in 0..1024u64]
+    Decoder { form, levels: Vec.filled(64, 0), used: 0, noise: (1, 1), past: [Vec.filled(1024, 0.0), Vec.filled(1024, 0.0)], newest: 0, waves, window: [(n.to_f64() / 65_536.0).to_f32() for n in WINDOW] }
+}
+
+/// The size of one step of a number. The first one is for noise. The next ones are for 1, 3, 5, 7, 9, 15 and more steps.
+priv fn step_size(kind: i64) -> f64 {
+    if kind < 0 { return 111.285962475327 }
+    65_536.0 / (middle(kind) * 2 + 1).to_f64()
+}
+
+/// The numbers of a band go from minus this to plus this.
+priv fn middle(kind: i64) -> i64 { if kind <= 4 { std.num.max(kind, 0) } else { (1i64 << (kind - 2)) - 1 } }
+
+/// Each level is 0.833 of the one before.
+priv fn gain(level: i64) -> f64 { if level > 1024 { 0.0 } else { std.f64.pow(0.83298066476582673961, (level - 1).to_f64()) } }
+
+priv fn Decoder.noise_number(mut x: Decoder) -> i64 {
+    let (a, b) = x.noise
+    let (up, down) = ((a & 0xF5).popcount() & 1, (b >> 25 & 0x63).popcount() & 1)
+    x.noise = (a >> 1 | up << 31, (b << 1 | down) & 0xffff_ffff)
+    let word = x.noise.0 ^ x.noise.1
+    ((word & 255) + (word >> 8 & 255) + (word >> 16 & 255) + (word >> 24)).to_i64() - 510
+}
+
+/// What the head of a frame tells of one band and one side.
+@derive(Copy)
+priv struct Band { kind: i64, shape: u64, levels: (i64, i64, i64) }
+
+/// The 36 samples of a band, from its numbers.
+priv fn samples_of(numbers: [i64], b: Band) -> Vec<f32> {
+    let step = step_size(b.kind)
+    let gains = [(step * gain(b.levels.0)).to_f32(), (step * gain(b.levels.1)).to_f32(), (step * gain(b.levels.2)).to_f32()]
+    [numbers[n].to_f64().to_f32() * gains[n / 12] for n in 0..36u64]
+}
+
+/// The levels in the heads of a frame of version 7. The result is the kind of each band, and which bands are pairs.
+priv fn old_head(mut x: Bits, form: Form, mut levels: Vec<i64>) -> (Vec<Band>, Vec<bool>) fails { Error } {
+    let none = Band { kind: 0, shape: 0, levels: (0, 0, 0) }
+    let (bands, pairs): (Vec<Band>, Vec<bool>) = (Vec.filled(64, none), Vec.filled(32, false))
+    for b in 0..form.top + 1 {
+        for side in 0..2u64 {
+            let step = if b == 0 { 4 } else { x.code(OLD_KINDS) }
+            let kind = if step == 4 { x.read(4).to_i64() } else { bands[(b - 1) * 2 + side].kind + step }
+            if kind < -1 || kind > 17 { fail bad("a band has a wrong kind") }
+            bands[b * 2 + side].kind = kind
+        }
+        if form.pairs && (bands[b * 2].kind != 0 || bands[b * 2 + 1].kind != 0) { pairs[b] = x.read(1) == 1 }
+    }
+    for n in 0..form.top * 2 + 2 { if bands[n].kind != 0 { bands[n].shape = x.code(OLD_SHAPES).to_u64() } }
+    for n in 0..form.top * 2 + 2 {
+        if bands[n].kind == 0 { continue }
+        let place = (n & 1) * 32 + n / 2
+        let a = old_level(mut x, levels[place])
+        let b = if bands[n].shape & 2 == 0 { old_level(mut x, a) } else { a }
+        let c = if bands[n].shape & 1 == 0 { old_level(mut x, b) } else { b }
+        bands[n].levels = (a, b, c)
+        levels[place] = std.num.clamp(c, -32_768, 32_767)
+    }
+    (bands, pairs)
+}
+
+priv fn old_level(mut x: Bits, before: i64) -> i64 {
+    let step = x.code(OLD_LEVELS)
+    if step == 8 { x.read(6).to_i64() } else { before + step }
+}
+
+/// Reads the head of a frame of version 7, which starts at the bit `at` of `d`. The first word of `d` is a whole word of
+/// the file. `levels` has the last level of each band and gets the new ones. The result is the length of the frame.
+pub fn skip_frame(form: Form, d: [u8], at: u64, mut levels: Vec<i64>) -> u64 fails { Error } {
+    let x = Bits { d: turned(d), at }
+    let size = x.read(20)
+    let _ = old_head(mut x, form, mut levels)?
+    if x.at - at - 20 > size { fail bad("the frame is too short") }
+    size + 20
+}
+
+priv fn Decoder.old_numbers(mut x: Decoder, mut d: Bits, kind: i64) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(36)
+    if kind < 0 { for _ in 0..36 { out.push(x.noise_number()) }; return out }
+    if kind > 7 { for _ in 0..36 { out.push(d.read((kind - 1).to_u64()).to_i64() - middle(kind)) }; return out }
+    let second = d.read(1) == 1
+    if kind == 1 {
+        for _ in 0..12 { let v = d.code(if second { OLD_Q1_B } else { OLD_Q1_A }); out.push(v % 3 - 1); out.push(v / 3 % 3 - 1); out.push(v / 9 - 1) }
+        return out
+    }
+    if kind == 2 {
+        for _ in 0..18 { let v = d.code(if second { OLD_Q2_B } else { OLD_Q2_A }); out.push(v % 5 - 2); out.push(v / 5 - 2) }
+        return out
+    }
+    let table: [u32] = match kind {
+        3 => if second { OLD_Q3_B } else { OLD_Q3_A },
+        4 => if second { OLD_Q4_B } else { OLD_Q4_A },
+        5 => if second { OLD_Q5_B } else { OLD_Q5_A },
+        6 => if second { OLD_Q6_B } else { OLD_Q6_A },
+        _ => if second { OLD_Q7_B } else { OLD_Q7_A },
+    }
+    for _ in 0..36 { out.push(d.code(table)) }
+    out
+}
+
+priv fn Decoder.old_frame(mut x: Decoder, mut d: Bits) -> Frame fails { Error } {
+    let (bands, pairs) = old_head(mut d, x.form, mut x.levels)?
+    let out: Vec<Vec<f32>> = Vec.with_capacity(64)
+    for n in 0..x.form.top * 2 + 2 { out.push(if bands[n].kind == 0 { [] } else { samples_of(x.old_numbers(mut d, bands[n].kind), bands[n]) }) }
+    whole_frame(move out, pairs)
+}
+
+/// Makes the left side and the right side from their sum and their difference.
+priv fn whole_frame(move bands: Vec<Vec<f32>>, pairs: [bool]) -> Frame {
+    let out = move bands
+    let used = out.len() / 2
+    for b in 0..used {
+        if !pairs[b] { continue }
+        let (sum, gap) = (out[b * 2].clone(), out[b * 2 + 1].clone())
+        if gap.is_empty() { out[b * 2 + 1] = sum; continue }
+        if sum.is_empty() { sum = Vec.filled(36, 0.0) }
+        for n in 0..36u64 { let (m, s) = (sum[n], gap[n]); sum[n] = m + s; gap[n] = m - s }
+        out[b * 2] = sum
+        out[b * 2 + 1] = gap
+    }
+    Frame { bands: out, used }
+}
+
+/// One step between two levels of version 8. The levels go around in a ring of 128.
+priv fn new_level(before: i64, step: i64) -> i64 { (before - 25 + step & 127) - 6 }
+
+priv fn next_level(mut d: Bits, before: i64) -> i64 {
+    let step = d.code(LEVELS_A)
+    new_level(before, if step == 31 { 64 + d.read(6).to_i64() } else { step })
+}
+
+/// A level that no frame since the last whole one has told.
+priv const NOT_KNOWN: i64 = 1_000_000
+
+/// `whole` tells that this frame does not need the frame before it.
+priv fn Decoder.new_frame(mut x: Decoder, mut d: Bits, whole: bool) -> Frame fails { Error } {
+    if whole {
+        x.used = d.below(x.form.top + 2)
+        x.levels = Vec.filled(64, NOT_KNOWN)
+    } else {
+        let used = x.used.to_i64() + d.code(BANDS)
+        if used > 32 { used -= 33 }
+        if used < 0 || used > 32 { fail bad("a frame has too many bands") }
+        x.used = used.to_u64()
+    }
+    let used = x.used
+    if used > 32 { fail bad("a frame has too many bands") }
+    let none = Band { kind: 0, shape: 0, levels: (0, 0, 0) }
+    let (bands, pairs): (Vec<Band>, Vec<bool>) = (Vec.filled(64, none), Vec.filled(32, false))
+    // The kinds go from the highest band down.
+    let above: [i64; 2] = [0, 0]
+    for n in 0..used {
+        for side in 0..2u64 {
+            let kind = above[side] + d.code(if above[side] > 2 { KINDS_B } else { KINDS_A })
+            if kind > 15 { kind -= 17 }
+            if kind < -1 || kind > 17 { fail bad("a band has a wrong kind") }
+            above[side] = kind
+            bands[(used - 1 - n) * 2 + side].kind = kind
+        }
+    }
+    if x.form.pairs {
+        let full: Vec<u64> = [b for b in 0..used if bands[b * 2].kind != 0 || bands[b * 2 + 1].kind != 0]
+        let count = d.below(full.len() + 1)
+        let places = d.places(count, full.len())
+        for n in 0..full.len() { pairs[full[n]] = places >> (full.len() - 1 - n) & 1 == 1 }
+    }
+    for b in 0..used {
+        let (left, right) = (bands[b * 2].kind != 0, bands[b * 2 + 1].kind != 0)
+        if left && right {
+            let both = d.code(SHAPES_B).to_u64()
+            bands[b * 2].shape = both >> 2
+            bands[b * 2 + 1].shape = both & 3
+        } else if left || right {
+            bands[b * 2 + (if left { 0 } else { 1 })].shape = d.code(SHAPES_A).to_u64() & 3
+        }
+    }
+    for n in 0..used * 2 {
+        if bands[n].kind == 0 { continue }
+        let place = (n & 1) * 32 + n / 2
+        let a: i64 = 0
+        if x.levels[place] == NOT_KNOWN {
+            a = d.read(7).to_i64() - 6
+        } else {
+            let step = d.code(LEVELS_B)
+            if step == 64 { step += d.read(6).to_i64() }
+            a = new_level(x.levels[place], step)
+        }
+        let b = if bands[n].shape & 2 == 0 { next_level(mut d, a) } else { a }
+        let c = if bands[n].shape & 1 == 0 { next_level(mut d, b) } else { b }
+        bands[n].levels = (a, b, c)
+        x.levels[place] = c
+    }
+    let out: Vec<Vec<f32>> = Vec.with_capacity(64)
+    for n in 0..used * 2 { out.push(if bands[n].kind == 0 { [] } else { samples_of(x.new_numbers(mut d, bands[n].kind)?, bands[n]) }) }
+    whole_frame(move out, pairs)
+}
+
+priv fn Decoder.new_numbers(mut x: Decoder, mut d: Bits, kind: i64) -> Vec<i64> fails { Error } {
+    let out: Vec<i64> = Vec.with_capacity(36)
+    match kind {
+        -1 => for _ in 0..36 { out.push(x.noise_number()) },
+        1 => for _ in 0..2 {
+            let count = d.code(Q1).to_u64()
+            if count > 18 { fail bad("a band has too many numbers") }
+            let places = d.places(count, 18)
+            for n in 0..18u64 { out.push(if places >> (17 - n) & 1 == 1 { d.read(1).to_i64() * 2 - 1 } else { 0 }) }
+        },
+        // The table that fits depends on how large the last numbers were.
+        2 => {
+            let mean: u64 = 6
+            for _ in 0..12 {
+                let v = d.code(if mean > 3 { Q2_B } else { Q2_A })
+                let (a, b, c) = (v % 5 - 2, v / 5 % 5 - 2, v / 25 - 2)
+                out.push(a)
+                out.push(b)
+                out.push(c)
+                mean = (mean >> 1) + (a.abs() + b.abs() + c.abs()).to_u64()
+            }
+        },
+        3 | 4 => for _ in 0..18 {
+            let v = if kind == 3 { d.code(Q3) } else { d.code(Q4) }
+            let low = (v & 15 ^ 8) - 8
+            out.push(low)
+            out.push(v >> 4)
+        },
+        5 | 6 | 7 | 8 => {
+            let (a, b): ([u32], [u32]) = match kind { 5 => (Q5_A, Q5_B), 6 => (Q6_A, Q6_B), 7 => (Q7_A, Q7_B), _ => (Q8_A, Q8_B) }
+            let limit: u64 = match kind { 5 => 1, 6 => 3, 7 => 4, _ => 8 }
+            let mean = limit * 2
+            for _ in 0..36 {
+                let v = d.code(if mean > limit { b } else { a })
+                out.push(v)
+                mean = (mean >> 1) + v.abs().to_u64()
+            }
+        },
+        _ => for _ in 0..36 {
+            let high = d.code(Q9) & 255
+            let low = (kind - 9).to_u64()
+            out.push((high.to_u64() << low | d.read(low)).to_i64() - middle(kind))
+        },
+    }
+    out
+}
+
+/// Changes the bands of a frame to sound: 1152 samples of each channel in turn.
+priv fn Decoder.sound(mut x: Decoder, f: Frame, mut out: Vec<f32>) {
+    let (sides, base) = (x.form.channels, out.len())
+    for _ in 0..FRAME * sides { out.push(0.0) }
+    let newest = x.newest
+    for side in 0..sides {
+        newest = x.newest
+        for slot in 0..36u64 {
+            newest = (newest + 15) % 16
+            let sums: [f32; 32] = [0.0; 32]
+            for b in 0..f.used {
+                if f.bands[b * 2 + side].is_empty() { continue }
+                let level = f.bands[b * 2 + side][slot]
+                for n in 0..32u64 { sums[n] += x.waves[n * 32 + b] * level }
+            }
+            let at = newest * 64
+            for n in 0..16u64 {
+                x.past[side][at + n] = sums[16 + n]
+                x.past[side][at + 16 + n] = if n == 0 { 0.0 } else { -sums[32 - n] }
+                x.past[side][at + 32 + n] = -sums[16 - n]
+                x.past[side][at + 48 + n] = -sums[n]
+            }
+            let sound: [f32; 32] = [0.0; 32]
+            for i in 0..16u64 {
+                let from = (newest + i) % 16 * 64 + (i & 1) * 32
+                for n in 0..32u64 { sound[n] += x.past[side][from + n] * x.window[i * 32 + n] }
+            }
+            for n in 0..32u64 { out[base + (slot * 32 + n) * sides + side] = sound[n] / 32_768.0 }
+        }
+    }
+    x.newest = newest
+}
+
+/// Decodes `count` frames of version 7. The first one starts at the bit `at`. `levels` has the last level of each band
+/// before it. The result has the channels in turn, from -1 to 1. At the `end` of the song come the samples that the filter still has.
+pub fn Decoder.decode_old(mut x: Decoder, d: [u8], at: u64, count: u64, levels: [i64], end: bool) -> Vec<f32> fails { Error } {
+    if levels.len() != 64 || x.form.top > 31 { fail bad("the head of the song is damaged") }
+    let bits = Bits { d: turned(d), at }
+    x.levels = levels.to_vec()
+    let out: Vec<f32> = Vec.with_capacity((count + 1) * FRAME * x.form.channels)
+    for _ in 0..count {
+        let size = bits.read(20)
+        let from = bits.at
+        if from + size > bits.d.len() * 8 { fail bad("the frame is too short") }
+        let f = x.old_frame(mut bits)?
+        if bits.at != from + size { fail bad("a frame has a wrong length") }
+        x.sound(f, mut out)
+    }
+    if end {
+        // Some files have one more frame for the last samples. It comes after the length of the last frame.
+        let _ = bits.read(11)
+        let size = bits.read(20)
+        let from = bits.at
+        if size > 0 && from + size <= bits.d.len() * 8 {
+            let more: Option<Frame> = try x.old_frame(mut bits)
+            if more is .Some(f) && bits.at == from + size { x.sound(f, mut out); return out }
+        }
+        x.sound(Frame { bands: [], used: 0 }, mut out)
+    }
+    out
+}
+
+/// Decodes a packet of version 8 with up to `count` frames.
+pub fn Decoder.decode(mut x: Decoder, d: [u8], count: u64, end: bool) -> Vec<f32> fails { Error } {
+    if x.form.top > 32 { fail bad("the head of the song is damaged") }
+    let bits = Bits { d: d.to_vec(), at: 0 }
+    let out: Vec<f32> = []
+    let n: u64 = 0
+    // The last packet can have one more frame than the length of the song tells.
+    while n < count || n == count && end && bits.at + 8 <= d.len() * 8 {
+        if bits.at > d.len() * 8 { fail bad("the frame is too short") }
+        let f = x.new_frame(mut bits, n == 0)?
+        x.sound(f, mut out)
+        n += 1
+    }
+    if bits.at > d.len() * 8 { fail bad("the frame is too short") }
+    if end { x.sound(Frame { bands: [], used: 0 }, mut out) }
+    out
+}

@@ -1,0 +1,2 @@
+/// Decodes the sound of Musepack. It knows nothing about the server.
+Package { name: "mpc", deps: [] }

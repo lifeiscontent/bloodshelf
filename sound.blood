@@ -131,6 +131,7 @@ priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from:
     // Where the packet before ended.
     let goes_on: Option<i64> = .None
     let run = TinyPackets {}
+    let late = if mpc_facts(media.tracks[track]) is .Some(f) { f.late.to_i64() } else { 0 }
     while packets.next(media)? is .Some(p) {
         let since = NANOSECOND.convert(base.convert(p.pts, NANOSECOND) - begin, samples)
         let .Some(length) = packet_samples(media.tracks[track], codec, p.data, since) else { continue }
@@ -148,6 +149,7 @@ priv fn decode_sound(media: remux.Media, track: u64, zero: i64, rate: u64, from:
         if codec is .TrueHd { place_of_packet = run.place(since, length, rate) }
         // The filter gives each sample when it has all bits around it.
         if codec is .Dsd { place_of_packet -= dsd.LATE }
+        if codec is .Mpc { place_of_packet -= late }
         let at = NANOSECOND.convert(begin - zero, samples) + place_of_packet
         if at >= to { break }
         // One damaged packet is silent. The decoder must start again after it.

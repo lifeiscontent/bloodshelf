@@ -1,0 +1,54 @@
+namespace bloodshelf
+
+/// Writes numbers from the top bit, in words of four bytes that start with their last byte.
+priv struct WordBits { words: Vec<u32>, used: u64 }
+
+priv fn WordBits.put(mut w: WordBits, value: u64, size: u64) {
+    for n in 0..size {
+        if w.used % 32 == 0 { w.words.push(0) }
+        let last = w.words.len() - 1
+        w.words[last] = w.words[last] | (value >> (size - 1 - n) & 1).to_u32() << (31 - w.used % 32).to_u32()
+        w.used += 1
+    }
+}
+
+/// A song of version 7 with one number in all places of its first band. Only the first frame tells how loud the band is.
+priv fn steady_mpc(frames: u64, last: u64) -> Vec<u8> {
+    let w = WordBits { words: [], used: 0 }
+    for n in [0x072B_504Du64, frames, 1 << 24, 0, 0, 1 << 31 | last << 20] { w.put(n, 32) }
+    w.put(0, 8)
+    for n in 0..frames {
+        let f = WordBits { words: [], used: 0 }
+        // The first band has the kind 8 on the left side only. The second band has nothing.
+        f.put(0x80, 8)
+        f.put(0b0_1011_1010, 9)
+        f.put(0, 4)
+        f.put(1, 1)
+        // All three parts of the frame have the same level: a new one, or the one before.
+        f.put(0, 2)
+        if n == 0 { f.put(0b1100, 4); f.put(10, 6) } else { f.put(0b1001, 4) }
+        for _ in 0..36 { f.put(113, 7) }
+        w.put(f.used, 20)
+        for k in 0..f.used { w.put((f.words[k / 32] >> (31 - k % 32).to_u32() & 1).to_u64(), 1) }
+    }
+    w.put(last, 11)
+    let out: Vec<u8> = []
+    for word in w.words { out.push_u32_le(word) }
+    out
+}
+
+test "a Musepack song has one steady sound over the ends of its packets" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.mpc", steady_mpc(40, 441))?
+        // 39 frames of 1152 samples, and 441 samples.
+        assert read_tags("/v/a.mpc", .Musepack)? == Tags { duration_ms: 1028, codec: "musepack" }
+        let d = left_side("/v/a.mpc", 44_100, 46_000)?
+        let most: i64 = 0
+        for n in 1000..1064u64 { most = std.num.max(most, d[n]) }
+        assert most > 3000
+        // The second packet starts near the sample 36383.
+        for n in 1000..45_000u64 { assert (d[n] - d[n + 64]).abs() <= 1 }
+    }
+}

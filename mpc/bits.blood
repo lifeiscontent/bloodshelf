@@ -1,0 +1,71 @@
+/// The bits and the codes of a frame.
+namespace mpc
+
+/// From the top bit of each byte. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+/// Files of version 7 are made of words with four bytes, and the last byte of a word is first.
+fn turned(d: [u8]) -> Vec<u8> { [if n ^ 3 < d.len() { d[n ^ 3] } else { 0 } for n in 0..(d.len() + 3) / 4 * 4] }
+
+@inline
+fn Bits.byte(x: Bits, n: u64) -> u64 { if n < x.d.len() { x.d[n].to_u64() } else { 0 } }
+
+/// The next 16 bits.
+@inline
+fn Bits.peek(x: Bits) -> u64 {
+    let n = x.at >> 3
+    (x.byte(n) << 16 | x.byte(n + 1) << 8 | x.byte(n + 2)) >> (8 - (x.at & 7)) & 0xffff
+}
+
+/// Reads up to 32 bits.
+fn Bits.read(mut x: Bits, size: u64) -> u64 {
+    let n = x.at >> 3
+    let v = x.byte(n) << 32 | x.byte(n + 1) << 24 | x.byte(n + 2) << 16 | x.byte(n + 3) << 8 | x.byte(n + 4)
+    let out = v >> (40 - (x.at & 7) - size) & ((1u64 << size) - 1)
+    x.at += size
+    out
+}
+
+/// Reads one code. The last row of each table starts at zero, thus one row always fits.
+fn Bits.code(mut x: Bits, table: [u32]) -> i64 {
+    let (bits, n) = (x.peek(), 0u64)
+    while (table[n] >> 16).to_u64() > bits { n += 1 }
+    x.at += (table[n] >> 8 & 255).to_u64()
+    (table[n] & 255).to_i64() - 128
+}
+
+/// Reads a number below `count`. The low numbers are one bit shorter when `count` is not a power of two.
+fn Bits.below(mut x: Bits, count: u64) -> u64 {
+    if count <= 1 { return 0 }
+    let long: u64 = 0
+    while 1u64 << long < count { long += 1 }
+    let spare = (1u64 << long) - count
+    let out = x.read(long - 1)
+    if out >= spare { out = out * 2 - spare + x.read(1) }
+    out
+}
+
+/// In how many ways `k` of `n` things can be taken.
+fn ways(n: u64, k: u64) -> u64 {
+    if k > n { return 0 }
+    let out: u64 = 1
+    for i in 0..k { out = out * (n - i) / (i + 1) }
+    out
+}
+
+/// Reads which `count` of `n` places are used. The bit `n - 1` of the result is the first place.
+fn Bits.places(mut x: Bits, count: u64, n: u64) -> u64 {
+    let all = (1u64 << n) - 1
+    if count == 0 { return 0 }
+    if count >= n { return all }
+    // The shorter list is in the file: the used places or the other ones.
+    let left = std.num.min(count, n - count)
+    let code = if n == 32 && left == 16 { x.read(30) } else { x.below(ways(n, left)) }
+    let (out, place): (u64, u64) = (0, n)
+    while place > 0 && left > 0 {
+        place -= 1
+        let here = ways(place, left)
+        if code >= here { out = out | 1 << place; code -= here; left -= 1 }
+    }
+    if count > n / 2 { out ^ all } else { out }
+}
