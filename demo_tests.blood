@@ -1,0 +1,17 @@
+namespace bloodshelf
+
+test "the files of the demo are long, and the server reads their words and their packets" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open_library()?
+        let label = demo.Label { title: "Compass", artist: "Nola Field", album: "North", year: "2022", genre: "Ambient", track: 2, of: 4 }
+        let sound = demo.sounding(7)?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.m4a", demo.mp4([sound.clone()], 200, .Some(label)))?
+        let tags = read_tags("/v/a.m4a", .M4a)?
+        assert tags.title == "Compass" && tags.artist == "Nola Field" && tags.album == "North" && tags.track == 2
+        assert tags.duration_ms == 200_000
+        // The fourth round has the packets of the first one.
+        let media = provide { Film("/v/a.m4a") } { let m = remux.open()?; let p = m.packets_of([0])?; p.seek(m, 0, 3 * 1_920_000)?; p.next(m)? }
+        assert media is .Some(packet) && packet.data == sound.packets[0]
+    }
+}

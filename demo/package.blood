@@ -1,0 +1,11 @@
+/// Paints and plays the library of the demo: films, shows, songs and photos that nobody has to download.
+/// It knows nothing about the server.
+Package {
+    name: "demo"
+    deps: [
+        Dep { name: "remux", source: .Git { url: "https://github.com/8bury/remux.blood.git", rev: "53e06be346e71e3dc84dd6f34787a2277829c9e3", path: "remux" }, caps: [] }
+        Dep { name: "avcquant", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "avcquant" }, caps: [.Scheduler] }
+        Dep { name: "aacenc", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "aacenc" }, caps: [.Fs] }
+        Dep { name: "jpeg", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "jpeg" }, caps: [] }
+    ]
+}

@@ -1,0 +1,85 @@
+/// Colours, noise and shapes.
+namespace demo
+
+/// A colour with parts from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Ink { r: f64, g: f64, b: f64 }
+
+/// Makes a colour from a number such as `0xff8040`.
+pub fn ink(hex: u32) -> Ink {
+    Ink { r: (hex >> 16 & 255).to_f64() / 255.0, g: (hex >> 8 & 255).to_f64() / 255.0, b: (hex & 255).to_f64() / 255.0 }
+}
+
+pub fn mix(a: Ink, b: Ink, part: f64) -> Ink {
+    let p = std.f64.clamp(part, 0.0, 1.0)
+    Ink { r: a.r + (b.r - a.r) * p, g: a.g + (b.g - a.g) * p, b: a.b + (b.b - a.b) * p }
+}
+
+/// Puts light on a colour. Light never becomes lighter than white.
+pub fn lit(a: Ink, light: Ink, part: f64) -> Ink {
+    let p = std.f64.clamp(part, 0.0, 1.0)
+    Ink { r: 1.0 - (1.0 - a.r) * (1.0 - light.r * p), g: 1.0 - (1.0 - a.g) * (1.0 - light.g * p), b: 1.0 - (1.0 - a.b) * (1.0 - light.b * p) }
+}
+
+pub fn dim(a: Ink, part: f64) -> Ink { Ink { r: a.r * part, g: a.g * part, b: a.b * part } }
+
+pub fn smooth(from: f64, to: f64, x: f64) -> f64 {
+    let p = std.f64.clamp((x - from) / (to - from), 0.0, 1.0)
+    p * p * (3.0 - 2.0 * p)
+}
+
+/// A number from 0 to 1 that looks random. The same place always gives the same number.
+pub fn chance(x: i64, y: i64, seed: i64) -> f64 {
+    let h = ((x * 374_761_393 + y * 668_265_263 + seed * 974_634_777) & 0xffff_ffff).to_u64()
+    h = ((h ^ (h >> 13)) * 1_274_126_177) & 0xffff_ffff
+    h = ((h ^ (h >> 16)) * 2_246_822_519) & 0xffff_ffff
+    (h ^ (h >> 15)).to_f64() / 4_294_967_295.0
+}
+
+/// Soft noise from 0 to 1.
+pub fn noise(x: f64, y: f64, seed: i64) -> f64 {
+    let (cx, cy) = (x.floor(), y.floor())
+    let (fx, fy) = (x - cx, y - cy)
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy))
+    let (ix, iy) = (cx.to_i64(), cy.to_i64())
+    let (a, b) = (chance(ix, iy, seed), chance(ix + 1, iy, seed))
+    let (c, d) = (chance(ix, iy + 1, seed), chance(ix + 1, iy + 1, seed))
+    let top = a + (b - a) * sx
+    top + (c + (d - c) * sx - top) * sy
+}
+
+/// Noise with small parts in it, as in clouds and mountains.
+pub fn rough(x: f64, y: f64, seed: i64, parts: u64) -> f64 {
+    let (sum, size, scale, all) = (0.0f64, 0.5f64, 1.0f64, 0.0f64)
+    for n in 0..parts {
+        sum += noise(x * scale, y * scale, seed + n.to_i64() * 17) * size
+        all += size
+        size *= 0.5
+        scale *= 2.03
+    }
+    sum / all
+}
+
+/// How much of a pixel is inside the shape with the corners `c`. `grain` is the size of a pixel.
+pub fn inside(c: [(f64, f64)], x: f64, y: f64, grain: f64) -> f64 {
+    let (near, turn) = (1.0e9f64, 1.0f64)
+    let last = c.len() - 1
+    for n in 0..c.len() {
+        let (a, b) = (c[n], c[last])
+        last = n
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1)
+        let (wx, wy) = (x - a.0, y - a.1)
+        let p = std.f64.clamp((wx * ex + wy * ey) / (ex * ex + ey * ey + 1.0e-12), 0.0, 1.0)
+        let (dx, dy) = (wx - ex * p, wy - ey * p)
+        near = std.num.min(near, dx * dx + dy * dy)
+        let (over, below, left) = (y >= a.1, y < b.1, ex * wy > ey * wx)
+        if over && below && left || !over && !below && !left { turn = 0.0 - turn }
+    }
+    std.f64.clamp(0.5 - turn * near.sqrt() / grain, 0.0, 1.0)
+}
+
+/// How much of a pixel is inside a circle.
+pub fn in_circle(cx: f64, cy: f64, r: f64, x: f64, y: f64, grain: f64) -> f64 {
+    let (dx, dy) = (x - cx, y - cy)
+    std.f64.clamp(0.5 + (r - (dx * dx + dy * dy).sqrt()) / grain, 0.0, 1.0)
+}

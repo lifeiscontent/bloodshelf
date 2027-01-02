@@ -54,6 +54,7 @@ Package {
         Dep { name: "av1dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "av1dec" }, caps: [.Scheduler] }
         // It lets the apps in a different home connect.
         Dep { name: "bloodshelf_away", source: .Path { path: "away" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "demo", source: .Path { path: "demo" }, caps: [.Fs, .Scheduler] }
         Dep { name: "dts", source: .Path { path: "dts" }, caps: [] }
         Dep { name: "truehd", source: .Path { path: "truehd" }, caps: [] }
         Dep { name: "wma", source: .Path { path: "wma" }, caps: [] }

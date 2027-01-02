@@ -34,7 +34,9 @@ pub struct Args {
     with: u64,
     @cli.Command(help: "Use what the Mac app wrote for the server in the background")
     for_app: bool,
-    @cli.Command(positional: true, help: "The directory that contains the videos")
+    @cli.Command(help: "Show a library that is already there. No files and no account are necessary")
+    demo: bool,
+    @cli.Command(positional: true, help: "The directory that contains the media", default: "")
     directory: str,
 }
 
@@ -71,6 +73,13 @@ pub fn main() -> u8 {
             let .Some(complete) = args_for_app(args) else { return 0 }
             args = move complete
         }
+        if args.demo {
+            args = provide { std.tasks.PoolTasks } { args_for_demo(args)? } catch {
+                demo.Trouble { why } => return fatal("cannot make the demo", why),
+                std.sys.IoError { kind, path } => return fatal("cannot write the demo", "${std.text.show(kind)} $path"),
+            }
+        }
+        if args.directory.is_empty() { return fatal("no directory", "give the directory that contains your media, or use --demo to look at the product first") }
         if args.certificate.is_empty() != args.key.is_empty() { return fatal("cannot use HTTPS", "give --certificate and --key together") }
         if args.address.len() > 0 && !args.address.starts_with("https://") && !args.address.starts_with("http://") { return fatal("cannot use the address ${args.address}", "it must start with https://") }
         try {
@@ -184,7 +193,8 @@ priv fn say_address(args: Args, recover: str) needs { std.sys.Stdio, Guard } {
 
 /// Serves the library until the user stops the program.
 priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_away.Sockets, std.tasks.Tasks, http.Client, tls.Tls, sql.Db, Guard, crypto.Crypto, dtls.Dtls } fails { std.sys.IoError, http.RouteConflict, BadCertificate, sql.Error } {
-    let token = std.sys.Env.var("TMDB_TOKEN") ?? ""
+    // The works of the demo are invented, thus TMDB knows different ones with the same names.
+    let token = if args.demo { "" } else { std.sys.Env.var("TMDB_TOKEN") ?? "" }
     let (packed, version, font) = read_web_app(args.web)?
     let place = Place { host: if args.lan { http.ANY_ADDR } else { http.LOOPBACK }, port: args.port }
     provide { AfarLive, TogetherLive, ReelsLive, SegmentsLive, TmdbMatches(token), WebAppFile(packed, version, font), ShelfAt(args.directory), LiveIn("${args.database}.live"), CopiesIn("${args.database}.copies"), FilesLive, MediaServer, MediaExchange } {
@@ -193,6 +203,7 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
         if pair.chain.len() > 0 { check_certificate(pair)? }
         std.sys.Net.close(http.listen_on(place.host, place.port)?)?
         let r = scan(args.directory)?
+        if args.demo { live_in_demo()? }
         drop_old_parts() ?? ()
         make_live_directory("${args.database}.live")?
         say("Found ${r.found} videos, ${r.songs} songs and ${r.photos} photos. Damaged: ${r.damaged}. Not supported: ${r.unsupported}. Unreadable directories: ${r.unreadable}.")
@@ -203,6 +214,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
         scope {
             let keeper = fork { keep_library(args.directory, token) }
             defer std.tasks.Task.cancel(move keeper)
+            let painter = fork { if args.demo { finish_demo(args.directory) } }
+            defer std.tasks.Task.cancel(move painter)
             let listener = fork { keep_intros() }
             defer std.tasks.Task.cancel(move listener)
             let copier = fork { make_copies() }

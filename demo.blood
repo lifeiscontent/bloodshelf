@@ -1,0 +1,58 @@
+/// The demo: `bloodshelf --demo` shows all pages with a library that nobody has to download. The package `demo` makes
+/// the files, and they stay in the cache of this computer. Each start has a new catalogue, thus it always looks the same.
+namespace bloodshelf
+
+/// The works that somebody did not finish: a name, the part that they saw, and the minutes since then.
+priv const SEEN: [(str, i64, i64); 6] = [
+    ("Meridian/Season 1/Meridian S01E02.mp4", 42, 30),
+    ("The Last Ferry (2024).mp4", 64, 900),
+    ("Copper Hills (2019).mp4", 23, 2_400),
+    ("Ninth Moon (2026).mp4", 81, 4_100),
+    ("Meridian/Season 1/Meridian S01E01.mp4", 100, 1_500),
+    ("The Winter Guest (2020).mp4", 100, 12_000),
+]
+
+@derive(sql.Row)
+priv struct DemoPart { id: i64 }
+
+/// The directory for the files of the demo.
+priv fn demo_place() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let usual = if std.sys.Fs.exists("$home/Library/Caches") ?? false { "$home/Library/Caches" } else { "$home/.cache" }
+    "${std.sys.Env.var("XDG_CACHE_HOME") ?? usual}/bloodshelf-demo"
+}
+
+/// Completes the arguments for the demo, and makes the files that are not there.
+priv fn args_for_demo(args: Args) -> Args needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { demo.Trouble, std.sys.IoError } {
+    let place = if args.directory.is_empty() { demo_place() } else { args.directory.clone() }
+    std.sys.Fs.make_dir_all("$place/library")?
+    say("The demo is in $place. The first start paints its films and photos.")
+    if demo.make_library("$place/library")? { say("The films start to move in some minutes.") }
+    for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$place/demo.db$end") ?? () }
+    Args { database: "$place/demo.db", directory: "$place/library", ..args.clone() }
+}
+
+/// Gives the demo a person who used it for some time.
+priv fn live_in_demo() needs { sql.Db } fails { sql.Error } {
+    for s in SEEN {
+        let end = s.0.clone()
+        let _ = sql"""
+            INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at)
+            SELECT 1, id, duration_ms * ${s.1} / 100, unixepoch() - ${s.2 * 60} FROM items WHERE path LIKE '%/' || $end
+            """.exec()?
+    }
+    let films: Vec<i64> = [x.id for x in sql"SELECT id FROM items WHERE path LIKE '%/Films/%' ORDER BY year, title".query_as<DemoPart>()?]
+    let songs: Vec<i64> = [x.id for x in sql"SELECT id FROM songs ORDER BY track, title".query_as<DemoPart>()?]
+    for list in [("video", "Rainy Sunday", films, 5u64), ("music", "Late drive", songs, 9u64)] {
+        let id = sql"INSERT INTO playlists(person, kind, name) VALUES(1, ${list.0}, ${list.1}) RETURNING id".scalar_opt<i64>()? ?? 0
+        put_parts(id, 0, list.2[0..std.num.min(list.3, list.2.len())])?
+    }
+}
+
+/// Makes the films move while the server runs.
+priv fn finish_demo(directory: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    demo.finish_library(directory) catch {
+        demo.Trouble { why } => say("error: cannot make the films of the demo: $why"),
+        std.sys.IoError { path, .. } => say("error: cannot write the films of the demo: $path"),
+    }
+}

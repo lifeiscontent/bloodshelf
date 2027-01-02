@@ -20,6 +20,7 @@ if [ "$(uname)" = Darwin ]; then
     blood lint shn
     blood lint subpics
     blood lint away
+    blood lint demo
     blood check bloodshelf_cast
     blood check bloodshelf_away
     blood check bloodshelf_away.line

@@ -1,0 +1,476 @@
+/// The painter. One scene makes the poster, the wide picture and the film of a work, thus they belong together.
+///
+/// A place has `x` and `y` in heights of the picture: `y` is 0 at the top and 1 at the bottom, and `x` is 0 where the
+/// subject is. The time `t` goes from 0 to 1, and all movement is at its start again at 1, thus the film can repeat.
+namespace demo
+
+priv const TURN: f64 = 6.283185307179586
+
+@derive(Copy, Eq, Show)
+pub enum Land { Hills, Pines, City, Dunes, Sea, Space }
+
+@derive(Copy, Eq, Show)
+pub enum Subject { Nothing, Boat, Lighthouse, Cabin, Walker, Tent, Balloons, Tree, Train }
+
+@derive(Copy, Eq, Show)
+pub enum Air { Clear, Snow, Rain, Sparks }
+
+pub struct Scene {
+    land: Land,
+    subject: Subject = .Nothing,
+    air: Air = .Clear,
+    /// The colours of the sky, from the top to the horizon.
+    high: Ink,
+    middle: Ink,
+    low: Ink,
+    /// The colours of the land, far away and near.
+    far: Ink,
+    near: Ink,
+    light: Ink,
+    /// The place and the size of the sun or the moon.
+    sun: (f64, f64, f64),
+    stars: f64 = 0.0,
+    clouds: f64 = 0.0,
+    /// Where the water starts, or 1 for no water.
+    water: f64 = 1.0,
+    seed: i64,
+}
+
+/// What is the same in a column of the picture: the top of each part of the land.
+/// Clouds are soft, thus `clouds` has them only in each `COARSE` pixels.
+priv struct Ground { tops: Vec<Vec<f64>>, left: f64, step: f64, foot: f64, clouds: Vec<f64> = [], across: u64 = 0 }
+
+priv const COARSE: u64 = 8
+/// The clouds that the grid has outside the picture, for the waves of the water.
+priv const MARGIN: u64 = 4
+
+priv fn Ground.cloud(g: Ground, x: f64, y: f64) -> f64 {
+    let size = g.step * COARSE.to_f64()
+    let u = std.f64.clamp((x - g.left) / size + MARGIN.to_f64(), 0.0, (g.across - 2).to_f64() + 0.999)
+    let v = std.f64.clamp(y / size, 0.0, (g.clouds.len() / g.across - 2).to_f64() + 0.999)
+    let (col, row) = (u.to_u64(), v.to_u64())
+    let (p, q) = (u - col.to_f64(), v - row.to_f64())
+    let at = row * g.across + col
+    let top = g.clouds[at] + (g.clouds[at + 1] - g.clouds[at]) * p
+    top + (g.clouds[at + g.across] + (g.clouds[at + g.across + 1] - g.clouds[at + g.across]) * p - top) * q
+}
+
+priv fn Ground.top(g: Ground, layer: u64, x: f64) -> f64 {
+    let n = std.f64.clamp((x - g.left) / g.step, 0.0, (g.tops[layer].len() - 1).to_f64())
+    g.tops[layer][n.to_u64()]
+}
+
+priv fn layers_of(l: Land) -> u64 { match l { .Hills | .Pines => 5, .City => 4, .Dunes => 4, .Sea => 2, .Space => 1 } }
+
+/// A row of fir trees on a line. The result is how high the trees are at `x`.
+priv fn firs(x: f64, apart: f64, tall: f64, seed: i64) -> f64 {
+    let cell = (x / apart).floor().to_i64()
+    let best: f64 = 0.0
+    for n in cell - 2..cell + 3 {
+        let at = (n.to_f64() + 0.2 + 0.6 * chance(n, 1, seed)) * apart
+        let size = tall * (0.45 + 0.55 * chance(n, 2, seed))
+        let side = (x - at).abs() / (size * 0.2)
+        if side >= 1.0 { continue }
+        // The branches make steps.
+        let steps = (1.0 - side) * 7.0
+        let branch = (steps.floor() + std.f64.clamp((steps - steps.floor()) * 2.4, 0.0, 1.0)) / 7.0
+        best = std.num.max(best, size * branch)
+    }
+    best
+}
+
+/// The roof of the tower at `x`, and the left side and the number of the tower.
+priv fn tower(x: f64, wide: f64, seed: i64) -> (f64, f64, i64) {
+    let cell = (x / wide).floor().to_i64()
+    let gap = (chance(cell, 9, seed) * 0.35)
+    let inner = x / wide - cell.to_f64()
+    let tall = 0.25 + 0.75 * chance(cell, 3, seed) * chance(cell, 4, seed) + 0.15 * chance(cell, 5, seed)
+    if inner < gap * 0.4 { return (0.12, cell.to_f64() * wide, cell) }
+    let crown = if chance(cell, 6, seed) > 0.6 && (inner - 0.55).abs() < 0.16 { 0.07 } else { 0.0 }
+    (tall + crown, (cell.to_f64() + gap * 0.4) * wide, cell)
+}
+
+/// The top of the land `n` at `x`. The layer 0 is far away.
+priv fn top_of(s: Scene, n: u64, x: f64) -> f64 {
+    let all = layers_of(s.land)
+    let p = if all < 2 { 1.0 } else { n.to_f64() / (all - 1).to_f64() }
+    let seed = s.seed * 31 + n.to_i64() * 7
+    match s.land {
+        .Hills => 0.50 + 0.40 * p * p + 0.05 * p - (0.30 - 0.16 * p) * (rough((x + 40.0) * (1.9 + 0.8 * p), 0.5, seed, 7) - 0.42) * 1.9,
+        .Pines => {
+            let line = 0.52 + 0.43 * p - (0.24 - 0.12 * p) * (rough((x + 40.0) * (1.5 + 0.6 * p), 0.5, seed, 6) - 0.42) * 1.6
+            let room = if s.subject is .Nothing { 1.0 } else { 1.0 - (0.72 * p) * (1.0 - smooth(0.07, 0.2, x.abs())) }
+            if n < 1 { line } else { line - room * firs(x + 40.0, 0.018 + 0.05 * p * p, 0.05 + 0.24 * p * p, seed) }
+        },
+        .City => {
+            let base = 0.86 + 0.14 * p
+            base - (0.52 - 0.13 * p) * tower(x + 40.0, 0.045 + 0.085 * p, seed).0
+        },
+        .Dunes => {
+            let wave = noise((x + 40.0) * (0.9 + 0.5 * p) + 0.3, 0.5, seed)
+            0.60 + 0.34 * p - (0.20 - 0.04 * p) * (wave - 0.35)
+        },
+        .Sea => s.water - std.num.max(0.0, rough((x + 40.0) * (1.3 + p), 0.5, seed, 6) - 0.44 - 0.06 * p) * (0.42 - 0.1 * p),
+        .Space => 0.86 - 0.07 * (rough((x + 40.0) * 1.7, 0.5, seed, 6) - 0.4) * 1.8 + x * x * 0.05,
+    }
+}
+
+priv fn sky(s: Scene, g: Ground, x: f64, y: f64, t: f64, grain: f64) -> Ink {
+    let edge = if s.land is .Sea { s.water } else { 0.72 }
+    let p = std.f64.clamp(y / edge, 0.0, 1.0)
+    let c = if p < 0.55 { mix(s.high, s.middle, smooth(0.0, 0.55, p)) } else { mix(s.middle, s.low, smooth(0.55, 1.0, p)) }
+    if s.stars > 0.0 && y < edge {
+        let size = 0.011
+        let (cx, cy) = ((x / size).floor().to_i64(), (y / size).floor().to_i64())
+        let here = chance(cx, cy, s.seed + 5)
+        if here > 0.972 {
+            let (ax, ay) = ((cx.to_f64() + 0.25 + 0.5 * chance(cx, cy, 11)) * size, (cy.to_f64() + 0.25 + 0.5 * chance(cx, cy, 12)) * size)
+            let far = ((x - ax) * (x - ax) + (y - ay) * (y - ay)).sqrt()
+            let bright = chance(cx, cy, 13)
+            let blink = 0.75 + 0.25 * (TURN * ((bright * 6.0).floor() + 1.0) * t + bright * 40.0).sin()
+            c = lit(c, ink(0xfff6e8), s.stars * blink * (0.35 + 0.65 * bright * bright) * std.f64.clamp(1.1 - far / std.num.max(grain * 0.9, 0.0011 * (0.6 + bright)), 0.0, 1.0) * (1.0 - 0.8 * p))
+        }
+    }
+    let (sx, sy, r) = s.sun
+    if r > 0.0 {
+        let far = ((x - sx) * (x - sx) + (y - sy) * (y - sy)).sqrt()
+        c = lit(c, s.light, 0.55 * (0.0 - far * 5.5).exp() + 0.28 * (0.0 - far * 1.9).exp())
+        let whole = in_circle(sx, sy, r, x, y, grain * 1.5)
+        if whole > 0.0 { c = mix(c, mix(s.light, ink(0xffffff), 0.35), whole) }
+    }
+    if s.clouds > 0.0 {
+        let thick = g.cloud(x, y)
+        let part = smooth(0.5, 0.8, thick) * s.clouds * smooth(0.0, 0.2, y) * (1.0 - smooth(0.75, 1.05, p))
+        let glow = (0.0 - ((x - sx) * (x - sx) + (y - sy) * (y - sy)).sqrt() * 2.2).exp()
+        c = mix(c, mix(mix(s.middle, s.high, 0.25), mix(s.light, s.low, 0.35), 0.25 + glow), part)
+    }
+    if s.land is .Space { c = planet(s, x, y, t, grain, c) }
+    c
+}
+
+/// A large planet with a ring.
+priv fn planet(s: Scene, x: f64, y: f64, t: f64, grain: f64, behind: Ink) -> Ink {
+    let (cx, cy, r) = (0.05f64, 0.37f64, 0.23f64)
+    let (dx, dy) = (x - cx, y - cy)
+    let (lean, rise) = (dx * 0.94 + dy * 0.34, dy * 0.94 - dx * 0.34)
+    let ring = (lean * lean + rise * rise * 22.0).sqrt() / r
+    let band = smooth(1.28, 1.32, ring) * (1.0 - smooth(1.92, 1.98, ring)) * (0.35 + 0.65 * noise(ring * 24.0, 0.5, s.seed)) * (1.0 - 0.9 * smooth(0.0, 0.02, 0.04 - (ring - 1.62).abs()))
+    let c = behind
+    let far = (dx * dx + dy * dy).sqrt()
+    c = lit(c, s.far, 0.3 * (0.0 - std.num.max(far - r, 0.0) * 11.0).exp())
+    if rise < 0.0 { c = mix(c, s.light, band * 0.85) }
+    let whole = in_circle(cx, cy, r, x, y, grain * 1.3)
+    if whole > 0.0 {
+        let up = std.num.max(0.0, 1.0 - far * far / (r * r)).sqrt()
+        let day = smooth(-0.15, 0.9, (dx * 0.62 - dy * 0.5) / r + up * 0.5)
+        let stripe = rough(rise / r * 5.0 + 0.35 * rough(lean * 9.0 + (TURN * t).sin() * 0.05, rise * 14.0, s.seed + 3, 4), 0.5, s.seed + 4, 4)
+        let skin = mix(s.far, s.low, smooth(0.3, 0.7, stripe))
+        c = mix(c, mix(dim(skin, 0.06), skin, day), whole)
+    }
+    if rise >= 0.0 { c = mix(c, s.light, band * 0.95) }
+    c
+}
+
+/// The sky and the land at one place, without water and weather.
+priv fn world(s: Scene, g: Ground, x: f64, y: f64, t: f64, grain: f64) -> Ink {
+    let all = g.tops.len()
+    // What the near land hides needs no work.
+    let first = all
+    for n in 0..all { if y - g.top(n, x) > grain { first = n } }
+    let c = if first == all { sky(s, g, x, y, t, grain) } else { s.near }
+    for n in (if first == all { 0 } else { first })..all {
+        let p = if all < 2 { 1.0 } else { n.to_f64() / (all - 1).to_f64() }
+        // The subject stands behind the last part of the land.
+        if n + 1 == all && !(s.land is .Sea) { c = subject(s, g, x, y, t, grain, c) }
+        let top = g.top(n, x)
+        let part = std.f64.clamp((y - top) / grain + 0.5, 0.0, 1.0)
+        if part <= 0.0 { continue }
+        let deep = y - top
+        let own = mix(s.far, s.near, p)
+        let c2 = match s.land {
+            .City => city_wall(s, n, x, y, deep, t, own, p),
+            .Dunes => {
+                let slope = (g.top(n, x + 0.012) - g.top(n, x - 0.012)) / 0.024
+                // Sand that looks at the sun is light. Below the sun, no side is.
+                let side = slope * std.f64.clamp((x - s.sun.0) * 4.0, -1.0, 1.0)
+                let wind = noise(x * 6.0 + y * 30.0, y * 210.0 / (0.6 + p), s.seed + 44)
+                mix(own, mix(s.light, s.low, 0.4), std.f64.clamp(0.18 - side * 0.9, 0.0, 0.55) * (1.0 - smooth(0.0, 0.22, deep)) + 0.05 * wind)
+            },
+            .Space => {
+                let stone = rough(x * 14.0, y * 40.0, s.seed + 8, 5)
+                mix(own, s.light, (0.42 * smooth(0.35, 0.8, stone) + 0.3) * (1.0 - smooth(0.0, 0.10, deep)))
+            },
+            // The mist is in the valleys, and the tops of the far hills have light.
+            _ => mix(lit(own, s.light, 0.16 * (1.0 - p) * (0.0 - deep * 30.0).exp()), mix(s.low, s.far, 0.25), (0.62 - 0.5 * p) * smooth(0.02, 0.22, deep)),
+        }
+        c = mix(c, c2, part)
+    }
+    if s.land is .Sea { c = subject(s, g, x, y, t, grain, c) }
+    c
+}
+
+priv fn city_wall(s: Scene, n: u64, x: f64, y: f64, deep: f64, t: f64, own: Ink, p: f64) -> Ink {
+    let seed = s.seed * 31 + n.to_i64() * 7
+    let (_, left, number) = tower(x + 40.0, 0.045 + 0.085 * p, seed)
+    let c = mix(own, s.low, 0.5 * (1.0 - p) * smooth(0.0, 0.5, deep))
+    let (w, h) = (0.0062 + 0.004 * p, 0.0095 + 0.006 * p)
+    let (u, v) = ((x + 40.0 - left) / w, deep / h)
+    let (cu, cv) = (u.floor().to_i64(), v.floor().to_i64())
+    let (iu, iv) = (u - u.floor(), v - v.floor())
+    if cv < 1 || iu < 0.22 || iu > 0.78 || iv < 0.28 || iv > 0.72 { return c }
+    let here = chance(cu + number * 91, cv, seed + 2)
+    if here < 0.66 { return c }
+    // Some windows go dark for a part of the time.
+    let on = if here > 0.975 { smooth(-0.15, 0.15, (TURN * t + here * 900.0).sin()) } else { 1.0 }
+    mix(c, mix(s.light, ink(0xffd9a0), chance(cu, cv, seed + 3)), on * (0.25 + 0.65 * p) * (0.45 + 0.55 * chance(cv, cu, seed)))
+}
+
+/// The boat, the house or the person that the picture is about.
+priv fn subject(s: Scene, g: Ground, x: f64, y: f64, t: f64, grain: f64, behind: Ink) -> Ink {
+    let c = behind
+    let dark = dim(s.near, 0.55)
+    let warm = ink(0xffc873)
+    let foot = g.foot
+    match s.subject {
+        .Nothing => (),
+        .Boat => {
+            if x < -0.2 || x > 0.2 || y < 0.3 { return c }
+            let (sway, lift) = ((TURN * 2.0 * t).sin() * 0.03, (TURN * 2.0 * t).cos() * 0.002)
+            let (u, v) = (x * (1.0 - 0.0) + (y - foot) * sway, y - foot - 0.012 - lift)
+            let sail = mix(s.light, ink(0xffffff), 0.45)
+            c = mix(c, dark, inside([(-0.0015, 0.0), (0.0015, 0.0), (0.0008, -0.185), (-0.0008, -0.185)], u, v, grain))
+            c = mix(c, mix(sail, s.low, std.f64.clamp(u * 9.0, 0.0, 0.5)), inside([(0.004, -0.014), (0.072, -0.018), (0.034, -0.09), (0.004, -0.18)], u, v, grain))
+            c = mix(c, mix(sail, s.middle, 0.35), inside([(-0.004, -0.016), (-0.042, -0.014), (-0.004, -0.15)], u, v, grain))
+            c = mix(c, dark, inside([(-0.055, -0.010), (0.078, -0.012), (0.058, 0.008), (-0.038, 0.008)], u, v, grain))
+        },
+        .Lighthouse => {
+            foot -= 0.022
+            let (lx, ly) = (0.0f64, foot - 0.30)
+            // The light turns. A beam is a part of a circle.
+            let (dx, dy) = (x - lx, y - ly)
+            let far = (dx * dx + dy * dy).sqrt()
+            let reach = (TURN * t).sin()
+            if far > 0.006 {
+                for side in [1.0f64, -1.0f64] {
+                    let along = dx * side * reach
+                    if along > 0.0 { c = lit(c, warm, 0.75 * reach.abs() * (1.0 - smooth(0.0, 0.075 + 0.05 * far, (dy + 0.04 * dx * side).abs() / (far + 0.02))) * (0.0 - far * 1.5).exp()) }
+                }
+            }
+            c = mix(c, dark, inside([(-0.15, 0.03), (-0.10, 0.012), (-0.07, 0.008), (-0.05, -0.004), (0.045, -0.003), (0.075, 0.010), (0.11, 0.014), (0.17, 0.03)], x, y - foot, grain))
+            let wall = mix(mix(s.light, ink(0xffffff), 0.3), s.near, smooth(-0.022, 0.024, x) * 0.75 + 0.1)
+            let stripe = if ((foot - y) / 0.062).floor().to_i64() % 2 == 1 { mix(ink(0xc8402f), s.near, smooth(-0.022, 0.024, x) * 0.7 + 0.1) } else { wall }
+            c = mix(c, stripe, inside([(-0.026, 0.0), (0.026, 0.0), (0.016, -0.272), (-0.016, -0.272)], x, y - foot, grain))
+            c = mix(c, dark, inside([(-0.024, -0.272), (0.024, -0.272), (0.024, -0.280), (-0.024, -0.280)], x, y - foot, grain))
+            c = mix(c, warm, inside([(-0.012, -0.280), (0.012, -0.280), (0.012, -0.316), (-0.012, -0.316)], x, y - foot, grain))
+            c = mix(c, dark, inside([(-0.018, -0.316), (0.018, -0.316), (0.0, -0.345)], x, y - foot, grain))
+            c = lit(c, warm, 0.9 * (0.0 - far * 26.0).exp())
+        },
+        .Cabin => {
+            let (u, v) = (x, y - foot - 0.01)
+            if u > -0.3 && u < 0.3 && v > -0.4 {
+                c = lit(c, warm, 0.5 * (0.0 - ((u * u) + (v + 0.03) * (v + 0.03)).sqrt() * 15.0).exp())
+                // Smoke goes up in slow waves.
+                let up = 0.0 - v - 0.115
+                if up > 0.0 {
+                    let bend = 0.045 + (up * 22.0 - TURN * 2.0 * t).sin() * 0.008 * smooth(0.0, 0.1, up) + up * 0.18
+                    c = mix(c, s.low, 0.4 * (1.0 - smooth(0.004, 0.012 + up * 0.09, (u - bend).abs())) * (1.0 - smooth(0.04, 0.24, up)))
+                }
+                c = mix(c, dark, inside([(0.038, -0.05), (0.052, -0.05), (0.052, -0.118), (0.038, -0.118)], u, v, grain))
+                c = mix(c, dim(s.near, 0.8), inside([(-0.07, 0.03), (0.07, 0.03), (0.07, -0.05), (-0.07, -0.05)], u, v, grain))
+                let roof = if s.air is .Snow { mix(s.light, ink(0xffffff), 0.5) } else { dark }
+                c = mix(c, roof, inside([(-0.088, -0.044), (0.088, -0.044), (0.052, -0.104), (-0.052, -0.104)], u, v, grain))
+                for w in [-0.042f64, 0.018f64] {
+                    c = mix(c, warm, inside([(w, -0.01), (w + 0.024, -0.01), (w + 0.024, -0.034), (w, -0.034)], u, v, grain))
+                    c = mix(c, dark, inside([(w + 0.011, -0.01), (w + 0.013, -0.01), (w + 0.013, -0.034), (w + 0.011, -0.034)], u, v, grain))
+                }
+            }
+        },
+        .Walker => {
+            let (u, v) = (x, y - foot)
+            if u > -0.3 && u < 0.3 && v > -0.3 {
+                let step = (TURN * 8.0 * t).sin() * 0.009
+                let hand = (0.034f64, -0.042 + (TURN * 8.0 * t).cos() * 0.002)
+                c = lit(c, warm, 0.85 * (0.0 - ((u - hand.0) * (u - hand.0) + (v - hand.1) * (v - hand.1)).sqrt() * 17.0).exp())
+                c = mix(c, dark, inside([(-0.006, -0.034), (0.001, -0.034), (step + 0.003, 0.006), (step - 0.004, 0.006)], u, v, grain))
+                c = mix(c, dark, inside([(-0.001, -0.034), (0.006, -0.034), (0.003 - step, 0.006), (-0.004 - step, 0.006)], u, v, grain))
+                c = mix(c, dark, inside([(-0.014, -0.026), (0.013, -0.026), (0.007, -0.077), (-0.006, -0.077)], u, v, grain))
+                c = mix(c, dark, inside([(0.002, -0.066), (0.006, -0.071), (0.034, -0.054), (0.033, -0.051)], u, v, grain))
+                c = mix(c, dark, in_circle(0.001, -0.086, 0.0095, u, v, grain))
+                c = mix(c, ink(0xfff0c8), in_circle(hand.0, hand.1, 0.0065, u, v, grain))
+            }
+        },
+        .Tent => {
+            let (u, v) = (x, y - foot - 0.008)
+            if u > -0.3 && u < 0.3 && v > -0.3 {
+                let flame = 0.88 + 0.12 * (TURN * 5.0 * t).sin() * (TURN * 3.0 * t).cos()
+                c = lit(c, warm, 0.6 * flame * (0.0 - (u * u + (v + 0.03) * (v + 0.03)).sqrt() * 13.0).exp())
+                let cloth = mix(ink(0xff9a3c), ink(0xfff0c0), (1.0 - smooth(0.0, 0.07, (u * u + (v + 0.018) * (v + 0.018)).sqrt())) * flame)
+                c = mix(c, cloth, inside([(-0.085, 0.01), (0.085, 0.01), (0.006, -0.1), (-0.006, -0.1)], u, v, grain))
+                c = mix(c, dim(cloth, 0.45), inside([(0.0, 0.01), (0.03, 0.01), (0.001, -0.094)], u, v, grain))
+                c = mix(c, dark, inside([(-0.001, 0.01), (0.001, 0.01), (0.001, -0.108), (-0.001, -0.108)], u, v, grain))
+            }
+        },
+        .Balloons => {
+            for b in [(0.0f64, 0.33f64, 0.1f64, 0i64), (-0.2f64, 0.19f64, 0.052f64, 1i64), (0.19f64, 0.16f64, 0.036f64, 2i64), (-0.44f64, 0.36f64, 0.042f64, 3i64), (0.36f64, 0.42f64, 0.03f64, 4i64)] {
+                let (cx, r) = (b.0 + (TURN * t + b.3.to_f64()).sin() * 0.006, b.2)
+                let cy = b.1 + (TURN * t + b.3.to_f64() * 2.0).cos() * 0.01
+                let (u, v) = ((x - cx) / r, (y - cy) / r)
+                if u < -1.3 || u > 1.3 || v < -1.3 || v > 2.2 { continue }
+                let fine = grain / r
+                // Below the middle, the cloth becomes narrow.
+                let wide = if v < 0.0 { std.num.max(0.0, 1.0 - v * v).sqrt() } else { std.num.max(0.0, 1.0 - 0.52 * v * v - 0.14 * v) }
+                let whole = if v > 1.18 || v < -1.0 - fine { 0.0 } else { std.f64.clamp((wide - u.abs()) / fine + 0.5, 0.0, 1.0) }
+                let gore = ((u / std.num.max(wide, 0.05)).clamp(-1.0, 1.0).asin() * 3.2 + 20.0).floor().to_i64()
+                let paint = if gore % 2 == 0 { mix(s.light, ink(0xffffff), 0.35) } else if b.3 % 2 == 0 { ink(0xd9483b) } else { ink(0x2f8f9d) }
+                c = mix(c, mix(paint, s.near, smooth(-0.3, 1.25, u * (if s.sun.0 > cx { -1.0 } else { 1.0 }) * 0.8 + v * 0.35) * 0.65), whole)
+                c = mix(c, dark, inside([(-0.16, 1.5), (0.16, 1.5), (0.13, 1.74), (-0.13, 1.74)], u, v, fine))
+                c = mix(c, dark, inside([(-0.3, 1.15), (-0.27, 1.15), (-0.12, 1.52), (-0.15, 1.52)], u, v, fine))
+                c = mix(c, dark, inside([(0.27, 1.15), (0.3, 1.15), (0.15, 1.52), (0.12, 1.52)], u, v, fine))
+            }
+        },
+        .Tree => {
+            let (u, v) = (x, y - foot)
+            if u > -0.35 && u < 0.35 && v > -0.5 {
+                let bend = (v * 9.0).sin() * 0.006
+                c = mix(c, dark, inside([(-0.014, 0.03), (0.016, 0.03), (0.006, -0.2), (-0.005, -0.2)], u + bend, v, grain))
+                c = mix(c, dark, inside([(-0.004, -0.1), (0.004, -0.1), (0.07, -0.22), (0.064, -0.224)], u, v, grain))
+                c = mix(c, dark, inside([(-0.004, -0.12), (0.004, -0.12), (-0.062, -0.226), (-0.068, -0.22)], u, v, grain))
+                for n in 0i64..60 {
+                    let a = TURN * chance(n, 1, s.seed)
+                    let d = chance(n, 2, s.seed).sqrt()
+                    let (bx, by) = (a.cos() * d * 0.145, -0.255 + a.sin() * d * 0.095 - 0.02 * (1.0 - d))
+                    let wind = (TURN * 2.0 * t + n.to_f64()).sin() * 0.0025
+                    let edge = 0.016 * (rough(u * 110.0, v * 110.0, n, 3) - 0.5)
+                    let r = 0.022 + 0.02 * chance(n, 3, s.seed) + edge
+                    let side = if s.sun.0 > 0.0 { u } else { 0.0 - u }
+                    let leaf = mix(dark, mix(s.light, s.middle, 0.6), std.f64.clamp(0.16 + side * 1.9 - (v + 0.25) * 1.6 + 0.16 * chance(n, 4, s.seed), 0.0, 0.62))
+                    c = mix(c, leaf, in_circle(bx + wind, by, r, u, v, grain * 1.5))
+                }
+            }
+        },
+        .Train => {
+            let v = y - foot
+            if v > -0.2 && v < 0.05 {
+                c = mix(c, dark, inside([(-9.0, 0.006), (9.0, 0.006), (9.0, 0.02), (-9.0, 0.02)], x, v, grain))
+                let pole = (x / 0.16 - (x / 0.16).floor()) * 0.16
+                c = mix(c, dark, std.f64.clamp((0.0022 - (pole - 0.08).abs()) / grain + 0.5, 0.0, 1.0) * std.f64.clamp((v - 0.018) / grain, 0.0, 1.0))
+                for n in 0i64..7 {
+                    let u = x + 0.55 - n.to_f64() * 0.118
+                    c = mix(c, dark, inside([(-0.055, 0.002), (0.055, 0.002), (if n == 6 { 0.04 } else { 0.055 }, -0.044), (-0.055, -0.044)], u, v, grain))
+                    for w in 0i64..4 { let a = -0.046 + w.to_f64() * 0.024; c = mix(c, warm, 0.95 * inside([(a, -0.018), (a + 0.016, -0.018), (a + 0.016, -0.034), (a, -0.034)], u, v, grain)) }
+                    c = lit(c, warm, if u.abs() < 0.06 { 0.16 * (0.0 - (v + 0.026).abs() * 30.0).exp() } else { 0.0 })
+                }
+                let lamp = (x - 0.215, v + 0.016)
+                if lamp.0 > 0.0 { c = lit(c, warm, 0.8 * (1.0 - smooth(0.0, 0.22, lamp.1.abs() / (lamp.0 + 0.03))) * (0.0 - lamp.0 * 6.0).exp()) }
+            }
+        },
+    }
+    c
+}
+
+/// The water shows the world above it, with waves that become larger near the viewer.
+priv fn water(s: Scene, g: Ground, x: f64, y: f64, t: f64, grain: f64) -> Ink {
+    let deep = y - s.water
+    let near = deep / (1.0 - s.water)
+    let fine = 1.0 / (0.03 + deep)
+    let wave = (deep * fine * 46.0 * (1.0 + near) + x * 7.0 + TURN * 3.0 * t).sin() * 0.5 + (x * 31.0 * (1.1 - near * 0.6) - deep * fine * 90.0 + TURN * 5.0 * t).sin() * 0.3
+    let small = noise(x * 24.0 * (1.3 - near) + 7.0, deep * 330.0 / (0.35 + near * 2.2), s.seed + 60) - 0.5
+    let (u, v) = (x + (wave * 0.006 + small * 0.03) * (0.15 + near), s.water - deep * 0.92 - (wave * 0.008 + small * 0.02) * near - 0.001)
+    let c = mix(world(s, g, u, v, t, grain * 1.5), mix(s.near, s.high, 0.35), 0.2 + 0.34 * near)
+    // The light lies on the tops of the waves below the sun.
+    let (sx, _, r) = s.sun
+    if r > 0.0 {
+        let wide = 0.035 + r * 0.5 + near * 0.16
+        let path = (0.0 - (x - sx) * (x - sx) / (wide * wide)).exp()
+        // Two patterns become light and dark in turn, thus the light seems to move.
+        let (a, b) = (x * (40.0 - near * 22.0), (0.02 + deep).ln() * 34.0)
+        let turn = 0.5 + 0.5 * (TURN * 4.0 * t + noise(a * 0.7, b * 0.7, s.seed + 63) * 12.0).sin()
+        let top = smooth(0.56, 0.74, noise(a, b, s.seed + 61) * (0.55 + 0.45 * turn) + noise(a * 1.7 + 9.0, b * 1.6, s.seed + 62) * (0.55 - 0.45 * turn) + 0.12)
+        c = lit(c, s.light, path * (0.16 + 0.8 * top) * (1.0 - 0.3 * near))
+    }
+    c
+}
+
+/// Snow, rain or small lights in the air.
+priv fn weather(s: Scene, x: f64, y: f64, t: f64, grain: f64, behind: Ink) -> Ink {
+    let c = behind
+    if s.air is .Clear { return c }
+    for depth in 0i64..3 {
+        let d = depth.to_f64()
+        let (size, rounds) = match s.air { .Snow => (0.05f64 + 0.045f64 * d, 1.0f64 + d), .Rain => (0.03f64 + 0.03f64 * d, 9.0f64 + 4.0f64 * d), _ => (0.11f64 + 0.05f64 * d, 1.0f64) }
+        let fall = match s.air { .Sparks => 0.0, _ => t * rounds }
+        let side = match s.air { .Rain => y * 0.12, .Snow => (TURN * t + y * 5.0 + d).sin() * 0.008, _ => 0.0 }
+        // The cells come again after one height of the picture, thus the fall can repeat.
+        let rows = (1.0 / size).ceil()
+        let (u, v) = ((x + side) / size + 50.0, y * rows - fall * rows)
+        let (cx, cy) = (u.floor().to_i64(), v.floor().to_i64())
+        let row = ((cy % rows.to_i64()) + rows.to_i64()) % rows.to_i64()
+        let here = chance(cx, row, s.seed + 200 + depth)
+        let (px, py) = (0.2 + 0.6 * chance(cx, row, 31), 0.2 + 0.6 * chance(cx, row, 32))
+        let (fx, fy) = ((u - u.floor() - px) * size, (v - v.floor() - py) * size)
+        match s.air {
+            .Snow => if here > 0.45 { c = mix(c, ink(0xffffff), (0.5 + 0.2 * d) * in_circle(0.0, 0.0, 0.0017 + 0.0013 * d, fx, fy, grain * (1.5 + d))) },
+            .Rain => if here > 0.55 { c = lit(c, s.low, (0.16 + 0.08 * d) * std.f64.clamp(1.0 - fx.abs() / (grain * 0.8 + 0.0004), 0.0, 1.0) * (1.0 - smooth(0.2, 0.5, fy.abs() / size))) },
+            _ => if here > 0.55 && y > 0.45 {
+                let (mx, my) = ((TURN * t + here * 70.0).sin() * 0.012, (TURN * 2.0 * t + here * 90.0).cos() * 0.006)
+                let far = ((fx - mx) * (fx - mx) + (fy - my) * (fy - my)).sqrt()
+                let glow = 0.5 + 0.5 * (TURN * 2.0 * t + here * 300.0).sin()
+                c = lit(c, ink(0xfff2a0), glow * ((0.0 - far * 420.0).exp() + 0.25 * (0.0 - far * 90.0).exp()))
+            },
+        }
+    }
+    c
+}
+
+/// Paints the scene. `focus` is the place of the subject from the left side, from 0 to 1. The result has the samples
+/// of a picture with 4:2:0 colours and the levels of a video, as the encoders want them.
+pub fn paint(s: Scene, w: u64, h: u64, focus: f64, t: f64, full: bool = false) -> Vec<u8> {
+    let step = 1.0 / h.to_f64()
+    let pan = (TURN * t).sin() * 0.012
+    let left = (0.0 - focus) * w.to_f64() * step
+    // The near land moves more than the land far away.
+    let g = Ground { tops: [], left, step, foot: 0.0 }
+    for n in 0..layers_of(s.land) {
+        let move_by = if s.land is .Sea { 0.0 } else { pan * (n + 1).to_f64() / layers_of(s.land).to_f64() }
+        g.tops.push([top_of(s, n, left + (i.to_f64() + 0.5) * step + move_by) for i in 0..w])
+    }
+    g.foot = if s.land is .Sea { s.water } else if g.tops.len() > 1 { let n = g.tops.len() - 1; std.num.min(g.top(n, 0.0), std.num.min(g.top(n, -0.06), g.top(n, 0.06))) + 0.004 } else { g.top(0, 0.0) }
+    if s.clouds > 0.0 {
+        let size = step * COARSE.to_f64()
+        let sway = (TURN * t).sin() * 0.05
+        g.across = w / COARSE + 2 * MARGIN + 2
+        for row in 0..h / COARSE + 3 {
+            for col in 0..g.across {
+                let (x, y) = (left + (col.to_f64() - MARGIN.to_f64()) * size, row.to_f64() * size)
+                g.clouds.push(rough((x + sway + 9.0) * 1.5, y * 6.5 + (TURN * t).cos() * 0.03, s.seed + 90, 5))
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.filled(w * h + 2 * ((w + 1) / 2) * ((h + 1) / 2), 128)
+    let (cw, half) = ((w + 1) / 2, ((w + 1) / 2) * ((h + 1) / 2))
+    let blues: Vec<f64> = Vec.filled(half, 0.0)
+    let reds: Vec<f64> = Vec.filled(half, 0.0)
+    let (floor, span, tint) = if full { (0.0f64, 255.0f64, 255.0f64) } else { (16.0f64, 219.0f64, 224.0f64) }
+    for row in 0..h {
+        let y = (row.to_f64() + 0.5) * step
+        for col in 0..w {
+            let x = left + (col.to_f64() + 0.5) * step
+            let c = if y > s.water { water(s, g, x, y, t, step) } else { world(s, g, x, y, t, step) }
+            c = weather(s, x, y, t, step, c)
+            // The corners are darker, and a small grain prevents steps in the sky.
+            let (ex, ey) = (col.to_f64() / w.to_f64() - 0.5, y - 0.5)
+            c = dim(c, 1.0 - 0.38 * smooth(0.25, 0.85, (ex * ex + ey * ey).sqrt()))
+            let grain = (chance(col.to_i64(), row.to_i64(), 1) - 0.5) * 0.012
+            let light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+            out[row * w + col] = (floor + span * std.f64.clamp(light + grain, 0.0, 1.0) + 0.5).to_u8()
+            let at = row / 2 * cw + col / 2
+            blues[at] += (c.b - light) / 1.8556
+            reds[at] += (c.r - light) / 1.5748
+        }
+    }
+    for n in 0..half {
+        out[w * h + n] = std.f64.clamp(128.5 + blues[n] * 0.25 * tint, 1.0, 254.0).to_u8()
+        out[w * h + half + n] = std.f64.clamp(128.5 + reds[n] * 0.25 * tint, 1.0, 254.0).to_u8()
+    }
+    out
+}

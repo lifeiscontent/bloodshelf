@@ -2,7 +2,23 @@
 
 Bloodshelf is a media server and its apps, written in [Blood](https://github.com/anomalyco/blood). It plays the media in a directory on your computer: films, shows, music, photos and home videos. With a tuner or a list of channels, it also plays and records live TV. Your accounts stay on your own server: no company takes part in a sign-in.
 
+![The first page of Bloodshelf: a large picture of one title, with a shelf of titles below it](docs/images/tonight.webp)
+
 It is early. Read [what it cannot do yet](#what-it-cannot-do-yet) before you use it.
+
+## Look at it without your own media
+
+[Build the server](#start-the-server-without-the-app), then start the demo and open `http://localhost:8666`:
+
+```
+./bloodshelf --demo
+```
+
+The demo has its own library of films, shows, music and photos. All of it is invented, and the server paints and composes it on your computer. The first start takes about 20 seconds. At first, each film shows one still picture. The moving pictures follow in the background, and all of them are there after 10 to 15 minutes. The files go into the cache directory of your account, and the demo starts again as new each time. It does not touch your own library.
+
+| The library | A show |
+| --- | --- |
+| ![The library, with playlists and posters](docs/images/library.webp) | ![The page of a show, with its episodes](docs/images/show.webp) |
 
 ## Use the app for the Mac
 

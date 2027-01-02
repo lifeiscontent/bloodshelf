@@ -1,0 +1,87 @@
+/// Quiet music for the demo: slow chords, and a bell that plays their notes. All of it repeats without a seam.
+namespace demo
+
+pub const RATE: u64 = 48_000
+/// The samples of one AAC frame.
+pub const FRAME: u64 = 1024
+/// This many frames are exactly 40 seconds.
+pub const LOOP_FRAMES: u64 = 1875
+
+/// The steps of the chords above the first note of the key. Each row is one piece of music.
+priv const CHORDS: [[[i64; 4]; 4]; 5] = [
+    [[0, 7, 16, 23], [-3, 9, 12, 19], [-7, 5, 12, 21], [-5, 7, 14, 17]],
+    [[0, 7, 15, 22], [-4, 8, 15, 19], [3, 7, 10, 19], [-2, 5, 14, 17]],
+    [[0, 7, 14, 16], [5, 9, 12, 19], [-3, 7, 12, 16], [-5, 2, 11, 14]],
+    [[0, 3, 7, 14], [5, 8, 12, 15], [-4, 3, 7, 12], [-2, 2, 5, 14]],
+    [[0, 11, 16, 19], [4, 7, 14, 23], [-3, 4, 12, 19], [-7, 9, 12, 16]],
+]
+
+priv fn pitch(key: f64, steps: i64) -> f64 { key * std.f64.pow(2.0, steps.to_f64() / 12.0) }
+
+/// Adds one note. The part after the end of the loop goes to its start.
+priv fn play(mut left: Vec<f32>, mut right: Vec<f32>, from: u64, tone: f64, seconds: f64, rise: f64, loud: f64, side: f64, tops: [f64]) {
+    let count = (seconds * RATE.to_f64()).to_u64()
+    let shapes: Vec<f64> = [{
+        let t = n.to_f64() * 64.0 / RATE.to_f64()
+        if rise < 0.05 { (0.0 - t * 3.2).exp() * (1.0 - smooth(seconds * 0.7, seconds, t)) } else { smooth(0.0, rise, t) * (1.0 - smooth(rise, seconds, t)) }
+    } for n in 0..count / 64 + 2]
+    for h in 0..tops.len() {
+        if tops[h] == 0.0 { continue }
+        // A point that turns on a circle gives each next sample of a tone with a few products.
+        let step = TURN * tone * (h + 1).to_f64() / RATE.to_f64()
+        let (c, s, d, e) = (step.cos(), step.sin(), (step * 1.0017).cos(), (step * 1.0017).sin())
+        let (ax, ay, bx, by) = (1.0f64, 0.0f64, 0.921f64, 0.389f64)
+        let (low, high) = (tops[h] * loud * (1.0 - side), tops[h] * loud * (1.0 + side))
+        let at = from % left.len()
+        for n in 0..count {
+            let p = (n % 64).to_f64() / 64.0
+            let shape = shapes[n / 64] * (1.0 - p) + shapes[n / 64 + 1] * p
+            // The first moment of a bell is soft, thus it does not click.
+            if n < 192 && rise < 0.05 { shape *= n.to_f64() / 192.0 }
+            left[at] += (ay * shape * low).to_f32()
+            right[at] += (by * shape * high).to_f32()
+            let (ox, px) = (ax, bx)
+            ax = ax * c - ay * s
+            ay = ay * c + ox * s
+            bx = bx * d - by * e
+            by = by * d + px * e
+            at += 1
+            if at == left.len() { at = 0 }
+        }
+    }
+}
+
+/// Makes 40 seconds of music as samples with 16 bits for two speakers.
+pub fn tune(seed: i64) -> Vec<u8> {
+    let length = LOOP_FRAMES * FRAME
+    let left: Vec<f32> = Vec.filled(length, 0.0f32)
+    let right: Vec<f32> = Vec.filled(length, 0.0f32)
+    let row = CHORDS[(seed.abs() % 5).to_u64()]
+    let key = pitch(110.0, (chance(seed, 1, 500) * 9.0).to_i64() - 2)
+    let beat = length / 64
+    for n in 0u64..8 {
+        let chord = row[n % 4]
+        let from = n * length / 8
+        play(mut left, mut right, from, pitch(key, chord[0] - 12), 6.2, 0.9, 0.2, 0.0, [1.0, 0.25, 0.06])
+        for v in 0..4 { play(mut left, mut right, from, pitch(key, chord[v]), 6.6, 1.9, 0.085, (v.to_f64() - 1.5) * 0.3, [1.0, 0.32, 0.12, 0.05]) }
+        // The bell rests often, and no beat has the same strength.
+        for b in 0..8 {
+            let luck = chance((n % 4 * 8 + b).to_i64(), 2, seed)
+            if luck < 0.48 { continue }
+            let note = chord[(chance(b.to_i64(), (n % 4).to_i64(), seed + 3) * 3.99).to_u64()] + 12
+            let loud = 0.05 + 0.07 * luck
+            for again in 0u64..3 { play(mut left, mut right, from + b * beat + again * beat * 3 / 2, pitch(key, note), 2.4, 0.004, loud / (1.0 + again.to_f64() * 1.6), if again % 2 == 0 { 0.25 } else { -0.45 }, [1.0, 0.18, 0.0, 0.07]) }
+        }
+    }
+    let top: f32 = 0.01f32
+    for n in 0..length { top = std.num.max(top, std.num.max(left[n].abs(), right[n].abs())) }
+    let out: Vec<u8> = Vec.with_capacity(length * 4)
+    for n in 0..length {
+        for x in [left[n], right[n]] {
+            let level = ((x / top).to_f64() * 15_000.0).to_i64() & 0xFFFF
+            out.push((level & 255).to_u8())
+            out.push((level >> 8).to_u8())
+        }
+    }
+    out
+}

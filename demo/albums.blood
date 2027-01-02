@@ -1,0 +1,33 @@
+/// The music and the photos of the demo.
+namespace demo
+
+pub struct Album { title: str, artist: str, year: str, genre: str, songs: Vec<str>, scene: Scene }
+
+pub fn albums() -> Vec<Album> {
+    [
+        Album { title: "Slow Weather", artist: "Nola Field", year: "2025", genre: "Ambient", songs: ["First Rain", "Window Seat", "The Long Cloud", "After Six"],
+            scene: Scene { land: .Hills, high: ink(0x22304a), middle: ink(0x5f7f9a), low: ink(0xe8c9b0), far: ink(0x7f97a8), near: ink(0x152030), light: ink(0xfff0dc), sun: (0.0, 0.36, 0.14), clouds: 0.8, seed: 211 } },
+        Album { title: "Paper Moons", artist: "The Quiet Hours", year: "2024", genre: "Jazz", songs: ["Blue Stairs", "A Table for One", "Paper Moons", "Last Tram"],
+            scene: Scene { land: .City, high: ink(0x2b0f3a), middle: ink(0x8e2f6a), low: ink(0xff9a6b), far: ink(0x73306a), near: ink(0x16081f), light: ink(0xffe2b8), sun: (0.0, 0.30, 0.17), seed: 222 } },
+        Album { title: "Tin Roof", artist: "Ode Marlow", year: "2021", genre: "Folk", songs: ["Porch Light", "Seven Miles", "Tin Roof", "Good Dog"],
+            scene: Scene { land: .Dunes, subject: .Tree, high: ink(0xe0793f), middle: ink(0xf3a855), low: ink(0xffe2a0), far: ink(0xd9804a), near: ink(0x4a1f18), light: ink(0xfff0c0), sun: (-0.16, 0.34, 0.09), seed: 233 } },
+        Album { title: "North", artist: "Nola Field", year: "2022", genre: "Ambient", songs: ["Harbour Ice", "Compass", "White Road", "North"],
+            scene: Scene { land: .Sea, high: ink(0x04101f), middle: ink(0x12555a), low: ink(0x9fe3b8), far: ink(0x0e3a44), near: ink(0x04121a), light: ink(0xd8fff0), sun: (0.1, 0.2, 0.035), stars: 1.0, clouds: 0.9, water: 0.62, seed: 244 } },
+        Album { title: "Glass and Brass", artist: "Ilse Varga Trio", year: "2019", genre: "Jazz", songs: ["Opening Time", "Brass", "Glass", "Closing Time"],
+            scene: Scene { land: .Space, high: ink(0x10061c), middle: ink(0x1f0d33), low: ink(0xffc36b), far: ink(0xe0614a), near: ink(0x1a0c20), light: ink(0xffe9c0), sun: (0.0, 0.0, 0.0), stars: 0.9, seed: 255 } },
+        Album { title: "Green Rooms", artist: "Ode Marlow", year: "2026", genre: "Folk", songs: ["Moss", "Fern Street", "A Room Outside", "Evening Birds"],
+            scene: Scene { land: .Pines, high: ink(0x9ccf8f), middle: ink(0xd6e8a8), low: ink(0xfff6cf), far: ink(0x8cc09a), near: ink(0x123a2a), light: ink(0xffffe8), sun: (0.05, 0.3, 0.11), clouds: 0.5, seed: 266 } },
+    ]
+}
+
+/// A day with photos: its directory, its date, and its scene. Each photo looks at the scene from a different place.
+pub struct Trip { name: str, date: str, count: i64, scene: Scene }
+
+pub fn trips() -> Vec<Trip> {
+    [
+        Trip { name: "North coast", date: "2026-06-14", count: 7, scene: Scene { land: .Sea, high: ink(0x3a78a8), middle: ink(0x9fc9d6), low: ink(0xfff0d0), far: ink(0x6f93a0), near: ink(0x1f3a44), light: ink(0xfffae0), sun: (0.25, 0.3, 0.035), clouds: 0.8, water: 0.58, seed: 311 } },
+        Trip { name: "Cabin week", date: "2026-02-08", count: 6, scene: Scene { land: .Pines, subject: .Cabin, air: .Snow, high: ink(0x6f86a8), middle: ink(0xb3c2d4), low: ink(0xf4e4dc), far: ink(0x9fb2c6), near: ink(0x1c2c3e), light: ink(0xffffff), sun: (0.3, 0.2, 0.03), clouds: 0.6, seed: 322 } },
+        Trip { name: "Desert road", date: "2025-10-21", count: 7, scene: Scene { land: .Dunes, high: ink(0x2f5f9a), middle: ink(0xe0a58a), low: ink(0xffe0ac), far: ink(0xe3ab74), near: ink(0x8a4a34), light: ink(0xfff2cf), sun: (-0.3, 0.36, 0.045), seed: 333 } },
+        Trip { name: "Balloon morning", date: "2025-08-02", count: 5, scene: Scene { land: .Hills, subject: .Balloons, high: ink(0x5f9fd0), middle: ink(0xffc9a0), low: ink(0xffe9c6), far: ink(0xa8a0b8), near: ink(0x3a3350), light: ink(0xfff4d8), sun: (-0.45, 0.45, 0.05), clouds: 0.5, seed: 344 } },
+    ]
+}

@@ -1,0 +1,114 @@
+/// The works of the demo. All of them are invented.
+namespace demo
+
+/// A film, or a show with episodes.
+pub struct Work {
+    title: str,
+    year: i64,
+    genres: str,
+    age: str,
+    rating: f64,
+    plot: str,
+    makers: str,
+    /// Each actor and the name in the story, as `Ada Lind/Nora`.
+    actors: Vec<str>,
+    /// The name and the text of each episode, as `Nets/They find a boat.` A film has none.
+    episodes: Vec<str> = [],
+    scene: Scene,
+}
+
+pub fn works() -> Vec<Work> {
+    [
+        Work {
+            title: "The Last Ferry", year: 2024, genres: "Drama", age: "PG", rating: 8.1, makers: "Ines Calder", actors: ["Mara Voss/Edda", "Jonas Pell/The captain", "Tove Arden/Lis"],
+            plot: "A bridge opens in the spring, and the ferry makes its last trips. Its captain knows each passenger by the sound of their steps. One evening, somebody new comes on board and does not want to get off.",
+            scene: Scene { land: .Sea, subject: .Boat, high: ink(0x1b2a4e), middle: ink(0xb4536a), low: ink(0xffb26b), far: ink(0x6a4b6e), near: ink(0x182038), light: ink(0xffd08a), sun: (0.16, 0.50, 0.055), clouds: 0.75, water: 0.6, seed: 4 },
+        },
+        Work {
+            title: "Lantern Season", year: 2025, genres: "Adventure/Family", age: "G", rating: 7.8, makers: "Otto Brandt", actors: ["Ida Renn/Wren", "Samir Holt/Grandfather"],
+            plot: "Each autumn, one child from the village carries the lantern over the pass. This year the snow comes early, and the light is the only thing that the wolves are afraid of.",
+            scene: Scene { land: .Hills, subject: .Walker, air: .Snow, high: ink(0x0d1836), middle: ink(0x274472), low: ink(0x8fb0c9), far: ink(0x53779c), near: ink(0x0b1426), light: ink(0xdcebff), sun: (-0.18, 0.2, 0.04), stars: 0.8, clouds: 0.3, seed: 12 },
+        },
+        Work {
+            title: "Night Signal", year: 2023, genres: "Thriller", age: "PG-13", rating: 7.4, makers: "Petra Quill", actors: ["Leon Vane/Abel", "Mara Voss/Dr. Roe", "Kit Sorrel/The voice"],
+            plot: "A lighthouse without a keeper starts to blink again. The coast guard sends a repair crew of two. The pattern of the light is a name, and it is one of theirs.",
+            scene: Scene { land: .Sea, subject: .Lighthouse, high: ink(0x050b1c), middle: ink(0x10274a), low: ink(0x3a6a86), far: ink(0x173452), near: ink(0x050c18), light: ink(0xbfe3ff), sun: (-0.2, 0.15, 0.03), stars: 1.0, clouds: 0.45, water: 0.74, seed: 23 },
+        },
+        Work {
+            title: "Copper Hills", year: 2019, genres: "Western/Drama", age: "PG-13", rating: 8.4, makers: "Dale Okafor", actors: ["Tove Arden/Ruth", "Jonas Pell/Sheriff Hale"],
+            plot: "The mine is empty, the railway leaves, and the town has one week to decide. Ruth has the only map of the water under the hills. She also has a debt that the railway wants to buy.",
+            scene: Scene { land: .Hills, subject: .Tree, high: ink(0x6c2f3c), middle: ink(0xd9673d), low: ink(0xffc46b), far: ink(0xc96a45), near: ink(0x2b0f16), light: ink(0xffe2a0), sun: (0.2, 0.33, 0.075), clouds: 0.5, seed: 31 },
+        },
+        Work {
+            title: "Ninth Moon", year: 2026, genres: "Science Fiction", age: "PG", rating: 8.7, makers: "Sunniva Ray", actors: ["Ida Renn/Commander Oyl", "Samir Holt/Pike", "Kit Sorrel/Nine"],
+            plot: "The ninth moon of a planet without a name has a door. The crew has air for forty hours and an argument for each of them. Behind the door, somebody has the same argument.",
+            scene: Scene { land: .Space, high: ink(0x04040c), middle: ink(0x0a0a1e), low: ink(0xe39a6b), far: ink(0xb5547a), near: ink(0x12101c), light: ink(0xffe0c2), sun: (0.0, 0.0, 0.0), stars: 1.0, seed: 41 },
+        },
+        Work {
+            title: "Above the Valley", year: 2021, genres: "Comedy/Adventure", age: "G", rating: 7.2, makers: "Ines Calder", actors: ["Leon Vane/Bruno", "Mara Voss/Celeste"],
+            plot: "Two sisters get a balloon from an aunt they do not remember. The instructions are in a language that nobody reads, and the wind has its own plans.",
+            scene: Scene { land: .Hills, subject: .Balloons, high: ink(0x3f86b5), middle: ink(0x9fcfd9), low: ink(0xffe3b8), far: ink(0x8fb6b0), near: ink(0x1f4a48), light: ink(0xfff2cf), sun: (-0.5, 0.42, 0.05), clouds: 0.7, seed: 52 },
+        },
+        Work {
+            title: "City of Small Hours", year: 2022, genres: "Crime", age: "R", rating: 8.0, makers: "Petra Quill", actors: ["Samir Holt/Inspector Bly", "Tove Arden/Juno"],
+            plot: "The night desk takes the calls that nobody else wants. Between two and five, Inspector Bly finds the same telephone number in three different cases. It belongs to the night desk.",
+            scene: Scene { land: .City, air: .Rain, high: ink(0x0b0d22), middle: ink(0x2a2350), low: ink(0xc2547c), far: ink(0x4f3a72), near: ink(0x0b0a18), light: ink(0xffc98a), sun: (0.15, 0.24, 0.05), clouds: 0.6, seed: 63 },
+        },
+        Work {
+            title: "Salt and Wind", year: 2018, genres: "Adventure", age: "PG", rating: 7.6, makers: "Dale Okafor", actors: ["Kit Sorrel/Amal", "Ida Renn/Noor"],
+            plot: "The old road through the dunes moves each year. A mapmaker without a compass follows a caravan that left ten years ago and is still a day ahead.",
+            scene: Scene { land: .Dunes, subject: .Walker, high: ink(0x22365f), middle: ink(0xc77b6a), low: ink(0xffd394), far: ink(0xe0a070), near: ink(0x6a2f2c), light: ink(0xffe6b0), sun: (-0.22, 0.40, 0.06), seed: 74 },
+        },
+        Work {
+            title: "The Winter Guest", year: 2020, genres: "Mystery", age: "PG-13", rating: 7.9, makers: "Otto Brandt", actors: ["Jonas Pell/Mr. Ash", "Mara Voss/Elin"],
+            plot: "The cabin has one bed, one chair and, since this morning, two cups. The road is closed until March. The guest knows where each thing is.",
+            scene: Scene { land: .Pines, subject: .Cabin, air: .Snow, high: ink(0x1c2340), middle: ink(0x51618f), low: ink(0xe7b7b0), far: ink(0x7d8cb0), near: ink(0x101a2c), light: ink(0xffe9df), sun: (0.0, 0.0, 0.0), clouds: 0.5, seed: 85 },
+        },
+        Work {
+            title: "Eastbound", year: 2017, genres: "Romance/Drama", age: "PG", rating: 7.7, makers: "Sunniva Ray", actors: ["Tove Arden/Lena", "Leon Vane/Marek"],
+            plot: "They agree on three things: no names, no telephone numbers, and no plans after the last station. The train is nine hours late.",
+            scene: Scene { land: .Hills, subject: .Train, high: ink(0x2b2a5e), middle: ink(0x8a5a9c), low: ink(0xffb7a0), far: ink(0x8e6aa0), near: ink(0x161432), light: ink(0xffdcc0), sun: (-0.1, 0.44, 0.05), stars: 0.4, clouds: 0.7, seed: 96 },
+        },
+        Work {
+            title: "Firefly Code", year: 2026, genres: "Family/Science Fiction", age: "G", rating: 7.5, makers: "Ines Calder", actors: ["Ida Renn/Pip", "Samir Holt/Mr. Lund"],
+            plot: "Pip sleeps in the garden and counts the fireflies. They do not blink by accident. They ask a question, and the whole street has until Sunday to answer it.",
+            scene: Scene { land: .Pines, subject: .Tent, air: .Sparks, high: ink(0x06141f), middle: ink(0x0f3a40), low: ink(0x4f9a7c), far: ink(0x2b6a5e), near: ink(0x04120f), light: ink(0xd8ffd0), sun: (-0.2, 0.16, 0.03), stars: 1.0, seed: 107 },
+        },
+        Work {
+            title: "Glass Harbour", year: 2015, genres: "Drama/Mystery", age: "PG", rating: 8.2, makers: "Petra Quill", actors: ["Mara Voss/Agnes", "Kit Sorrel/Theo"],
+            plot: "Agnes makes windows for ships. After the storm, one of her windows comes back from the sea, and the room behind it is still there.",
+            scene: Scene { land: .Sea, subject: .Boat, high: ink(0x0f3d4c), middle: ink(0x3f8f8f), low: ink(0xf3e3b0), far: ink(0x3c7274), near: ink(0x0a2a34), light: ink(0xfff6d0), sun: (-0.14, 0.36, 0.045), clouds: 0.6, water: 0.63, seed: 118 },
+        },
+        Work {
+            title: "Meridian", year: 2025, genres: "Science Fiction/Drama", age: "PG-13", rating: 8.9, makers: "Sunniva Ray", actors: ["Leon Vane/Ansel", "Ida Renn/Yara", "Jonas Pell/The mayor"],
+            plot: "At midnight, the city of Meridian repeats one hour. Most people sleep through it. Yara does not, and after a year of extra hours she knows what the city tries to change.",
+            episodes: [
+                "The Extra Hour/The clocks of the city stop at midnight. Yara drinks a coffee, reads a book, and finds that it is midnight again.",
+                "People Who Are Awake/A baker, a nurse and a man with a broken watch meet on the same bench. None of them wants to say why they are there.",
+                "A Map of Midnight/Ansel draws the streets of the extra hour. One of them does not exist during the day.",
+                "The Mayor Sleeps/Somebody has to wake the mayor in the right hour. In the wrong one, he says yes to everything.",
+            ],
+            scene: Scene { land: .City, high: ink(0x081a33), middle: ink(0x1f5570), low: ink(0xf0a36a), far: ink(0x3a6d80), near: ink(0x06101f), light: ink(0xffe0a8), sun: (0.0, 0.33, 0.11), stars: 0.7, clouds: 0.35, seed: 129 },
+        },
+        Work {
+            title: "Low Tide", year: 2022, genres: "Crime/Drama", age: "PG-13", rating: 8.3, makers: "Dale Okafor", actors: ["Tove Arden/Sergeant Moss", "Samir Holt/Finn"],
+            plot: "When the sea goes out, the island becomes a part of the land for three hours. That is enough time to walk over, to ask one question, and to lose the way back.",
+            episodes: [
+                "The Causeway/A car stands on the road below the sea. Its radio still plays, and the seat is dry.",
+                "Nets/Finn repairs nets for boats that do not go out. Sergeant Moss counts them and gets a different number each time.",
+                "What the Water Left/The lowest tide of the year shows the old harbour, and the reason why nobody spoke about it.",
+            ],
+            scene: Scene { land: .Sea, subject: .Lighthouse, high: ink(0x4a5f86), middle: ink(0xb9a7b0), low: ink(0xffdcb4), far: ink(0x7d86a0), near: ink(0x232c40), light: ink(0xfff0d8), sun: (-0.24, 0.52, 0.04), clouds: 0.8, water: 0.7, seed: 130 },
+        },
+        Work {
+            title: "Long Way Up", year: 2023, genres: "Documentary", age: "G", rating: 8.0, makers: "Otto Brandt", actors: ["Kit Sorrel/The narrator"],
+            plot: "Six mountains, six villages, and the people who carry the post. This series walks at their speed.",
+            episodes: [
+                "The First Hut/Two hours of steps, one cup of soup, and a letter from a daughter in the city.",
+                "Above the Trees/The path becomes a line of stones. Each stone has the name of the person who put it there.",
+                "Letters for the Pass/In winter, the post goes up by rope. In spring, the answers come down by themselves.",
+            ],
+            scene: Scene { land: .Pines, subject: .Nothing, high: ink(0x2f6f9f), middle: ink(0x9cc8d8), low: ink(0xfdf0d2), far: ink(0x86b0bd), near: ink(0x16342f), light: ink(0xfff6e0), sun: (0.18, 0.28, 0.05), clouds: 0.6, seed: 141 },
+        },
+    ]
+}
