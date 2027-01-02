@@ -30,3 +30,19 @@ test "the name of an SRT file gives its language and title" {
         Subtitle { id: "x", language: "", title: "" },
     ]
 }
+
+test "subtitles in the formats WebVTT, ASS and SAMI" {
+    let vtt = "WEBVTT - words\n\nNOTE no time\n\nfirst\n00:01.500 --> 00:03.000 line:0\nOne\n"
+    assert to_vtt(parse_words("Film.en.vtt", vtt)) == "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nOne\n"
+    let ass = "[Script Info]\nTitle: x\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:05.00,0:00:06.25,Main,Two, and\\Nmore\nDialogue: 0,0:00:01.50,0:00:03.00,Main,{\\i1}One{\\i0}\nComment: 0,0:00:01.50,0:00:03.00,Main,hidden\nDialogue: 0,bad,0:00:03.00,Main,bad\nDialogue: 0\n"
+    let want = "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nOne\n\n00:00:05.000 --> 00:00:06.250\nTwo, and\nmore\n"
+    assert to_vtt(parse_words("Film.ASS", ass)) == want
+    let smi = "<SAMI><BODY>\r\n<SYNC Start=1500><P Class=ENCC>\r\nOne<br>more\r\n<SYNC Start=1500><P Class=KRCC>Other\r\n<SYNC Start=\"3000\"><P Class=ENCC>&nbsp;\r\n<SYNC Start=5000>\r\n<P Class=ENCC><i>Two</i>\r\n</BODY>"
+    assert to_vtt(parse_words("Film.smi", smi)) == "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nOne\nmore\n\n00:00:05.000 --> 00:00:09.000\nTwo\n"
+    assert parse_words("Film.smi", "<sync><sync start=><sync start=5").len() == 0
+}
+
+test "a subtitle file in UTF-16" {
+    assert decode_text([0xff, 0xfe, 0x41, 0x00, 0xe9, 0x00, 0x2c, 0x20, 0x3d, 0xd8, 0x00, 0xde]) == "A\u{e9}\u{202c}\u{1f600}"
+    assert decode_text([0xfe, 0xff, 0x00, 0x41, 0x00]) == "A"
+}

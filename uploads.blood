@@ -50,7 +50,7 @@ pub fn name_problem(name: str) -> str {
         for n in 0..part.len() { if part.byte(n) < 32 || part.byte(n) == '\\' || part.byte(n) == 127 { return "The name of the file has a letter that the server cannot use." } }
     }
     let lower = std.text.ascii_lower_str(name)
-    if lower.ends_with(".srt") || is_caption_file(lower) || lower.ends_with(".sub") || lower.ends_with(".nfo") || song_kind(name).is_some() || picture_kind(name).is_some() { return "" }
+    if is_words_file(lower) || is_caption_file(lower) || lower.ends_with(".sub") || lower.ends_with(".nfo") || song_kind(name).is_some() || picture_kind(name).is_some() { return "" }
     match classify(name) {
         .Direct | .Segmented => "",
         .Unsupported | .Other => "Bloodshelf cannot use this kind of file.",

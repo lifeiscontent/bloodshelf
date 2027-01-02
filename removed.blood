@@ -40,7 +40,7 @@ priv fn names_of_video(names: Vec<str>, name: str) -> Vec<str> {
     let found: Vec<str> = [name.clone()]
     for n in names {
         let lower = std.text.ascii_lower_str(n)
-        if !(lower.ends_with(".srt") || is_caption_file(lower) || lower.ends_with(".sub") || lower.ends_with(".nfo") || lower.ends_with(".jpg") || lower.ends_with(".png")) { continue }
+        if !(is_words_file(lower) || is_caption_file(lower) || lower.ends_with(".sub") || lower.ends_with(".nfo") || lower.ends_with(".jpg") || lower.ends_with(".png")) { continue }
         if !lower.starts_with("$base.") && !lower.starts_with("$base-") { continue }
         if others.any({ o => o.len() >= base.len() && (lower.starts_with("$o.") || lower.starts_with("$o-")) }) { continue }
         found.push(n.clone())
