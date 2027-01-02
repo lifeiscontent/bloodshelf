@@ -1,0 +1,156 @@
+/// How VC-1 takes a block from another picture (8.3.6.5).
+namespace wmv
+
+/// A part of a plane: all lines, or each second line. The points past its sides are those at the sides. `above` and `below`
+/// are the places of the lines that stand for the ones above and below the picture. In an interlaced picture with all lines,
+/// each line past the top or the bottom is from its own field.
+@derive(Copy)
+struct View { first: u64, step: u64, wide: i64, high: i64, above: u64, below: u64, is_laced: bool }
+
+/// The place of the line `y`, which can be past the picture (Figure 49).
+@inline
+priv fn View.line(v: View, y: i64) -> u64 {
+    if y >= 0 && y < v.high { return v.first + y.to_u64() * v.step }
+    if v.is_laced && v.high > 1 {
+        let near = if y < 0 { y & 1 } else if (y ^ v.high) & 1 == 1 { v.high - 1 } else { v.high - 2 }
+        return v.first + near.to_u64() * v.step
+    }
+    if y < 0 { v.above } else { v.below }
+}
+
+/// The weights of the bicubic filter for a quarter, a half and three quarters of a point.
+priv const WEIGHTS: [[i32; 4]; 4] = [[0, 64, 0, 0], [-4, 53, 18, -3], [-1, 9, 9, -1], [-3, 18, 53, -4]]
+
+/// The place and the distance of lines of `w` * `h` points from (`x`, `y`). If a part is past the sides, the points go to
+/// `patch` and the third part of the result is false.
+@inline
+priv fn window(from: Plane, v: View, x: i64, y: i64, w: u64, h: u64, mut patch: Vec<u8>) -> (u64, u64, bool) {
+    if x >= 0 && y >= 0 && x + w.to_i64() <= v.wide && y + h.to_i64() <= v.high {
+        return (v.first + y.to_u64() * v.step + x.to_u64(), v.step, true)
+    }
+    let n: u64 = 0
+    for j in 0..h.to_i64() {
+        let line = v.line(y + j)
+        for i in 0..w.to_i64() {
+            patch[n] = from.d[line + std.num.clamp(x + i, 0, v.wide - 1).to_u64()]
+            n += 1
+        }
+    }
+    (0, w, false)
+}
+
+@inline
+priv fn point(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+/// Copies `size` * `size` points of light to `at`. The movement counts quarters of a point.
+fn bicubic(from: Plane, v: View, mut to: Vec<u8>, at: u64, step: u64, x: i64, y: i64, m: (i64, i64), size: u64, round: i64, mut patch: Vec<u8>) {
+    let (fx, fy) = ((m.0 & 3).to_u64(), (m.1 & 3).to_u64())
+    let (left, top) = (x + (m.0 >> 2), y + (m.1 >> 2))
+    if fx == 0 && fy == 0 {
+        let (base, line, is_in) = window(from, v, left, top, size, size, mut patch)
+        let d = if is_in { from.d[0..] } else { patch[0..] }
+        for j in 0..size {
+            let (a, t) = (base + j * line, at + j * step)
+            for i in 0..size { to[t + i] = d[a + i] }
+        }
+        return
+    }
+    let (base, line, is_in) = window(from, v, left - 1, top - 1, size + 3, size + 3, mut patch)
+    let d = if is_in { from.d[0..] } else { patch[0..] }
+    let (p, q) = (WEIGHTS[fx], WEIGHTS[fy])
+    let (rx, ry) = (round.to_i32(), round.to_i32())
+    if fy == 0 {
+        let (half, shift): (i32, i32) = if fx == 2 { (8 - rx, 4) } else { (32 - rx, 6) }
+        for j in 0..size {
+            let (a, t) = (base + (j + 1) * line, at + j * step)
+            for i in 0..size {
+                let s = p[0] * d[a + i].to_i32() + p[1] * d[a + i + 1].to_i32() + p[2] * d[a + i + 2].to_i32() + p[3] * d[a + i + 3].to_i32()
+                to[t + i] = point((s + half) >> shift)
+            }
+        }
+    } else if fx == 0 {
+        let (half, shift): (i32, i32) = if fy == 2 { (7 + ry, 4) } else { (31 + ry, 6) }
+        for j in 0..size {
+            let (a, t) = (base + j * line + 1, at + j * step)
+            for i in 0..size {
+                let s = q[0] * d[a + i].to_i32() + q[1] * d[a + line + i].to_i32() + q[2] * d[a + 2 * line + i].to_i32() + q[3] * d[a + 3 * line + i].to_i32()
+                to[t + i] = point((s + half) >> shift)
+            }
+        }
+    } else {
+        let shift: i32 = if fx == 2 && fy == 2 { 1 } else if fx == 2 || fy == 2 { 3 } else { 5 }
+        let half = (1i32 << (shift - 1)) - 1 + ry
+        let row: [i32; 19] = [0; 19]
+        for j in 0..size {
+            let (a, t) = (base + j * line, at + j * step)
+            for i in 0..size + 3 {
+                let s = q[0] * d[a + i].to_i32() + q[1] * d[a + line + i].to_i32() + q[2] * d[a + 2 * line + i].to_i32() + q[3] * d[a + 3 * line + i].to_i32()
+                row[i] = (s + half) >> shift
+            }
+            for i in 0..size {
+                to[t + i] = point((p[0] * row[i] + p[1] * row[i + 1] + p[2] * row[i + 2] + p[3] * row[i + 3] + 64 - rx) >> 7)
+            }
+        }
+    }
+}
+
+/// The same with the bilinear filter, which colours always use.
+fn bilinear(from: Plane, v: View, mut to: Vec<u8>, at: u64, step: u64, x: i64, y: i64, m: (i64, i64), size: u64, round: i64, mut patch: Vec<u8>) {
+    let (fx, fy) = ((m.0 & 3).to_u32(), (m.1 & 3).to_u32())
+    let (base, line, is_in) = window(from, v, x + (m.0 >> 2), y + (m.1 >> 2), size + 1, size + 1, mut patch)
+    let d = if is_in { from.d[0..] } else { patch[0..] }
+    if fx == 0 && fy == 0 {
+        for j in 0..size {
+            let (a, t) = (base + j * line, at + j * step)
+            for i in 0..size { to[t + i] = d[a + i] }
+        }
+        return
+    }
+    let (p, q, r, s) = ((4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy)
+    let half = 8 - round.to_u32()
+    for j in 0..size {
+        let (a, t) = (base + j * line, at + j * step)
+        for i in 0..size {
+            let sum = p * d[a + i].to_u32() + q * d[a + i + 1].to_u32() + r * d[a + line + i].to_u32() + s * d[a + line + i + 1].to_u32()
+            to[t + i] = ((sum + half) >> 4).to_u8()
+        }
+    }
+}
+
+/// The movement of the colours from that of the light (8.3.5.4.3 and 8.3.5.4.5).
+fn colour_move(m: (i64, i64), rounds: bool) -> (i64, i64) { (colour_part(m.0, rounds), colour_part(m.1, rounds)) }
+
+priv fn colour_part(v: i64, rounds: bool) -> i64 {
+    let c = (v + (if v & 3 == 3 { 1 } else { 0 })) >> 1
+    if !rounds || c & 1 == 0 { c } else if c > 0 { c - 1 } else { c + 1 }
+}
+
+/// Keeps a block near the picture (Figures 61 and 62). The fraction stays.
+fn kept_near(m: (i64, i64), x: i64, y: i64, size: i64, wide: i64, high: i64) -> (i64, i64) {
+    (near_part(m.0, x, size, wide), near_part(m.1, y, size, high))
+}
+
+priv fn near_part(v: i64, at: i64, size: i64, end: i64) -> i64 {
+    let place = at + (v >> 2)
+    if place < -size { ((-size - at) << 2) + (v & 3) } else if place > end { ((end - at) << 2) + (v & 3) } else { v }
+}
+
+/// Where a block comes from, and how: the place, the movement, the size, and the rounding.
+struct Fetch { view: View, x: i64, y: i64, by: (i64, i64), size: u64, round: i64, is_linear: bool }
+
+@inline
+fn Fetch.take(f: Fetch, from: Plane, mut to: Vec<u8>, at: u64, step: u64, mut patch: Vec<u8>) {
+    if f.is_linear { bilinear(from, f.view, mut to, at, step, f.x, f.y, f.by, f.size, f.round, mut patch) } else {
+        bicubic(from, f.view, mut to, at, step, f.x, f.y, f.by, f.size, f.round, mut patch)
+    }
+}
+
+/// The middle of the points that are there and those of another block.
+fn mix_in(mut to: Vec<u8>, at: u64, step: u64, other: Vec<u8>, size: u64) {
+    for j in 0..size {
+        for i in 0..size {
+            let o = at + j * step + i
+            to[o] = ((to[o].to_u32() + other[j * size + i].to_u32() + 1) >> 1).to_u8()
+        }
+    }
+}

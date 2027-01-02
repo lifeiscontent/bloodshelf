@@ -12,6 +12,13 @@ priv const THIRD: [str; 3] = [
     "R7FwtdHjgui6PGtCcS4PZIKYVwU/wWW5TBda8MilYndnhktO2jdqFllCy/qsr/lICoW8MoXAYRFsNCHMlIGXMnmtYSKmuMuRejkWsKJVN6ngF+6PHBdAC6w/HELSlxQXRBdFvytxTaZLtwnKVm0+WoyA",
 ]
 
+/// The same disc in VC-1. A small program made these pictures from the tables of the standard, and FFmpeg shows the same.
+priv const NINTH: [str; 3] = [
+    "AAoMBgezeqUnPVKDA+p7pNj+f+3iLvL8MbE0VWL2QDOmt1hctvQLMaWgGAhLrqlAhdT2fctdTWc/9BGlzZxt22xMgSGY0t0IdEzBRBdm3VeCIkcCuJz1Sk56pQYHt3qlMPVKZAq9WOHMfLhFjko3PVKTnqlMPVKYeqUykDXXWF259Ppdr9utHlxaAzDaqQ2W3piGbbECA6YB9YzhnhyPzY+9fW/t7i2seIVHjeuNsQsjEKn24IB0AZQMcfc3EmZjVKBJXqlJz1SguMPVKAPVKTnqlMPVKBV6scOYLhFjkow9Uph6pTD1SmHqlAA=",
+    "JUABa2rxX/zPwAUI7Uyg3V/baaBWrAtSMLAAEPfQD0KAwKIWyWy5/dq4yK75XMEwnMDQvMiwf+rW0QIPU0xtKWAv5hdysMvQLSnZQmVP0ghc2kP/SA2jaIGXy+6Y06YBA0IhEGyNRyI22bOPtotHtkdpRtkieA==",
+    "JUABa2oh6nSLpD7aK8CRo+5/xNON9syRNxH9/lEVbQtAAtDyzzywGCyplq5j4McNUFahlAQqgypQskGej/Aq23wzJU8CrbfDMlTwlNY2iBlv82gb+CZXeOlZCeaagXNqFzaTa80P3SDpAsbt5bitoa8b6V+ZABeZABeZABeDv4eYFBQ5gyFnMmgYEg==",
+]
+
 priv fn bytes(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? }
 
 /// The light of the picture `t` before FFmpeg made it smaller.
@@ -33,6 +40,38 @@ test "a disc moves, and the pictures are near the original" {
                 assert (p[1536 + n].to_i64() - 90).abs() < 5
                 assert (p[1920 + n].to_i64() - (if n % 24 > 11 { 160 } else { 120 })).abs() < 5
             }
+        }
+    }
+}
+
+test "a disc moves in VC-1 too, and damage does not stop it" {
+    let extra = bytes("AAGIAQ==")?
+    assert vc_is_whole(extra, false, bytes(NINTH[0])?) && !vc_is_whole(extra, false, bytes(NINTH[1])?)
+    let d = VcDecoder.new(extra, false, 48, 32)?
+    let shown: Vec<Picture> = []
+    for t in 0..3u64 {
+        shown.append_move(move d.decode(bytes(NINTH[t])?)?)
+        assert d.trouble == "" && shown.len() == t
+    }
+    if d.finish() is .Some(last) { shown.push(last) }
+    assert shown.len() == 3
+    for t in 0..3u64 {
+        let wrong: i64 = 0
+        for y in 0..32u64 { for x in 0..48u64 { wrong += (shown[t].planes[y * 48 + x].to_i64() - light(t.to_i64(), x.to_i64(), y.to_i64())).abs() } }
+        assert wrong < 48 * 32 * 2
+        assert shown[t].planes[1536..1920].all({ v => (v.to_i64() - 90).abs() < 5 })
+    }
+    for t in 0..3u64 {
+        let good = bytes(NINTH[t])?
+        for n in 0..good.len() {
+            let bad = good.clone()
+            bad[n] = bad[n] ^ 0x5A
+            let x = VcDecoder.new(extra, false, 48, 32)?
+            if t > 0 { let _ = x.decode(bytes(NINTH[0])?)? }
+            let _: Option<Vec<Picture>> = try x.decode(bad)
+            let _: Option<Vec<Picture>> = try x.decode(bytes(NINTH[2])?)
+            let _: Option<Vec<Picture>> = try x.decode(bytes(NINTH[0])?)
+            if x.finish() is .Some(p) { assert p.planes == shown[0].planes } else { assert false }
         }
     }
 }
@@ -61,4 +100,26 @@ test "damage does not stop the pictures after it" {
             }
         }
     }
+}
+
+test "interlaced pictures of VC-1 with damage do not stop the decoder" {
+    let headers = bytes("AAABD9oAAXAPSIAAAAEO2+JA")?
+    assert vc_look(headers) is .Some(look) && look.width == 48 && look.height == 32
+    let d = VcDecoder.new(headers, true, 48, 32)?
+    let (seed, shown) = (1u64, 0u64)
+    for _ in 0..3000u64 {
+        let data: Vec<u8> = [0, 0, 1, 13]
+        for n in 0..120u64 {
+            seed = (seed * 48271) % 2147483647
+            if n == 60 { data.push_bytes([0, 0, 1, 12]) }
+            // The first two bits tell that the picture is interlaced.
+            data.push(if n == 0 { (seed & 0x7F).to_u8() | 0x80 } else { (seed >> 8 & 0xFF).to_u8() })
+        }
+        let out: Option<Vec<Picture>> = try d.decode(data)
+        if out is .Some(all) {
+            shown += all.len()
+            assert all.all({ p => p.planes.len() == 48 * 32 * 3 / 2 })
+        }
+    }
+    assert shown > 1000
 }

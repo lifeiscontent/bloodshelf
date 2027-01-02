@@ -65,7 +65,7 @@ pub struct Decoder {
     kinds: Codes, whole_kinds: Codes, old_blocks: Codes, old_moves: Codes
 }
 
-priv fn planes(across: u64, down: u64) -> Vec<Plane> {
+fn planes(across: u64, down: u64) -> Vec<Plane> {
     let light = Plane { wide: across * 16, high: down * 16, d: Vec.filled(across * down * 256, 128u8) }
     let colour = Plane { wide: across * 8, high: down * 8, d: Vec.filled(across * down * 64, 128u8) }
     [light, colour.clone(), colour]
@@ -96,17 +96,17 @@ pub fn Decoder.new(version: Old, width: u64, height: u64) -> Decoder fails { Err
 
 /// The header of a picture, and what it selects.
 @derive(Copy)
-priv struct Head { is_whole: bool, quality: i64, skips: bool, light: u64, colour: u64, averages: u64, moves: u64, rounds_down: bool }
+priv struct OldHead { is_whole: bool, quality: i64, skips: bool, light: u64, colour: u64, averages: u64, moves: u64, rounds_down: bool }
 
 /// 0, 10 or 11.
 priv fn one_of_three(mut b: Bits) -> u64 { if !b.flag() { 0 } else if b.flag() { 2 } else { 1 } }
 
-fn Decoder.head(mut x: Decoder, mut b: Bits) -> Head fails { Error } {
+fn Decoder.head(mut x: Decoder, mut b: Bits) -> OldHead fails { Error } {
     if x.version is .V1 { b.at += 37 }
     let (kind, quality) = (b.read(2), b.read(5).to_i64())
     if kind > 1 { fail bad("the picture has a kind that does not exist") }
     if quality == 0 { fail bad("the picture has no quality") }
-    let h = Head { is_whole: kind == 0, quality, skips: true, light: 2, colour: 2, averages: 0, moves: 0, rounds_down: false }
+    let h = OldHead { is_whole: kind == 0, quality, skips: true, light: 2, colour: 2, averages: 0, moves: 0, rounds_down: false }
     if h.is_whole {
         x.down_next = false
         let parts = b.read(5)
@@ -168,7 +168,7 @@ fn Decoder.visible(x: Decoder) -> Vec<u8> {
     out
 }
 
-fn Decoder.macroblocks(mut x: Decoder, h: Head, mut b: Bits) fails { Error } {
+fn Decoder.macroblocks(mut x: Decoder, h: OldHead, mut b: Bits) fails { Error } {
     for y in 0..x.down {
         if y % x.slice == 0 { for p in 0..3u64 { for n in 0..x.near[p].here.len() { x.near[p].here[n] = false } } }
         x.last = [128, 128, 128]
@@ -184,7 +184,7 @@ fn Decoder.macroblocks(mut x: Decoder, h: Head, mut b: Bits) fails { Error } {
 @derive(Copy)
 priv struct Kind { is_whole: bool, blocks: u64, is_near: bool, moves: u64 }
 
-fn Decoder.kind(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) -> Kind fails { Error } {
+fn Decoder.kind(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) -> Kind fails { Error } {
     match x.version {
         .V3 => {
             if !h.is_whole {
@@ -223,7 +223,7 @@ fn Decoder.kind(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) -> Kind f
     }
 }
 
-fn Decoder.macroblock(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) fails { Error } {
+fn Decoder.macroblock(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) fails { Error } {
     // The points of the picture before are there already.
     if h.skips && !h.is_whole && b.flag() { return }
     let k = x.kind(h, at, y, mut b)?
@@ -249,9 +249,9 @@ fn Decoder.macroblock(mut x: Decoder, h: Head, at: u64, y: u64, mut b: Bits) fai
 /// The place of the block `n` of a macroblock in `moves`.
 fn Decoder.spot(x: Decoder, at: u64, y: u64, n: u64) -> u64 { (y * 2 + n / 2) * x.across * 2 + at * 2 + n % 2 }
 
-fn Decoder.inter_runs(x: Decoder, h: Head) -> u64 { [2u64, 0, 4][h.colour] }
+fn Decoder.inter_runs(x: Decoder, h: OldHead) -> u64 { [2u64, 0, 4][h.colour] }
 
-priv fn middle(a: i64, b: i64, c: i64) -> i64 { std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c)) }
+fn middle(a: i64, b: i64, c: i64) -> i64 { std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c)) }
 
 /// The movement that the blocks around the block `n` have.
 fn Decoder.guess(x: Decoder, at: u64, y: u64, n: u64) -> (i64, i64) {
@@ -274,7 +274,7 @@ fn Decoder.guess(x: Decoder, at: u64, y: u64, n: u64) -> (i64, i64) {
 
 priv fn wrapped(v: i64) -> i64 { if v > 63 { v - 64 } else if v < -63 { v + 64 } else { v } }
 
-fn Decoder.move_of(x: Decoder, h: Head, guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
+fn Decoder.move_of(x: Decoder, h: OldHead, guess: (i64, i64), mut b: Bits) -> (i64, i64) fails { Error } {
     if !(x.version is .V3) {
         let across = x.old_moves.read(mut b)?.to_i64()
         let down = x.old_moves.read(mut b)?.to_i64()
@@ -405,7 +405,7 @@ priv fn scaled(v: i64, quality: i64) -> i64 {
 }
 
 /// The difference of an average.
-fn Decoder.difference(x: Decoder, h: Head, is_light: bool, mut b: Bits) -> i64 fails { Error } {
+fn Decoder.difference(x: Decoder, h: OldHead, is_light: bool, mut b: Bits) -> i64 fails { Error } {
     let table: u64 = (if is_light { 0 } else { 1 }) + h.averages * 2
     let code = x.averages[table].read(mut b)?
     if code == 0 { return 0 }
@@ -417,7 +417,7 @@ fn Decoder.difference(x: Decoder, h: Head, is_light: bool, mut b: Bits) -> i64 f
     if b.flag() { -(size.to_i64()) } else { size.to_i64() }
 }
 
-fn Decoder.whole_block(mut x: Decoder, h: Head, k: Kind, at: u64, y: u64, n: u64, mut b: Bits) fails { Error } {
+fn Decoder.whole_block(mut x: Decoder, h: OldHead, k: Kind, at: u64, y: u64, n: u64, mut b: Bits) fails { Error } {
     let p: u64 = if n < 4 { 0 } else { n - 3 }
     let (column, line) = if p == 0 { (at * 2 + n % 2, y * 2 + n / 2) } else { (at, y) }
     let wide = x.near[p].wide

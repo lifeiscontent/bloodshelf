@@ -340,6 +340,7 @@ priv fn asf_pictures(s: AsfStream) -> Strip fails { BadMedia } {
     let name = four(s.format, 16)
     let codec = avi_picture_codec(name)
     if codec.is_empty() || codec == "avc" || s.width == 0 || s.height == 0 || s.width > 16384 || s.height > 16384 { fail bad_reel("the server does not know the pictures of type $name") }
+    check_old(codec, s.format[40..])?
     let strip = Strip { is_video: true, entry: old_picture_entry(codec, name, s.format[40..], s.width, s.height), rate: 1000, width: s.width, height: s.height, last: 40 }
     for p in s.pieces { strip.runs.push(Run { from: strip.size, at: p.0 }); strip.size += p.1 }
     let from: u64 = 0

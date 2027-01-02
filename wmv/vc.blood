@@ -1,0 +1,1174 @@
+/// VC-1, which is also Windows Media Video 9: the pictures of the simple, the main and the advanced profile. It follows the
+/// standard SMPTE ST 421:2013. The numbers of the sections and the figures are those of the standard.
+namespace wmv
+
+/// A picture that other pictures use, and what the next pictures need to know about it.
+struct Shown {
+    planes: Vec<Plane>
+    is_small: bool            // the points have half their range
+    size: u64                 // RESPIC
+    exists: bool
+    is_laced: bool
+    top_first: bool
+    // The points to show, if the light of the field `kept_field` changed after it was decoded.
+    kept: Vec<Plane>
+    kept_field: u64
+}
+
+fn Shown.new(across: u64, down: u64) -> Shown {
+    Shown { planes: planes(across, down), is_small: false, size: 0, exists: false, is_laced: false, top_first: true, kept: [], kept_field: 0 }
+}
+
+/// What the decoder knows about the blocks of one plane. Both colours share the movements and the kinds.
+struct Cells {
+    wide: u64
+    whole: Vec<bool>          // the block does not use another picture
+    averages: Vec<i32>
+    edges: Vec<i32>           // the first line and then the first column of numbers, 7 and 7
+    turns: Vec<u8>            // the quarters that have numbers, 8 4 2 1, and the kind of turn times 16
+}
+
+priv fn Cells.new(wide: u64, high: u64) -> Cells {
+    let n = wide * high
+    Cells { wide, whole: Vec.filled(n, false), averages: Vec.filled(n, 0), edges: Vec.filled(n * 14, 0), turns: Vec.filled(n, 0) }
+}
+
+/// What starts again with each slice.
+@derive(Copy)
+struct Slice { top: u64, sizes: Sizes }
+
+/// What one macroblock says.
+@derive(Copy)
+struct Block { strength: i64, double: i64, guesses: bool, is_whole: bool }
+
+/// The turn of the blocks of one macroblock (7.1.3.10). `is_first` is true until a block has numbers.
+@derive(Copy)
+struct Turn { kind: u64, is_shared: bool, halves: u64, is_first: bool }
+
+pub struct VcDecoder {
+    film: Film
+    width: u64                // of the pictures that come out
+    height: u64
+    wide: u64                 // of the pictures in the file
+    high: u64
+    across: u64
+    down: u64
+    round: i64
+    now: Shown
+    past: Shown
+    next: Shown
+    half: Shown               // one field, or the frame that gets the fields
+    rows: u64                 // lines of macroblocks in a field, or in the frame while a field is decoded
+    in_field: bool
+    cells: Vec<Cells>
+    moves: Vec<(i64, i64)>    // of each block of light, in quarters of a point
+    colour_moves: Vec<(i64, i64)>
+    back: Vec<(i64, i64)>     // of each macroblock, to the later picture
+    old_moves: Vec<(i64, i64)> // of each macroblock of the later picture, or of its top half
+    old_low: Vec<(i64, i64)>  // of the bottom half
+    old_fields: Vec<Vec<Way>> // of each macroblock of the two fields of the later picture, in quarters
+    old_distance: u64         // REFDIST of the later picture
+    ways: Vec<Vec<Way>>       // of each block of an interlaced picture, to the earlier and to the later picture
+    scales: Vec<Scales>
+    kinds: Vec<u8>            // of each macroblock of an interlaced frame: 0 one movement, 1 of fields, 2 four, 3 both
+    splits: Vec<bool>         // macroblocks with the blocks of each field apart
+    is_split: bool
+    coded: Vec<bool>
+    strengths: Vec<i64>
+    singles: Vec<bool>        // macroblocks with one movement
+    raw: Vec<Vec<i16>>        // the points of complete blocks before the filter between them
+    patch: Vec<u8>
+    other: Vec<u8>
+    runs: Vec<VcRuns>
+    whole_blocks: Codes
+    changed_blocks: Vec<Codes>
+    levels: Vec<Codes>
+    move_codes: Vec<Codes>
+    turn_codes: Vec<Codes>
+    block_turns: Vec<Codes>
+    quarters: Vec<Codes>
+    four_codes: Vec<Codes>
+    two_codes: Vec<Codes>
+    laced_blocks: Vec<Codes>
+    far_moves: Vec<Codes>     // to one of two fields
+    near_moves: Vec<Codes>    // to one field or frame
+    mixed_kinds: Vec<Codes>
+    single_kinds: Vec<Codes>
+    frame_kinds: Vec<Codes>
+    /// Why a part of the last picture is missing. It is empty if nothing is missing.
+    pub trouble: str
+}
+
+priv fn code_tables(all: [u32], count: u64) -> Vec<Codes> {
+    let size = all.len() / count
+    let out: Vec<Codes> = []
+    for n in 0..count { out.push(Codes.new(all[n * size..(n + 1) * size])) }
+    out
+}
+
+/// `extra` is what the file keeps beside the pictures: four bytes for the simple and the main profile, or the headers of the
+/// advanced profile.
+pub fn VcDecoder.new(extra: [u8], is_advanced: bool, width: u64, height: u64) -> VcDecoder fails { Error } {
+    let film = if is_advanced { Film.blank(.Advanced) } else { Film.of_file(extra)? }
+    let x = VcDecoder {
+        film, width, height, wide: 0, high: 0, across: 0, down: 0, round: 0, now: Shown.new(0, 0), past: Shown.new(0, 0),
+        next: Shown.new(0, 0), half: Shown.new(0, 0), rows: 0, in_field: false, cells: [], moves: [], colour_moves: [],
+        back: [], old_moves: [], old_low: [], old_fields: [], old_distance: 0, ways: [], scales: [], kinds: [], splits: [],
+        is_split: false, coded: [], strengths: [],
+        singles: [], raw: [], patch: Vec.filled(24 * 24, 0), other: Vec.filled(256, 0),
+        runs: [
+            VcRuns.new(VC_RUNS_0, VC_RUN_VALUES_0), VcRuns.new(VC_RUNS_1, VC_RUN_VALUES_1), VcRuns.new(VC_RUNS_2, VC_RUN_VALUES_2),
+            VcRuns.new(VC_RUNS_3, VC_RUN_VALUES_3), VcRuns.new(VC_RUNS_4, VC_RUN_VALUES_4), VcRuns.new(VC_RUNS_5, VC_RUN_VALUES_5),
+            VcRuns.new(VC_RUNS_6, VC_RUN_VALUES_6), VcRuns.new(VC_RUNS_7, VC_RUN_VALUES_7),
+        ],
+        whole_blocks: Codes.new(VC_WHOLE_BLOCKS), changed_blocks: code_tables(VC_CHANGED_BLOCKS, 4),
+        levels: code_tables(VC_LEVELS, 4), move_codes: code_tables(VC_MOVES, 4), turn_codes: code_tables(VC_TURNS, 3),
+        block_turns: code_tables(VC_BLOCK_TURNS, 3), quarters: code_tables(VC_QUARTERS, 3),
+        four_codes: code_tables(VC_FOUR_MOVES, 4), two_codes: code_tables(VC_TWO_MOVES, 4),
+        laced_blocks: code_tables(VC_LACED_BLOCKS, 8), far_moves: code_tables(VC_TWO_FIELD_MOVES, 8),
+        near_moves: code_tables(VC_ONE_FIELD_MOVES, 4), mixed_kinds: code_tables(VC_MIXED_KINDS, 8),
+        single_kinds: code_tables(VC_SINGLE_KINDS, 8), frame_kinds: code_tables(VC_FRAME_KINDS, 8), trouble: "",
+    }
+    if is_advanced { x.parts(extra)? } else { x.resize(width, height)? }
+    x
+}
+
+/// Prepares for pictures of a new size.
+fn VcDecoder.resize(mut x: VcDecoder, wide: u64, high: u64) fails { Error } {
+    if wide == 0 || high == 0 || wide > 8192 || high > 8192 { fail bad("the size of the pictures is not possible") }
+    if wide == x.wide && high == x.high { return }
+    x.wide = wide
+    x.high = high
+    x.across = (wide + 15) / 16
+    x.down = (high + 15) / 16
+    let (a, d) = (x.across, x.down)
+    x.now = Shown.new(a, d)
+    x.past = Shown.new(a, d)
+    x.next = Shown.new(a, d)
+    x.cells = [Cells.new(a * 2, d * 2), Cells.new(a, d), Cells.new(a, d)]
+    x.moves = Vec.filled(a * d * 4, (0, 0))
+    x.colour_moves = Vec.filled(a * d, (0, 0))
+    x.back = Vec.filled(a * d, (0, 0))
+    x.old_moves = Vec.filled(a * d, (0, 0))
+    x.old_low = Vec.filled(a * d, (0, 0))
+    x.coded = Vec.filled(a * d * 4, false)
+    x.strengths = Vec.filled(a * d, 0)
+    x.singles = Vec.filled(a * d, false)
+    x.raw = []
+    x.rows = 0
+    x.ways = []
+}
+
+/// The units of the advanced profile (Annex E). Each starts with 00 00 01 and its kind. A file can also keep a picture
+/// without the start.
+priv fn units(d: [u8]) -> Vec<(u8, u64, u64)> {
+    let out: Vec<(u8, u64, u64)> = []
+    let n: u64 = 0
+    while n + 3 < d.len() {
+        if d[n + 2] > 1 { n += 3; continue }
+        if d[n] == 0 && d[n + 1] == 0 && d[n + 2] == 1 {
+            if !out.is_empty() { out[out.len() - 1].2 = n } else if n > 0 && d[0] != 0 { out.push((13, 0, n)) }
+            out.push((d[n + 3], n + 4, d.len()))
+            n += 4
+        } else { n += 1 }
+    }
+    if out.is_empty() && !d.is_empty() { out.push((13, 0, d.len())) }
+    out
+}
+
+/// Takes away the 3 in 00 00 03, which keeps a start from a wrong place.
+priv fn without_guards(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    let (from, n) = (0u64, 2u64)
+    while n < d.len() {
+        if d[n] == 3 && d[n - 1] == 0 && d[n - 2] == 0 && (n + 1 == d.len() || d[n + 1] < 4) {
+            out.push_bytes(d[from..n])
+            from = n + 1
+            n += 3
+        } else { n += 1 }
+    }
+    out.push_bytes(d[from..])
+    out
+}
+
+/// What the headers of the advanced profile tell about the look of the film.
+pub fn vc_look(headers: [u8]) -> Option<Look> {
+    let out: Option<(Film, Look)> = .None
+    for (kind, from, to) in units(headers) {
+        let b = Bits { d: without_guards(headers[from..to]), at: 0 }
+        if kind == 15 { out = try Film.of_sequence(mut b) }
+        if kind == 14 && out is .Some(found) {
+            let (film, look) = found
+            if film.entry(mut b) is .Some(size) { look.width = size.0; look.height = size.1 }
+            out = .Some((film, look))
+        }
+    }
+    if out is .Some(found) { .Some(found.1) } else { .None }
+}
+
+/// A picture that came out. `is_laced` tells that each second line is from a later time.
+pub struct Picture { pub planes: Vec<u8>, pub is_laced: bool, pub top_first: bool }
+
+/// Fails if the decoder cannot play a film of the simple or the main profile with this header.
+pub fn vc_check(extra: [u8]) fails { Error } { let _ = Film.of_file(extra)? }
+
+/// Tells if a picture can be the first one. `extra` is what the file keeps beside the pictures. In the advanced profile, a
+/// player can start where the headers come again.
+pub fn vc_is_whole(extra: [u8], is_advanced: bool, d: [u8]) -> bool {
+    if is_advanced { return units(d).any({ u => u.0 == 14 }) }
+    let film: Option<Film> = try Film.of_file(extra)
+    let .Some(f) = film else { return false }
+    let b = Bits { d: d.to_vec(), at: if f.tells_between { 3 } else { 2 } }
+    if f.has_ranges { b.at += 1 }
+    d.len() > 1 && !b.flag() && (!f.has_between || b.flag())
+}
+
+/// The pictures that are ready now, in the order of the film. A picture that others use comes out when the next one of
+/// this kind arrives, or with `finish`.
+pub fn VcDecoder.decode(mut x: VcDecoder, d: [u8]) -> Vec<Picture> fails { Error } {
+    x.trouble = ""
+    if x.in_field { x.change_field() }
+    if x.film.is_advanced() { return x.parts(d)? }
+    let out: Vec<Picture> = []
+    if d.len() < 2 { x.repeat(mut out); return out }
+    let b = Bits { d: d.to_vec(), at: 0 }
+    let h = Head.of_main(x.film, mut b, x.across, x.down, x.round)?
+    x.round = h.round
+    x.start(h, mut out)?
+    x.slice(mut h, mut b, 0, x.down)
+    x.end(h)
+    if h.kind is .B | .Bi { out.push(x.visible(x.now)) }
+    out
+}
+
+/// The last picture.
+pub fn VcDecoder.finish(mut x: VcDecoder) -> Option<Picture> {
+    if !x.next.exists { return .None }
+    x.next.exists = false
+    .Some(x.visible(x.next))
+}
+
+/// Decodes the units of the advanced profile: headers, a picture and its slices.
+fn VcDecoder.parts(mut x: VcDecoder, d: [u8]) -> Vec<Picture> fails { Error } {
+    let out: Vec<Picture> = []
+    let all = units(d)
+    let (head, row) = (Head.blank(), 0u64)
+    let (has_picture, rest): (bool, Option<Bits>) = (false, .None)
+    for (kind, from, to) in all {
+        // Only damage puts more headers after the start of a picture.
+        if has_picture && kind is 13 | 14 | 15 { break }
+        let b = Bits { d: without_guards(d[from..to]), at: 0 }
+        match kind {
+            15 => {
+                let (film, look) = Film.of_sequence(mut b)?
+                x.film = film
+                x.resize(look.width, look.height)?
+            }
+            14 => { if x.across > 0 { if x.film.entry(mut b) is .Some(size) { x.resize(size.0, size.1)? } } }
+            13 => {
+                if x.across == 0 { fail bad("a picture comes before the headers") }
+                head = Head.of_advanced(x.film, mut b, x.across, x.down, (x.high / 2 + 15) / 16)?
+                if head.kind is .Same { x.repeat(mut out); continue }
+                x.start(head, mut out)?
+                if head.form is .Fields { x.start_field(head) }
+                has_picture = true
+                rest = .Some(b)
+            }
+            12 => {
+                if !x.in_field || head.is_second { continue }
+                if rest is .Some(old) { let first = old; x.slice(mut head, mut first, row, x.down) }
+                x.end_field(head)
+                row = 0
+                rest = .None
+                head = head.of_second(x.film, mut b, x.across, x.down)?
+                x.start_field(head)
+                rest = .Some(b)
+            }
+            11 => {
+                if !has_picture { continue }
+                let next = b.read(9).saturating_sub(if head.is_second { x.down } else { 0 })
+                if next <= row || next >= x.down { fail bad("a slice is in the wrong place") }
+                if rest is .Some(old) { let first = old; x.slice(mut head, mut first, row, next) }
+                row = next
+                if b.flag() {
+                    let (frame, field) = if x.in_field { (x.rows, x.down) } else { (x.down, x.rows) }
+                    let again = Head.of_advanced(x.film, mut b, x.across, frame, field)?
+                    let own = if head.is_second { again.of_second(x.film, mut b, x.across, field)? } else { again }
+                    if own.kind != head.kind || own.form != head.form || own.field != head.field { fail bad("a slice is from a different picture") }
+                    head = own
+                }
+                rest = .Some(b)
+            }
+            _ => {}
+        }
+    }
+    if !has_picture { return out }
+    if rest is .Some(old) { let last = old; x.slice(mut head, mut last, row, x.down) }
+    if x.in_field { x.end_field(head); x.change_field() }
+    x.end(head)
+    if head.kind is .B | .Bi { out.push(x.visible(x.now)) }
+    out
+}
+
+/// A picture that is the same as the last one (8.3.1).
+fn VcDecoder.repeat(mut x: VcDecoder, mut out: Vec<Picture>) {
+    if !x.next.exists { return }
+    out.push(x.visible(x.next))
+    copy_planes(x.next, mut x.past)
+    x.forget()
+}
+
+/// The pictures between the next two do not get movements from the later one.
+fn VcDecoder.forget(mut x: VcDecoder) {
+    for n in 0..x.old_moves.len() { x.old_moves[n] = (0, 0); x.old_low[n] = (0, 0) }
+    for s in 0..x.old_fields.len() { for n in 0..x.old_fields[s].len() { x.old_fields[s][n] = Way.none() } }
+    x.old_distance = 0
+}
+
+priv fn copy_planes(from: Shown, mut to: Shown) {
+    for p in 0..3u64 { to.planes[p].d = from.planes[p].d.clone() }
+    to.is_small = from.is_small
+    to.size = from.size
+    to.exists = from.exists
+    to.is_laced = from.is_laced
+    to.top_first = from.top_first
+    to.kept = []
+}
+
+/// Gets the pictures in their places before the first macroblock.
+fn VcDecoder.start(mut x: VcDecoder, h: Head, mut out: Vec<Picture>) fails { Error } {
+    if h.kind is .B | .Bi {
+        if h.kind is .B && !(x.past.exists && x.next.exists) { fail bad("the picture needs a picture that is missing") }
+    } else {
+        // The later picture of before becomes the earlier one.
+        if x.next.exists { out.push(x.visible(x.next)) }
+        std.mem.swap(mut x.past, mut x.next)
+        if h.kind is .P && !x.past.exists && !(h.form is .Fields) { fail bad("the picture needs a picture that is missing") }
+    }
+    if !h.is_whole() && x.past.exists && x.past.is_small != h.is_small { x.past.change_range(h.is_small) }
+    if h.light is .Some((scale, shift)) { x.past.change_light(scale, shift, 0, 1) }
+    x.now.is_laced = !(h.form is .Plain)
+    if h.form is .Laced { x.prepare_laced() }
+    x.now.top_first = h.top_first
+    x.now.kept = []
+    x.now.is_small = h.is_small
+    x.now.size = h.size
+    if h.kind is .P && x.past.exists { for p in 0..3u64 { x.now.planes[p].d = x.past.planes[p].d.clone() } }
+    if x.raw.is_empty() {
+        for p in 0..3u64 { x.raw.push(Vec.filled(x.now.planes[p].d.len(), 0i16)) }
+    }
+}
+
+/// Filters the picture, and keeps it if other pictures need it.
+fn VcDecoder.end(mut x: VcDecoder, h: Head) {
+    if h.kind is .B | .Bi { return }
+    std.mem.swap(mut x.now, mut x.next)
+    x.next.exists = true
+    if h.form is .Fields { x.old_distance = h.distance; return }
+    x.forget()
+    if !(h.kind is .P) { return }
+    for y in 0..x.down {
+        for at in 0..x.across {
+            let m = y * x.across + at
+            if h.form is .Laced {
+                if x.cells[1].whole[m] { continue }
+                let first = y * 4 * x.across + at * 2
+                let (high, low) = (x.ways[0][first], x.ways[0][first + x.across * 2])
+                x.old_moves[m] = (high.x, high.y)
+                x.old_low[m] = (low.x, low.y)
+            } else {
+                x.old_moves[m] = x.kept_move(at, y)
+                x.old_low[m] = x.old_moves[m]
+            }
+        }
+    }
+}
+
+/// Half or double the range of the points (8.3.4.11).
+fn Shown.change_range(mut s: Shown, is_small: bool) {
+    for p in 0..3u64 {
+        for n in 0..s.planes[p].d.len() {
+            let v = s.planes[p].d[n].to_i64() - 128
+            s.planes[p].d[n] = if is_small { ((v >> 1) + 128).to_u8() } else { std.num.clamp(v * 2 + 128, 0, 255).to_u8() }
+        }
+    }
+    s.is_small = is_small
+}
+
+/// Intensity compensation (Figure 67) of the lines from `first`, with `step` between them.
+fn Shown.change_light(mut s: Shown, scale: i64, shift: i64, first: u64, step: u64) {
+    let (times, more) = (scale + 32, (if shift > 31 { shift - 64 } else { shift }) * 64)
+    if scale == 0 {
+        times = -64
+        more = (255 - shift * 2) * 64 + (if shift > 31 { 128 * 64 } else { 0 })
+    }
+    let (light, colour): (Vec<u8>, Vec<u8>) = ([], [])
+    for n in 0..256i64 {
+        light.push(std.num.clamp((times * n + more + 32) >> 6, 0, 255).to_u8())
+        colour.push(std.num.clamp((times * (n - 128) + 128 * 64 + 32) >> 6, 0, 255).to_u8())
+    }
+    for p in 0..3u64 {
+        let (wide, y) = (s.planes[p].wide, first)
+        while y < s.planes[p].high {
+            for n in y * wide..(y + 1) * wide {
+                let v = s.planes[p].d[n].to_u64()
+                s.planes[p].d[n] = if p == 0 { light[v] } else { colour[v] }
+            }
+            y += step
+        }
+    }
+}
+
+/// Adds a line of a plane. In a picture that is coded smaller (RESPIC), each point counts for two.
+priv fn add_line(mut out: Vec<u8>, plane: Plane, y: u64, count: u64, size: u64) {
+    let line = std.num.min(if size & 2 == 0 { y } else { y / 2 }, plane.high - 1) * plane.wide
+    if size & 1 == 0 && count <= plane.wide { out.push_bytes(plane.d[line..line + count]) } else {
+        for i in 0..count { out.push(plane.d[line + std.num.min(if size & 1 == 0 { i } else { i / 2 }, plane.wide - 1)]) }
+    }
+}
+
+/// The points of a picture in the size of the film.
+fn VcDecoder.visible(x: VcDecoder, s: Shown) -> Picture {
+    let (w, h) = (x.width, x.height)
+    let out: Vec<u8> = Vec.with_capacity(w * h + (w + 1) / 2 * ((h + 1) / 2) * 2)
+    let f = x.film
+    for p in 0..3u64 {
+        let (pw, ph) = if p == 0 { (w, h) } else { ((w + 1) / 2, (h + 1) / 2) }
+        let range = if p == 0 { f.light_range } else { f.colour_range }
+        let from = out.len()
+        for y in 0..ph {
+            if !s.kept.is_empty() && y & 1 == s.kept_field { add_line(mut out, s.kept[p], y, pw, s.size) } else {
+                add_line(mut out, s.planes[p], y, pw, s.size)
+            }
+        }
+        if s.is_small { for n in from..out.len() { out[n] = std.num.clamp((out[n].to_i64() - 128) * 2 + 128, 0, 255).to_u8() } }
+        if range > 0 { for n in from..out.len() { out[n] = std.num.clamp((((out[n].to_i64() - 128) * range + 4) >> 3) + 128, 0, 255).to_u8() } }
+    }
+    Picture { planes: out, is_laced: s.is_laced, top_first: s.top_first }
+}
+
+/// Decodes the lines of macroblocks from `top` to `bottom`, and filters them.
+fn VcDecoder.slice(mut x: VcDecoder, mut h: Head, mut b: Bits, top: u64, bottom: u64) {
+    let s = Slice { top, sizes: Sizes { level: 0, run: 0, is_wide: h.strength < 8 || !(h.strengths is .One) } }
+    let done = top
+    x.rows(mut h, mut b, mut s, bottom, mut done) catch { e => { x.trouble = e.reason } }
+    if done < bottom && x.trouble == "" { x.trouble = "a picture ends too early" }
+    if h.smooths > 0 { x.smooth(h, top, bottom) }
+    if x.film.smooths_sides {
+        if h.form is .Laced { x.filter_laced(h, top, bottom) } else if h.kind is .P || h.kind is .B && h.form is .Fields {
+            x.filter_changed(h, top, bottom)
+        } else { x.filter_all(h, top, bottom) }
+    }
+}
+
+fn VcDecoder.rows(mut x: VcDecoder, mut h: Head, mut b: Bits, mut s: Slice, bottom: u64, mut done: u64) fails { Error } {
+    for y in s.top..bottom {
+        for at in 0..x.across {
+            if h.is_whole() { x.complete(mut h, at, y, mut b, mut s)? } else if h.form is .Fields {
+                x.field_block(mut h, at, y, mut b, mut s)?
+            } else if h.form is .Laced { x.frame_block(mut h, at, y, mut b, mut s)? } else if h.kind is .P {
+                x.changed(mut h, at, y, mut b, mut s)?
+            } else { x.between(mut h, at, y, mut b, mut s)? }
+            if b.left() < 0 { fail bad("a picture ends too early") }
+        }
+        done = y + 1
+        if x.film.has_marks && !(h.kind is .B | .Bi) && y + 1 < bottom { x.mark(mut b, mut s, y + 1) }
+    }
+}
+
+/// A mark between two lines of macroblocks (8.8).
+fn VcDecoder.mark(mut x: VcDecoder, mut b: Bits, mut s: Slice, y: u64) {
+    if b.flag() { return }
+    b.at = (b.at + 7) / 8 * 8 + 16
+    b.at += if b.read(8) == 0xAB { 88 } else { 40 }
+}
+
+/// The strength of one macroblock (7.1.3.4).
+fn VcDecoder.strength(mut x: VcDecoder, h: Head, at: u64, y: u64, mut b: Bits) -> i64 fails { Error } {
+    let v = match h.strengths {
+        .One => h.strength
+        .Sides(sides) => {
+            let here = (if at == 0 { 1u64 } else { 0 }) + (if y == 0 { 2 } else { 0 }) + (if at + 1 == x.across { 4 } else { 0 }) + (if y + 1 == x.down { 8 } else { 0 })
+            if sides & here != 0 { h.other } else { h.strength }
+        }
+        .TwoKinds => if b.flag() { h.other } else { h.strength }
+        .Free => {
+            let more = b.read(3)
+            if more == 7 { b.read(5).to_i64() } else { h.strength + more.to_i64() }
+        }
+    }
+    if v < 1 || v > 31 { fail bad("the strength of a macroblock is not possible") }
+    v
+}
+
+fn Block.of(h: Head, strength: i64, guesses: bool) -> Block {
+    Block { strength, double: strength * 2 + (if strength == h.strength { h.half } else { 0 }), guesses, is_whole: h.is_whole() }
+}
+
+/// The place of the block `n` of a macroblock: the plane, and the column and the line of the block in it.
+@inline
+priv fn place(at: u64, y: u64, n: u64) -> (u64, u64, u64) { if n < 4 { (0, at * 2 + n % 2, y * 2 + n / 2) } else { (n - 3, at, y) } }
+
+/// A macroblock of a complete picture (Tables 27 and 28).
+fn VcDecoder.complete(mut x: VcDecoder, mut h: Head, at: u64, y: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    x.is_split = h.form is .Laced && h.splits.told(m, mut b)
+    if h.form is .Laced { x.splits[m] = x.is_split }
+    let told = x.whole_blocks.read(mut b)?
+    let has = told & 3
+    // Each block of light has the difference from its neighbours (Figure 34).
+    for n in 0..4u64 {
+        let (p, bx, by) = place(at, y, n)
+        let i = by * x.across * 2 + bx
+        let (left, up) = (bx > 0, by > s.top * 2)
+        let (c, a) = (left && x.coded[i - 1], up && x.coded[i - x.across * 2])
+        let corner = left && up && x.coded[i - x.across * 2 - 1]
+        let v = (if corner == a { c } else { a }) != (told >> (5 - n) & 1 == 1)
+        x.coded[i] = v
+        if v { has |= 32 >> n }
+    }
+    let guesses = if x.film.is_advanced() { h.guesses.told(m, mut b) } else { b.flag() }
+    if h.smooths == 2 && h.overlaps.is_late { h.overlaps.d[m] = b.flag() }
+    let k = Block.of(h, x.strength(h, at, y, mut b)?, guesses)
+    x.strengths[m] = k.double
+    for n in 0..6u64 { x.whole_block(h, k, at, y, n, has >> (5 - n) & 1 == 1, mut b, mut s)? }
+}
+
+/// Where the guess for a complete block comes from: the average, and the block with its edge numbers.
+fn VcDecoder.guess(x: VcDecoder, h: Head, k: Block, p: u64, bx: u64, by: u64, top: u64) -> (i32, bool, Option<u64>) {
+    let cells = x.cells[p]
+    let i = by * cells.wide + bx
+    let per: u64 = if p == 0 { 2 } else { 1 }
+    let (left, up) = (bx > 0, by > top * per)
+    let usual: i32 = if k.is_whole && !x.film.is_advanced() && h.smooths == 0 {
+        let step = step_of(k.strength)
+        ((1024 + (step >> 1)) / step).to_i32()
+    } else { 0 }
+    let is_plain = k.is_whole && !x.film.is_advanced()
+    let has_c = left && cells.whole[i - 1]
+    let has_a = up && cells.whole[i - cells.wide]
+    let has_b = left && up && cells.whole[i - cells.wide - 1]
+    let c = if has_c { x.average(p, i - 1, k) } else { usual }
+    let a = if has_a { x.average(p, i - cells.wide, k) } else { usual }
+    let corner = if has_b { x.average(p, i - cells.wide - 1, k) } else { usual }
+    let is_up = if is_plain || has_a && has_c { (corner - a).abs() > (corner - c).abs() } else { has_a }
+    if is_up { (a, true, if has_a { .Some(i - cells.wide) } else { .None }) } else {
+        (c, false, if has_c { .Some(i - 1) } else { .None })
+    }
+}
+
+/// The average of a block, in the steps of another block.
+fn VcDecoder.average(x: VcDecoder, p: u64, i: u64, k: Block) -> i32 {
+    scaled_to(x.cells[p].averages[i], step_of(x.strengths[x.mate(p, i)] >> 1), step_of(k.strength))
+}
+
+/// The difference of an average (Figure 37).
+fn VcDecoder.level(x: VcDecoder, h: Head, k: Block, p: u64, mut b: Bits) -> i32 fails { Error } {
+    let v = x.levels[h.levels * 2 + (if p == 0 { 0 } else { 1 })].read(mut b)?
+    if v == 0 { return 0 }
+    let fine: u64 = if k.strength == 1 { 2 } else if k.strength == 2 { 1 } else { 0 }
+    let size = if v == 119 { b.read(8 + fine) } else { (v << fine) + b.read(fine) - ((1 << fine) - 1) }
+    if b.flag() { -size.to_i32() } else { size.to_i32() }
+}
+
+/// Changes the numbers of a part of a block to points.
+@inline
+fn VcDecoder.turned(x: VcDecoder, mut block: [i32; 64], corner: u64, across: u64, down: u64) {
+    if x.film.is_cosine { turn_exactly(mut block, corner, across, down) } else { turn_back(mut block, corner, across, down) }
+}
+
+/// Reads a complete block and puts it in the picture.
+fn VcDecoder.whole_block(mut x: VcDecoder, h: Head, k: Block, at: u64, y: u64, n: u64, has: bool, mut b: Bits, mut s: Slice) fails { Error } {
+    let (p, bx, by) = place(at, y, n)
+    let i = by * x.cells[p].wide + bx
+    let (average, is_up, from) = x.guess(h, k, p, bx, by, s.top)
+    let block: [i32; 64] = [0; 64]
+    let (first, has_more) = (x.level(h, k, p, mut b)? + average, false)
+    if has {
+        let set = if p == 0 { [6u64, 0, 4, 2][if h.index > 8 && h.whole_runs == 0 { 3 } else { h.whole_runs }] } else {
+            1 + [6u64, 0, 4, 2][if h.index > 8 && h.changed_runs == 0 { 3 } else { h.changed_runs }]
+        }
+        let usual = if h.form is .Laced || h.form is .Fields && !k.is_whole { SCAN_8X8_LACED } else if k.is_whole { SCAN_WHOLE } else { SCAN_8X8 }
+        let turns_order = k.guesses && (if h.form is .Laced { !(from is .None) } else { k.is_whole })
+        let order = if !turns_order { usual } else if is_up { SCAN_WHOLE_ACROSS } else { SCAN_WHOLE_DOWN }
+        has_more = x.runs[set].read(mut b, mut s.sizes, order, 8, 0, 1, 1, 0, mut block)?
+    }
+    if k.guesses {
+        if from is .Some(o) {
+            let old = x.strengths[x.mate(p, o)] - 1
+            for j in 0..7u64 {
+                let v = scaled_to(x.cells[p].edges[o * 14 + j + (if is_up { 0 } else { 7 })], old, k.double - 1)
+                if v != 0 { has_more = true }
+                block[if is_up { j + 1 } else { j * 8 + 8 }] += v
+            }
+        }
+    }
+    x.cells[p].whole[i] = true
+    x.cells[p].averages[i] = first
+    x.cells[p].turns[i] = if has { 15 } else { 0 }
+    for j in 0..7u64 {
+        x.cells[p].edges[i * 14 + j] = block[j + 1]
+        x.cells[p].edges[i * 14 + 7 + j] = block[j * 8 + 8]
+    }
+    block[0] = first * step_of(k.strength).to_i32()
+    if has_more || x.film.is_cosine {
+        let (times, more) = (k.double.to_i32(), if h.is_even { 0i32 } else { k.strength.to_i32() })
+        for j in 1..64u64 { if block[j] != 0 { block[j] = block[j] * times + (if block[j] > 0 { more } else { -more }) } }
+        x.turned(mut block, 0, 8, 8)
+    } else { turn_flat(mut block) }
+    let (corner, wide) = x.spot(at, y, n)
+    if h.smooths > 0 {
+        for j in 0..8u64 { for o in 0..8u64 { x.raw[p][corner + j * wide + o] = std.num.clamp(block[j * 8 + o], -4096, 4095).to_i16() } }
+        return
+    }
+    let light: i32 = if k.is_whole && !x.film.is_advanced() { 0 } else { 128 }
+    for j in 0..8u64 {
+        for o in 0..8u64 { x.now.planes[p].d[corner + j * wide + o] = std.num.clamp(block[j * 8 + o] + light, 0, 255).to_u8() }
+    }
+}
+
+/// The macroblock of the block `i` in the plane `p`.
+@inline
+fn VcDecoder.mate(x: VcDecoder, p: u64, i: u64) -> u64 {
+    if p > 0 { i } else { i / (x.across * 2) / 2 * x.across + i % (x.across * 2) / 2 }
+}
+
+/// Reads a movement (Figure 50). The second part tells if numbers follow, and the third that the block is complete.
+fn VcDecoder.move_change(x: VcDecoder, h: Head, mut b: Bits) -> ((i64, i64), bool, bool) fails { Error } {
+    let index = x.move_codes[h.move_codes].read(mut b)? + 1
+    let has_more = index >= 37
+    if has_more { index -= 37 }
+    if index == 0 { return ((0, 0), has_more, false) }
+    if index == 36 { return ((0, 0), has_more, true) }
+    let half: u64 = if h.is_half { 1 } else { 0 }
+    let times = 1i64 << half.to_i64()
+    if index == 35 {
+        let across = b.read([9u64, 10, 12, 13][h.far] - half).to_i64()
+        let down = b.read([8u64, 9, 10, 11][h.far] - half).to_i64()
+        return ((across * times, down * times), has_more, false)
+    }
+    let across = move_part(index % 6, half, mut b)
+    ((across * times, move_part(index / 6, half, mut b) * times), has_more, false)
+}
+
+priv fn move_part(n: u64, half: u64, mut b: Bits) -> i64 {
+    let v = b.read([0u64, 2, 3, 4, 5, 8][n] - (if n == 5 { half } else { 0 }))
+    let size = (v >> 1).to_i64() + [0i64, 1, 3, 7, 15, 31][n]
+    if v & 1 == 1 { -size } else { size }
+}
+
+/// Adds a change to a guess. The sum stays in the range of the picture (8.3.5.4.1).
+@inline
+priv fn moved(h: Head, guess: (i64, i64), change: (i64, i64)) -> (i64, i64) {
+    let (w, d) = ([256i64, 512, 2048, 4096][h.far], [128i64, 256, 512, 1024][h.far])
+    (((guess.0 + change.0 + w) & (w * 2 - 1)) - w, ((guess.1 + change.1 + d) & (d * 2 - 1)) - d)
+}
+
+/// Keeps a guess so near that one point of the picture is in the block. `per` is the size of a block in quarters.
+priv fn pulled(v: i64, at: i64, low: i64, high: i64) -> i64 { if at + v < low { low - at } else if at + v > high { high - at } else { v } }
+
+/// The place of the third neighbour of a block, which is in the line of blocks above. It is -1 if there is no such block.
+fn VcDecoder.third(x: VcDecoder, at: u64, bx: u64, by: u64, n: u64) -> i64 {
+    let (c, is_last) = (bx.to_i64(), at + 1 == x.across)
+    let column = match n {
+        4 => if is_last { c - 1 } else { c + 2 }
+        0 => if at == 0 { c + 1 } else { c - 1 }
+        1 => if is_last { c - 1 } else { c + 1 }
+        2 => c + 1
+        _ => c - 1
+    }
+    if column < 0 { -1 } else { ((by - 1) * x.across * 2).to_i64() + column }
+}
+
+/// The guess for the movement of a block of light, or of a macroblock if `n` is 4 (8.3.5.3). It can read one bit.
+fn VcDecoder.move_guess(x: VcDecoder, at: u64, y: u64, n: u64, top: u64, mut b: Bits) -> (i64, i64) {
+    let w = x.across * 2
+    let (bx, by) = if n == 4 { (at * 2, y * 2) } else { (at * 2 + n % 2, y * 2 + n / 2) }
+    let i = by * w + bx
+    let (has_a, has_c) = (by > top * 2, bx > 0)
+    let a: (i64, i64) = if has_a { x.moves[i - w] } else { (0, 0) }
+    let c: (i64, i64) = if has_c { x.moves[i - 1] } else { (0, 0) }
+    let g: (i64, i64) = (0, 0)
+    if has_a {
+        let third = x.third(at, bx, by, n)
+        if third < 0 { g = a } else {
+            let o = x.moves[third.to_u64()]
+            g = (middle(a.0, o.0, c.0), middle(a.1, o.1, c.1))
+        }
+    } else if has_c { g = c }
+    let size: i64 = if n == 4 { 64 } else { 32 }
+    let (px, py) = if n == 4 { (at.to_i64() * 64, y.to_i64() * 64) } else { (bx.to_i64() * 32, by.to_i64() * 32) }
+    let out = (pulled(g.0, px, 4 - size, x.across.to_i64() * 64 - 4), pulled(g.1, py, 4 - size, x.down.to_i64() * 64 - 4))
+    if has_a && has_c {
+        let far = (out.0 - a.0).abs() + (out.1 - a.1).abs() > 32 || (out.0 - c.0).abs() + (out.1 - c.1).abs() > 32
+        if far { return if b.flag() { a } else { c } }
+    }
+    out
+}
+
+/// A macroblock of a picture that uses the one before it (Table 29).
+fn VcDecoder.changed(mut x: VcDecoder, mut h: Head, at: u64, y: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    let is_four = h.can_split && h.fours.told(m, mut b)
+    let is_skipped = h.skips.told(m, mut b)
+    let first = y * 2 * x.across * 2 + at * 2
+    let spots = [first, first + 1, first + x.across * 2, first + x.across * 2 + 1]
+    x.strengths[m] = h.strength * 2 + h.half
+    x.singles[m] = !is_four
+    for i in spots { x.cells[0].whole[i] = false; x.cells[0].turns[i] = 0 }
+    for p in 1..3u64 { x.cells[p].whole[m] = false; x.cells[p].turns[m] = 0 }
+    // A bit for each block that has numbers, and one for each complete block.
+    let (has, whole, guesses, strength) = (0u64, 0u64, false, h.strength)
+    if !is_four {
+        if is_skipped {
+            let g = x.move_guess(at, y, 4, s.top, mut b)
+            for i in spots { x.moves[i] = g }
+        } else {
+            let (change, has_more, is_whole) = x.move_change(h, mut b)?
+            let v: (i64, i64) = (0, 0)
+            if is_whole { whole = 63 } else { v = moved(h, x.move_guess(at, y, 4, s.top, mut b), change) }
+            for i in spots { x.moves[i] = v }
+            if has_more {
+                if is_whole { guesses = b.flag() }
+                has = x.changed_blocks[h.block_codes].read(mut b)?
+            }
+            if has_more || is_whole { strength = x.strength(h, at, y, mut b)? }
+            if !has_more && is_whole { guesses = b.flag() }
+        }
+    } else {
+        let told = if is_skipped { 0u64 } else { x.changed_blocks[h.block_codes].read(mut b)? }
+        has = told & 3
+        for n in 0..4u64 {
+            let (change, is_whole): ((i64, i64), bool) = ((0, 0), false)
+            if told >> (5 - n) & 1 == 1 {
+                let v = x.move_change(h, mut b)?
+                change = v.0
+                is_whole = v.2
+                if v.1 { has |= 32 >> n }
+            }
+            if is_whole { whole |= 32 >> n; x.moves[spots[n]] = (0, 0) } else {
+                let g = x.move_guess(at, y, n, s.top, mut b)
+                x.moves[spots[n]] = if told >> (5 - n) & 1 == 1 { moved(h, g, change) } else { g }
+            }
+        }
+        if count_of(whole) >= 3 { whole |= 3 }
+        if has | whole != 0 {
+            strength = x.strength(h, at, y, mut b)?
+            for n in 0..4u64 { x.cells[0].whole[spots[n]] = whole >> (5 - n) & 1 == 1 }
+            for p in 1..3u64 { x.cells[p].whole[m] = whole & 3 == 3 }
+            if whole != 0 && x.has_neighbour(at, y, whole, s.top) { guesses = b.flag() }
+        }
+    }
+    let k = Block.of(h, strength, guesses)
+    x.strengths[m] = k.double
+    if whole != 63 { x.predict(h, at, y, is_four, whole) } else { x.colour_moves[m] = (0, 0) }
+    if has | whole == 0 { return }
+    let t = x.turn(h, has & ~whole & 63 != 0, mut b)?
+    for n in 0..6u64 {
+        let here = has >> (5 - n) & 1 == 1
+        if whole >> (5 - n) & 1 == 1 { x.whole_block(h, k, at, y, n, here, mut b, mut s)? } else if here { x.changed_block(h, k, at, y, n, mut t, mut b, mut s)? }
+    }
+}
+
+@inline
+priv fn count_of(v: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..6u64 { n += v >> i & 1 }
+    n
+}
+
+/// True if one of the complete blocks has a complete block above it or on its left (Figure 58).
+fn VcDecoder.has_neighbour(x: VcDecoder, at: u64, y: u64, whole: u64, top: u64) -> bool {
+    for n in 0..6u64 {
+        if whole >> (5 - n) & 1 == 0 { continue }
+        let (p, bx, by) = place(at, y, n)
+        let i = by * x.cells[p].wide + bx
+        if bx > 0 && x.cells[p].whole[i - 1] { return true }
+        if by > top * (if p == 0 { 2 } else { 1 }) && x.cells[p].whole[i - x.cells[p].wide] { return true }
+    }
+    false
+}
+
+/// The turn for the blocks of a macroblock, before its first block.
+fn VcDecoder.turn(x: VcDecoder, h: Head, has_numbers: bool, mut b: Bits) -> Turn fails { Error } {
+    if h.turn < 4 || !has_numbers { return Turn { kind: if h.turn < 4 { h.turn } else { 0 }, is_shared: true, halves: 0, is_first: true } }
+    let v = x.turn_codes[x.rate(h)].read(mut b)?
+    Turn { kind: v & 3, is_shared: v & 4 != 0, halves: v >> 3, is_first: true }
+}
+
+/// Three groups of tables, by the strength.
+@inline
+fn VcDecoder.rate(x: VcDecoder, h: Head) -> u64 { if h.strength < 5 { 0 } else if h.strength < 13 { 1 } else { 2 } }
+
+/// Reads the numbers of a block that changes another picture, and adds them (Table 32).
+fn VcDecoder.changed_block(mut x: VcDecoder, h: Head, k: Block, at: u64, y: u64, n: u64, mut t: Turn, mut b: Bits, mut s: Slice) fails { Error } {
+    let (p, bx, by) = place(at, y, n)
+    let (kind, halves) = (t.kind, t.halves)
+    if !t.is_first {
+        halves = 0
+        if !t.is_shared {
+            let v = x.block_turns[x.rate(h)].read(mut b)?
+            kind = v & 3
+            halves = v >> 3
+        }
+    }
+    t.is_first = false
+    if (kind == 1 || kind == 2) && halves == 0 { halves = if !b.flag() { 3 } else if b.flag() { 1 } else { 2 } }
+    let quarters: u64 = match kind {
+        0 => 15
+        1 => [0u64, 12, 3, 15][halves]
+        2 => [0u64, 10, 5, 15][halves]
+        _ => x.quarters[x.rate(h)].read(mut b)?
+    }
+    let r = 1 + [6u64, 0, 4, 2][if h.index > 8 && h.changed_runs == 0 { 3 } else { h.changed_runs }]
+    let (times, more) = (k.double.to_i32(), if h.is_even { 0i32 } else { k.strength.to_i32() })
+    let block: [i32; 64] = [0; 64]
+    let (is_high, is_laced) = (x.film.is_advanced(), !(h.form is .Plain))
+    match kind {
+        0 => {
+            let has_more = x.runs[r].read(mut b, mut s.sizes, if is_laced { SCAN_8X8_LACED } else { SCAN_8X8 }, 8, 0, 0, times, more, mut block)?
+            if has_more || x.film.is_cosine { x.turned(mut block, 0, 8, 8) } else { turn_flat(mut block) }
+        }
+        1 => for part in 0..2u64 {
+            if halves >> part & 1 == 0 { continue }
+            x.runs[r].read(mut b, mut s.sizes, if is_laced { SCAN_8X4_LACED } else if is_high { SCAN_8X4_HIGH } else { SCAN_8X4 }, 8, part * 32, 0, times, more, mut block)?
+            x.turned(mut block, part * 32, 8, 4)
+        }
+        2 => for part in 0..2u64 {
+            if halves >> part & 1 == 0 { continue }
+            x.runs[r].read(mut b, mut s.sizes, if is_laced { SCAN_4X8_LACED } else if is_high { SCAN_4X8_HIGH } else { SCAN_4X8 }, 4, part * 4, 0, times, more, mut block)?
+            x.turned(mut block, part * 4, 4, 8)
+        }
+        _ => for part in 0..4u64 {
+            if quarters >> (3 - part) & 1 == 0 { continue }
+            let corner = part / 2 * 32 + part % 2 * 4
+            x.runs[r].read(mut b, mut s.sizes, if is_laced { SCAN_4X4_LACED } else { SCAN_4X4 }, 4, corner, 0, times, more, mut block)?
+            x.turned(mut block, corner, 4, 4)
+        }
+    }
+    x.cells[p].turns[by * x.cells[p].wide + bx] = (quarters | kind << 4).to_u8()
+    let (corner, wide) = x.spot(at, y, n)
+    for j in 0..8u64 {
+        for i in 0..8u64 {
+            let o = corner + j * wide + i
+            x.now.planes[p].d[o] = std.num.clamp(x.now.planes[p].d[o].to_i32() + block[j * 8 + i], 0, 255).to_u8()
+        }
+    }
+}
+
+/// The first point of a block in its plane, and the distance between its lines.
+@inline
+fn VcDecoder.spot(x: VcDecoder, at: u64, y: u64, n: u64) -> (u64, u64) {
+    let (p, bx, by) = place(at, y, n)
+    let wide = x.now.planes[p].wide
+    if x.is_split && p == 0 { ((y * 16 + n / 2) * wide + bx * 8, wide * 2) } else { (by * 8 * wide + bx * 8, wide) }
+}
+
+/// The part of a plane that has real points. The advanced profile uses the size of the film, and the others complete
+/// macroblocks. `field` is 0 for the top field, 1 for the bottom field and 2 for all lines.
+fn VcDecoder.view(x: VcDecoder, p: u64, field: u64, is_laced: bool) -> View {
+    let plane = x.now.planes[p]
+    let (w, h) = if !x.film.is_advanced() { (plane.wide, plane.high) } else if p == 0 { (x.wide, x.high) } else { ((x.wide + 1) / 2, (x.high + 1) / 2) }
+    let end = (h - 1) * plane.wide
+    if field == 2 { return View { first: 0, step: plane.wide, wide: w.to_i64(), high: h.to_i64(), above: 0, below: end, is_laced } }
+    let (high, first) = (std.num.max((h + 1 - field) / 2, 1), field * plane.wide)
+    View {
+        first, step: plane.wide * 2, wide: w.to_i64(), high: high.to_i64(), above: if is_laced { first } else { 0 },
+        below: if is_laced { first + (high - 1) * plane.wide * 2 } else { end }, is_laced: false,
+    }
+}
+
+/// The one movement of a macroblock that has four (Figure 57). `whole` has a bit for each block without a movement.
+fn VcDecoder.shared_move(x: VcDecoder, m: u64, whole: u64) -> Option<(i64, i64)> {
+    let first = m / x.across * 4 * x.across + m % x.across * 2
+    let v: Vec<(i64, i64)> = []
+    for n in 0..4u64 { if whole >> (5 - n) & 1 == 0 { v.push(x.moves[first + n / 2 * x.across * 2 + n % 2]) } }
+    match v.len() {
+        4 => .Some((middle_of_four(v[0].0, v[1].0, v[2].0, v[3].0), middle_of_four(v[0].1, v[1].1, v[2].1, v[3].1)))
+        3 => .Some((middle(v[0].0, v[1].0, v[2].0), middle(v[0].1, v[1].1, v[2].1)))
+        2 => .Some(((v[0].0 + v[1].0) / 2, (v[0].1 + v[1].1) / 2))
+        _ => .None
+    }
+}
+
+priv fn middle_of_four(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let low = std.num.min(std.num.min(a, b), std.num.min(c, d))
+    let high = std.num.max(std.num.max(a, b), std.num.max(c, d))
+    (a + b + c + d - low - high) / 2
+}
+
+/// Takes the points of a macroblock from the picture before.
+fn VcDecoder.predict(mut x: VcDecoder, h: Head, at: u64, y: u64, is_four: bool, whole: u64) {
+    let m = y * x.across + at
+    let (light, colour) = (x.view(0, 2, x.past.is_laced), x.view(1, 2, x.past.is_laced))
+    let wide = x.now.planes[0].wide
+    let is_near = !x.film.is_advanced()
+    let (w, d) = (x.across.to_i64(), x.down.to_i64())
+    let (px, py) = (at.to_i64() * 16, y.to_i64() * 16)
+    let first = y * 4 * x.across + at * 2
+    let shared: Option<(i64, i64)> = .Some(x.moves[first])
+    if is_four { shared = x.shared_move(m, whole) }
+    for n in 0..(if is_four { 4u64 } else { 1 }) {
+        if is_four && whole >> (5 - n) & 1 == 1 { continue }
+        let v = x.moves[first + n / 2 * x.across * 2 + n % 2]
+        let (bx, by) = (px + (n % 2).to_i64() * 8, py + (n / 2).to_i64() * 8)
+        if is_near { v = kept_near(v, bx, by, 16, w * 16, d * 16) }
+        let (to, size): (u64, u64) = (by.to_u64() * wide + bx.to_u64(), if is_four { 8 } else { 16 })
+        if h.is_linear { bilinear(x.past.planes[0], light, mut x.now.planes[0].d, to, wide, bx, by, v, size, h.round, mut x.patch) } else {
+            bicubic(x.past.planes[0], light, mut x.now.planes[0].d, to, wide, bx, by, v, size, h.round, mut x.patch)
+        }
+    }
+    x.colour_moves[m] = (0, 0)
+    if shared is .Some(v) {
+        let c = colour_move(v, x.film.rounds_colour)
+        let (cx, cy) = (at.to_i64() * 8, y.to_i64() * 8)
+        if is_near { c = kept_near(c, cx, cy, 8, w * 8, d * 8) }
+        x.colour_moves[m] = c
+        for p in 1..3u64 {
+            bilinear(x.past.planes[p], colour, mut x.now.planes[p].d, y * 8 * (wide / 2) + at * 8, wide / 2, cx, cy, c, 8, h.round, mut x.patch)
+        }
+    }
+}
+
+/// The movement that a picture between two others can use (8.4.5.4). The main profile pulls it near the picture (Figure 68).
+fn VcDecoder.kept_move(x: VcDecoder, at: u64, y: u64) -> (i64, i64) {
+    let m = y * x.across + at
+    let first = y * 4 * x.across + at * 2
+    let whole: u64 = 0
+    for n in 0..4u64 { if x.cells[0].whole[first + n / 2 * x.across * 2 + n % 2] { whole |= 32 >> n } }
+    let v: (i64, i64) = (0, 0)
+    if x.singles[m] { if whole == 0 { v = x.moves[first] } } else if x.shared_move(m, whole) is .Some(s) { v = s }
+    if x.film.is_advanced() { return v }
+    (kept_part(v.0, at, x.across), kept_part(v.1, y, x.down))
+}
+
+priv fn kept_part(v: i64, at: u64, count: u64) -> i64 {
+    let (place, end) = (at.to_i64() * 8 + (v >> 2), count.to_i64() * 8)
+    if place < -8 { v - (place + 8) * 4 } else if place > end { v - (place - end) * 4 } else { v }
+}
+
+/// The two movements of a macroblock that uses those of the later picture (Figure 69).
+fn VcDecoder.direct_moves(x: VcDecoder, h: Head, at: u64, y: u64) -> ((i64, i64), (i64, i64)) {
+    let v = x.old_moves[y * x.across + at]
+    let (ax, ay) = (at.to_i64() * 64, y.to_i64() * 64)
+    let (mx, my) = (x.across.to_i64() * 64 - 4, x.down.to_i64() * 64 - 4)
+    let (f, g) = (h.fraction, h.fraction - 256)
+    (
+        (pulled(h.part(v.0, f), ax, -60, mx), pulled(h.part(v.1, f), ay, -60, my)),
+        (pulled(h.part(v.0, g), ax, -60, mx), pulled(h.part(v.1, g), ay, -60, my)),
+    )
+}
+
+/// The part of a movement: `scale` of 256.
+priv fn Head.part(h: Head, v: i64, scale: i64) -> i64 { if h.is_half { 2 * ((v * scale + 255) >> 9) } else { (v * scale + 128) >> 8 } }
+
+/// The guess for a movement in a picture between two others (8.4.5.7 and 8.4.5.8).
+fn VcDecoder.guess_between(x: VcDecoder, is_back: bool, at: u64, y: u64, top: u64) -> (i64, i64) {
+    let g: (i64, i64) = (0, 0)
+    let c: (i64, i64) = if at > 0 { x.near_move(is_back, at - 1, y) } else { (0, 0) }
+    if y > top {
+        let a = x.near_move(is_back, at, y - 1)
+        if x.across == 1 { g = a } else {
+            let o = x.near_move(is_back, if at + 1 == x.across { at - 1 } else { at + 1 }, y - 1)
+            g = (middle(a.0, o.0, c.0), middle(a.1, o.1, c.1))
+        }
+    } else { g = c }
+    let (ax, ay, w, d) = (at.to_i64(), y.to_i64(), x.across.to_i64(), x.down.to_i64())
+    if x.film.is_advanced() { (pulled(g.0, ax * 64, -60, w * 64 - 4), pulled(g.1, ay * 64, -60, d * 64 - 4)) } else {
+        (pulled(g.0, ax * 32, -28, w * 32 - 4), pulled(g.1, ay * 32, -28, d * 32 - 4))
+    }
+}
+
+priv fn VcDecoder.near_move(x: VcDecoder, is_back: bool, at: u64, y: u64) -> (i64, i64) {
+    if is_back { x.back[y * x.across + at] } else { x.moves[y * 4 * x.across + at * 2] }
+}
+
+/// A macroblock of a picture between two others (Table 30).
+fn VcDecoder.between(mut x: VcDecoder, mut h: Head, at: u64, y: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    let is_direct = h.directs.told(m, mut b)
+    let is_skipped = h.skips.told(m, mut b)
+    let first = y * 4 * x.across + at * 2
+    let spots = [first, first + 1, first + x.across * 2, first + x.across * 2 + 1]
+    for i in spots { x.cells[0].whole[i] = false; x.cells[0].turns[i] = 0 }
+    for p in 1..3u64 { x.cells[p].whole[m] = false; x.cells[p].turns[m] = 0 }
+    x.strengths[m] = h.strength * 2 + h.half
+    let (change, has_more, is_whole): ((i64, i64), bool, bool) = ((0, 0), is_direct && !is_skipped, false)
+    if !is_direct && !is_skipped {
+        let v = x.move_change(h, mut b)?
+        change = v.0
+        has_more = v.1
+        is_whole = v.2
+    }
+    // 1 for the earlier picture, 2 for the later one, and 3 for both.
+    let uses: u64 = 3
+    if !is_direct && !is_whole { uses = if b.flag() { if b.flag() { 3 } else if h.is_late { 1 } else { 2 } } else if h.is_late { 2 } else { 1 } }
+    let (on, back): ((i64, i64), (i64, i64)) = ((0, 0), (0, 0))
+    if !is_whole {
+        let v = x.direct_moves(h, at, y)
+        on = v.0
+        back = v.1
+        if !is_direct {
+            let (to_past, to_next): ((i64, i64), (i64, i64)) = ((0, 0), (0, 0))
+            if uses == 1 { to_past = change } else { to_next = change }
+            if uses == 3 && has_more {
+                let second = x.move_change(h, mut b)?
+                to_past = second.0
+                has_more = second.1
+            }
+            if uses & 1 == 1 { on = moved(h, x.guess_between(false, at, y, s.top), to_past) }
+            if uses & 2 == 2 { back = moved(h, x.guess_between(true, at, y, s.top), to_next) }
+        }
+    }
+    for i in spots { x.moves[i] = on }
+    x.back[m] = back
+    if !is_whole { x.mix(h, at, y, uses, on, back) }
+    if !has_more && !is_whole { return }
+    let (has, guesses, strength) = (0u64, false, h.strength)
+    if has_more {
+        if is_whole { guesses = b.flag() }
+        has = x.changed_blocks[h.block_codes].read(mut b)?
+    }
+    strength = x.strength(h, at, y, mut b)?
+    if !has_more { guesses = b.flag() }
+    let k = Block.of(h, strength, guesses)
+    x.strengths[m] = k.double
+    let t = x.turn(h, !is_whole && has != 0, mut b)?
+    for n in 0..6u64 {
+        let here = has >> (5 - n) & 1 == 1
+        if is_whole { x.whole_block(h, k, at, y, n, here, mut b, mut s)? } else if here { x.changed_block(h, k, at, y, n, mut t, mut b, mut s)? }
+    }
+}
+
+/// Takes the points of a macroblock from the earlier picture, the later one, or the middle of both.
+fn VcDecoder.mix(mut x: VcDecoder, h: Head, at: u64, y: u64, uses: u64, on: (i64, i64), back: (i64, i64)) {
+    let (w, d) = (x.across.to_i64(), x.down.to_i64())
+    for p in 0..3u64 {
+        let size: u64 = if p == 0 { 16 } else { 8 }
+        let wide = x.now.planes[p].wide
+        let to = y * size * wide + at * size
+        let (px, py) = (at.to_i64() * size.to_i64(), y.to_i64() * size.to_i64())
+        for side in 1..3u64 {
+            if uses & side == 0 { continue }
+            let c = if side == 1 { on } else { back }
+            if !x.film.is_advanced() { c = kept_near(c, at.to_i64() * 16, y.to_i64() * 16, 16, w * 16, d * 16) }
+            if p > 0 { c = colour_move(c, x.film.rounds_colour) }
+            let view = x.view(p, 2, if side == 1 { x.past.is_laced } else { x.next.is_laced })
+            let f = Fetch { view, x: px, y: py, by: c, size, round: h.round, is_linear: h.is_linear || p > 0 }
+            if side == 1 { f.take(x.past.planes[p], mut x.now.planes[p].d, to, wide, mut x.patch) } else if uses == 2 {
+                f.take(x.next.planes[p], mut x.now.planes[p].d, to, wide, mut x.patch)
+            } else {
+                f.take(x.next.planes[p], mut x.other, 0, size, mut x.patch)
+                mix_in(mut x.now.planes[p].d, to, wide, x.other, size)
+            }
+        }
+    }
+}
+
+/// Smooths the sides between complete blocks, and puts these blocks in the picture (8.5).
+fn VcDecoder.smooth(mut x: VcDecoder, h: Head, top: u64, bottom: u64) {
+    for p in 0..3u64 {
+        let per: u64 = if p == 0 { 2 } else { 1 }
+        let (w, wide) = (x.cells[p].wide, x.now.planes[p].wide)
+        let sides: Vec<u8> = []
+        for by in top * per..bottom * per {
+            for bx in 0..w {
+                let here = x.is_smooth(h, p, bx, by)
+                let left: u8 = if here && bx > 0 && x.is_smooth(h, p, bx - 1, by) { 1 } else { 0 }
+                sides.push(left + (if here && by > top * per && x.is_smooth(h, p, bx, by - 1) { 2 } else { 0 }))
+            }
+        }
+        for way in 1..3u8 {
+            for n in 0..sides.len() {
+                if sides[n] & way == 0 || way == 2 && h.form is .Laced { continue }
+                let corner = (n / w + top * per) * 8 * wide + n % w * 8
+                if way == 1 { smooth_left(mut x.raw[p], corner, wide) } else { smooth_top(mut x.raw[p], corner, wide) }
+            }
+        }
+        for by in top * per..bottom * per {
+            for bx in 0..w {
+                if !x.cells[p].whole[by * w + bx] { continue }
+                for j in 0..8u64 {
+                    let line = (by * 8 + j) * wide + bx * 8
+                    for i in line..line + 8 { x.now.planes[p].d[i] = std.num.clamp(x.raw[p][i].to_i32() + 128, 0, 255).to_u8() }
+                }
+            }
+        }
+    }
+}
+
+priv fn VcDecoder.is_smooth(x: VcDecoder, h: Head, p: u64, bx: u64, by: u64) -> bool {
+    let i = by * x.cells[p].wide + bx
+    x.cells[p].whole[i] && (h.smooths == 1 || h.overlaps.d[x.mate(p, i)])
+}
+
+/// Filters all sides of the blocks with 8 * 8 points (8.6.1 and 8.6.3).
+fn VcDecoder.filter_all(mut x: VcDecoder, h: Head, top: u64, bottom: u64) {
+    let strength = h.strength.to_i32()
+    for p in 0..3u64 {
+        let size: u64 = if p == 0 { 16 } else { 8 }
+        let wide = x.now.planes[p].wide
+        for by in top * size / 8 + 1..bottom * size / 8 {
+            for i in 0..wide / 4 { filter_side(mut x.now.planes[p].d, by * 8 * wide + i * 4, wide, 1, strength) }
+        }
+        for y in top * size / 4..bottom * size / 4 {
+            for bx in 1..wide / 8 { filter_side(mut x.now.planes[p].d, y * 4 * wide + bx * 8, 1, wide, strength) }
+        }
+    }
+}
+
+/// Filters the sides where the picture can have a step: between blocks with numbers, with different movements, or that are
+/// complete (8.6.2).
+fn VcDecoder.filter_changed(mut x: VcDecoder, h: Head, top: u64, bottom: u64) {
+    let strength = h.strength.to_i32()
+    for p in 0..3u64 {
+        let per: u64 = if p == 0 { 2 } else { 1 }
+        let (w, wide) = (x.cells[p].wide, x.now.planes[p].wide)
+        let (from, to) = (top * per, bottom * per)
+        for by in from + 1..to {
+            for bx in 0..w {
+                let n = by * w + bx
+                let parts = if h.kind is .B { 3 } else { x.differs(p, n - w, n, n - w, true) }
+                for i in 0..2u64 { if parts >> i & 1 == 1 { filter_side(mut x.now.planes[p].d, by * 8 * wide + bx * 8 + i * 4, wide, 1, strength) } }
+            }
+        }
+        for by in from..to {
+            for bx in 0..w {
+                let t = x.cells[p].turns[by * w + bx].to_u64()
+                if t >> 4 & 1 == 0 || x.cells[p].whole[by * w + bx] { continue }
+                for i in 0..2u64 { if (t | t >> 2) >> (1 - i) & 1 == 1 { filter_side(mut x.now.planes[p].d, (by * 8 + 4) * wide + bx * 8 + i * 4, wide, 1, strength) } }
+            }
+        }
+        for by in from..to {
+            for bx in 1..w {
+                let n = by * w + bx
+                // For the block at the right bottom, the main profile looks at the numbers of the block above it.
+                let told = if p == 0 && by % 2 == 1 && bx % 2 == 1 && !x.film.is_advanced() { n - w } else { n - 1 }
+                let parts = if h.kind is .B { 3 } else { x.differs(p, n - 1, n, told, false) }
+                for i in 0..2u64 { if parts >> i & 1 == 1 { filter_side(mut x.now.planes[p].d, (by * 8 + i * 4) * wide + bx * 8, 1, wide, strength) } }
+            }
+        }
+        for by in from..to {
+            for bx in 0..w {
+                let t = x.cells[p].turns[by * w + bx].to_u64()
+                if t >> 5 & 1 == 0 || x.cells[p].whole[by * w + bx] { continue }
+                for i in 0..2u64 { if (t | t >> 1) >> (if i == 0 { 2 } else { 0 }) & 1 == 1 { filter_side(mut x.now.planes[p].d, (by * 8 + i * 4) * wide + bx * 8 + 4, 1, wide, strength) } }
+            }
+        }
+    }
+}
+
+/// Which halves of the side between two blocks need the filter: 1 for the first half, and 2 for the second. `told` is the
+/// block that has the numbers of the block `a`. The main profile has exceptions (8.6.4.1).
+fn VcDecoder.differs(x: VcDecoder, p: u64, a: u64, b: u64, told: u64, is_above: bool) -> u64 {
+    let c = x.cells[p]
+    if c.whole[a] || c.whole[b] { return 3 }
+    if (if p == 0 { x.moves[a] != x.moves[b] } else { x.colour_moves[a] != x.colour_moves[b] }) { return 3 }
+    let (s, t) = (c.turns[told].to_u64(), c.turns[b].to_u64())
+    if !x.film.is_advanced() && (s >> 4 == 3 || t >> 4 == 3 || x.cells[0].whole[0] && x.singles[x.mate(p, b)]) { return 3 }
+    if is_above {
+        (if s & 2 != 0 || t & 8 != 0 { 1 } else { 0 }) + (if s & 1 != 0 || t & 4 != 0 { 2 } else { 0 })
+    } else {
+        (if s & 4 != 0 || t & 8 != 0 { 1 } else { 0 }) + (if s & 1 != 0 || t & 2 != 0 { 2 } else { 0 })
+    }
+}

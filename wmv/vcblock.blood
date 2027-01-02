@@ -1,0 +1,168 @@
+/// The numbers of a block of VC-1, and how they become points (8.1.3, 8.3.6 and Annex A).
+namespace wmv
+
+/// A set of codes for the numbers. `most` has the largest number for each run, and `far` the longest run for each number.
+/// The numbers that end a block have their own half in both.
+struct VcRuns { codes: Codes, values: Vec<u16>, most: Vec<i32>, far: Vec<u64> }
+
+fn VcRuns.new(codes: [u32], values: [u16]) -> VcRuns {
+    let (most, far): (Vec<i32>, Vec<u64>) = (Vec.filled(128, 0), Vec.filled(512, 0))
+    for v in values {
+        let (last, run, level) = parts(v)
+        let (a, b) = (last * 64 + run, last * 256 + level.to_u64())
+        most[a] = std.num.max(most[a], level)
+        far[b] = std.num.max(far[b], run)
+    }
+    VcRuns { codes: Codes.new(codes), values: values.to_vec(), most, far }
+}
+
+/// The last flag, the zeros before the number, and the number.
+@inline
+priv fn parts(v: u16) -> (u64, u64, i32) { ((v >> 14).to_u64(), (v >> 8 & 63).to_u64(), (v & 255).to_i32()) }
+
+/// The sizes of the largest numbers. The first number of this kind in a slice gives them.
+@derive(Copy)
+struct Sizes { level: u64, run: u64, is_wide: bool }
+
+/// Reads the numbers of a block that is `across` points wide. They go to the place `corner` of `block`, which has 8 points
+/// in a line. Each number is multiplied with `times`, and gets `more` of the same sign. The result is true if there is a
+/// number that is not the first.
+fn VcRuns.read(
+    r: VcRuns, mut b: Bits, mut s: Sizes, order: [u8], across: u64, corner: u64, first: u64, times: i32, more: i32,
+    mut block: [i32; 64],
+) -> bool fails { Error } {
+    let escape = r.values.len()
+    let (at, count) = (first, order.len())
+    loop {
+        let code = r.codes.read(mut b)?
+        let (last, run, level) = (0u64, 0u64, 0i32)
+        if code < escape {
+            let v = parts(r.values[code]); last = v.0; run = v.1; level = v.2
+            if b.flag() { level = -level }
+        } else {
+            let is_larger = b.flag()
+            if is_larger || b.flag() {
+                let c = r.codes.read(mut b)?
+                if c >= escape { fail bad("an escape has an escape in it") }
+                let v = parts(r.values[c]); last = v.0; run = v.1; level = v.2
+                if is_larger { level += r.most[last * 64 + run] } else { run += r.far[last * 256 + level.to_u64()] + 1 }
+                if b.flag() { level = -level }
+            } else {
+                last = b.read(1)
+                if s.run == 0 { s.read(mut b) }
+                run = b.read(s.run)
+                let is_less = b.flag()
+                level = b.read(s.level).to_i32()
+                if is_less { level = -level }
+            }
+        }
+        at += run
+        if at >= count { fail bad("a block has too many numbers") }
+        let place = order[at].to_u64()
+        block[corner + place / across * 8 + place % across] = level * times + (if level > 0 { more } else if level < 0 { -more } else { 0 })
+        at += 1
+        if last == 1 { return at > 1 }
+        if at >= count { fail bad("a block has too many numbers") }
+    }
+}
+
+/// Tables 59 to 61.
+priv fn Sizes.read(mut s: Sizes, mut b: Bits) {
+    if s.is_wide {
+        let three = b.read(3)
+        s.level = if three > 0 { three } else { 8 + b.read(2) }
+    } else {
+        s.level = 2
+        while s.level < 8 && !b.flag() { s.level += 1 }
+    }
+    s.run = 3 + b.read(2)
+}
+
+/// The step of the average (8.1.3.3).
+fn step_of(strength: i64) -> i64 { if strength < 3 { strength * 2 } else if strength < 5 { 8 } else { strength / 2 + 6 } }
+
+/// Changes a number from one strength to another (8.1.3.9).
+@inline
+fn scaled_to(v: i32, from: i64, to: i64) -> i32 {
+    if from == to { v } else { ((v.to_i64() * from * ((262144 + to / 2) / to) + 0x20000) >> 18).to_i32() }
+}
+
+/// One line of 8 numbers becomes 8 points. `n` is the first, and `step` the distance between them.
+@inline
+priv fn eight(mut b: [i32; 64], n: u64, step: u64, half: i32, shift: i32, after: i32) {
+    let (c0, c1, c2, c3) = (b[n], b[n + step], b[n + 2 * step], b[n + 3 * step])
+    let (c4, c5, c6, c7) = (b[n + 4 * step], b[n + 5 * step], b[n + 6 * step], b[n + 7 * step])
+    let (e, f) = (12 * (c0 + c4) + half, 12 * (c0 - c4) + half)
+    let (g, h) = (16 * c2 + 6 * c6, 6 * c2 - 16 * c6)
+    let (p, q, r, s) = (e + g, f + h, f - h, e - g)
+    let t = 16 * c1 + 15 * c3 + 9 * c5 + 4 * c7
+    let u = 15 * c1 - 4 * c3 - 16 * c5 - 9 * c7
+    let v = 9 * c1 - 16 * c3 + 4 * c5 + 15 * c7
+    let w = 4 * c1 - 9 * c3 + 15 * c5 - 16 * c7
+    b[n] = (p + t) >> shift
+    b[n + step] = (q + u) >> shift
+    b[n + 2 * step] = (r + v) >> shift
+    b[n + 3 * step] = (s + w) >> shift
+    b[n + 4 * step] = (s - w + after) >> shift
+    b[n + 5 * step] = (r - v + after) >> shift
+    b[n + 6 * step] = (q - u + after) >> shift
+    b[n + 7 * step] = (p - t + after) >> shift
+}
+
+@inline
+priv fn four(mut b: [i32; 64], n: u64, step: u64, half: i32, shift: i32) {
+    let (c0, c1, c2, c3) = (b[n], b[n + step], b[n + 2 * step], b[n + 3 * step])
+    let (e, f) = (17 * (c0 + c2) + half, 17 * (c0 - c2) + half)
+    let (g, h) = (22 * c1 + 10 * c3, 10 * c1 - 22 * c3)
+    b[n] = (e + g) >> shift
+    b[n + step] = (f + h) >> shift
+    b[n + 2 * step] = (f - h) >> shift
+    b[n + 3 * step] = (e - g) >> shift
+}
+
+/// Changes the numbers of a part of a block to points, in place. First the lines, then the columns.
+fn turn_back(mut b: [i32; 64], corner: u64, across: u64, down: u64) {
+    for y in 0..down {
+        let n = corner + y * 8
+        if across == 8 { eight(mut b, n, 1, 4, 3, 0) } else { four(mut b, n, 1, 4, 3) }
+    }
+    for x in 0..across {
+        if down == 8 { eight(mut b, corner + x, 8, 64, 7, 1) } else { four(mut b, corner + x, 8, 64, 7) }
+    }
+}
+
+/// The same for a block that has only the first number: all points are equal.
+fn turn_flat(mut b: [i32; 64]) {
+    let v = (12 * ((12 * b[0] + 4) >> 3) + 64) >> 7
+    for n in 0..64u64 { b[n] = v }
+}
+
+/// The exact turn, for the films that do not use whole numbers.
+fn turn_exactly(mut b: [i32; 64], corner: u64, across: u64, down: u64) {
+    let (half, c): ([f64; 64], [f64; 8]) = ([0.0; 64], [0.0; 8])
+    for y in 0..down {
+        for n in 0..across { c[n] = b[corner + y * 8 + n].to_f64() }
+        for n in 0..across { half[y * 8 + n] = cosine_sum(c, n, across) }
+    }
+    for n in 0..across {
+        for y in 0..down { c[y] = half[y * 8 + n] }
+        for y in 0..down { b[corner + y * 8 + n] = (cosine_sum(c, y, down) + 0.5).floor().to_i32() }
+    }
+}
+
+priv fn cosine_sum(c: [f64; 8], at: u64, count: u64) -> f64 {
+    let (first, other): (f64, f64) = if count == 8 { (0.353553390593274, 0.5) } else { (0.5, 0.707106781186548) }
+    let (sum, step) = (c[0] * first, (2 * at + 1) * (8 / count))
+    for k in 1..count { sum += c[k] * other * COSINES[k * step % 32] }
+    sum
+}
+
+/// The cosine of each part of a circle that has 32 parts.
+priv const COSINES: [f64; 32] = [
+    1.0, 0.98078528040323, 0.923879532511287, 0.831469612302545, 0.707106781186548, 0.555570233019602,
+    0.38268343236509, 0.195090322016128, 0.0, -0.195090322016128, -0.38268343236509, -0.555570233019602,
+    -0.707106781186547, -0.831469612302545, -0.923879532511287, -0.98078528040323, -1.0, -0.98078528040323,
+    -0.923879532511287, -0.831469612302545, -0.707106781186548, -0.555570233019602, -0.38268343236509,
+    -0.195090322016129, 0.0, 0.195090322016128, 0.38268343236509, 0.555570233019602, 0.707106781186547,
+    0.831469612302545, 0.923879532511287, 0.98078528040323,
+]

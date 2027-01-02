@@ -1,0 +1,587 @@
+/// The headers of VC-1: of the film, of a place where a player can start, and of a picture. The numbers of the sections
+/// are those of the standard SMPTE ST 421:2013.
+namespace wmv
+
+@derive(Copy)
+pub enum Profile { Simple, Main, Advanced }
+
+/// What the headers say about all pictures that follow.
+@derive(Copy)
+struct Film {
+    profile: Profile
+    smooths_sides: bool       // LOOPFILTER
+    rounds_colour: bool       // FASTUVMC
+    moves_far: bool           // EXTENDED_MV
+    far_steps: bool           // EXTENDED_DMV
+    strengths: u64            // DQUANT
+    has_turns: bool           // VSTRANSFORM
+    overlaps: bool            // OVERLAP
+    quantizer: u64            // QUANTIZER
+    tells_between: bool       // FINTERPFLAG
+    // Only for the simple and the main profile.
+    has_sizes: bool           // MULTIRES
+    has_marks: bool           // SYNCMARKER
+    has_ranges: bool          // RANGERED
+    is_cosine: bool           // the exact turn of Windows Media 9 before the standard
+    has_between: bool         // MAXBFRAMES is not zero
+    // Only for the advanced profile.
+    repeats: bool             // PULLDOWN
+    laced: bool               // INTERLACE
+    counts: bool              // TFCNTRFLAG
+    whole_frames: bool        // PSF
+    tells_after: bool         // POSTPROCFLAG
+    buckets: u64              // HRD_NUM_LEAKY_BUCKETS
+    has_windows: bool         // PANSCAN_FLAG
+    tells_distance: bool      // REFDIST_FLAG
+    light_range: i64          // RANGE_MAPY + 9, or 0
+    colour_range: i64         // RANGE_MAPUV + 9, or 0
+}
+
+fn Film.blank(move profile: Profile) -> Film {
+    Film {
+        profile, smooths_sides: false, rounds_colour: false, moves_far: false, far_steps: false, strengths: 0,
+        has_turns: false, overlaps: false, quantizer: 0, tells_between: false, has_sizes: false, has_marks: false,
+        has_ranges: false, is_cosine: false, has_between: false, repeats: false, laced: false, counts: false, whole_frames: false,
+        tells_after: false, buckets: 0, has_windows: false, tells_distance: false, light_range: 0, colour_range: 0,
+    }
+}
+
+fn Film.is_advanced(f: Film) -> bool { f.profile is .Advanced }
+
+/// The four bytes in the header of the file (Annex J.1).
+fn Film.of_file(d: [u8]) -> Film fails { Error } {
+    if d.len() < 4 { fail bad("the header of the film is too short") }
+    let b = Bits { d: d.to_vec(), at: 0 }
+    let f = match b.read(4) {
+        0 => Film.blank(.Simple)
+        // 8 is the complex profile, which the standard does not have. It is the main profile with the exact turn.
+        4 | 8 => Film.blank(.Main)
+        _ => { fail bad("the profile of the film is not known") }
+    }
+    b.at += 8
+    f.smooths_sides = b.flag()
+    b.at += 1
+    f.has_sizes = b.flag()
+    f.is_cosine = !b.flag()
+    f.rounds_colour = b.flag()
+    f.moves_far = b.flag()
+    f.strengths = b.read(2)
+    f.has_turns = b.flag()
+    b.at += 1
+    f.overlaps = b.flag()
+    f.has_marks = b.flag()
+    f.has_ranges = b.flag()
+    f.has_between = b.read(3) != 0
+    f.quantizer = b.read(2)
+    f.tells_between = b.flag()
+    if !b.flag() { fail bad("this film is from a test version of Windows Media 9") }
+    f
+}
+
+/// How a film of the advanced profile looks. `shape` is that of one point, for example (4, 3). If its first part is 0, the second
+/// part is a number in the table of shapes that H.264 has too.
+@derive(Copy)
+pub struct Look { pub width: u64, pub height: u64, pub shape: (u64, u64) }
+
+/// The sequence header (6.1). It gives the largest size of a picture too.
+fn Film.of_sequence(mut b: Bits) -> (Film, Look) fails { Error } {
+    if b.read(2) != 3 { fail bad("the sequence is not of the advanced profile") }
+    b.at += 3
+    if b.read(2) != 1 { fail bad("the picture does not have a half of the colour points") }
+    b.at += 8
+    let f = Film.blank(.Advanced)
+    f.tells_after = b.flag()
+    let width = (b.read(12) + 1) * 2
+    let look = Look { width, height: (b.read(12) + 1) * 2, shape: (0, 1) }
+    f.repeats = b.flag()
+    f.laced = b.flag()
+    f.counts = b.flag()
+    f.tells_between = b.flag()
+    b.at += 1
+    f.whole_frames = b.flag()
+    if b.flag() {
+        b.at += 28
+        if b.flag() {
+            let shape = b.read(4)
+            if shape == 15 {
+                let across = b.read(8) + 1
+                look.shape = (across, b.read(8) + 1)
+            } else if shape > 0 && shape < 14 { look.shape = (0, shape) }
+        }
+        if b.flag() { if b.flag() { b.at += 16 } else { b.at += 12 } }
+        if b.flag() { b.at += 24 }
+    }
+    if b.flag() {
+        f.buckets = b.read(5)
+        b.at += 8 + f.buckets * 32
+    }
+    (f, look)
+}
+
+/// The entry-point header (6.2). It gives the size of the pictures, if it changes.
+fn Film.entry(mut f: Film, mut b: Bits) -> Option<(u64, u64)> {
+    b.at += 2
+    f.has_windows = b.flag()
+    f.tells_distance = b.flag()
+    f.smooths_sides = b.flag()
+    f.rounds_colour = b.flag()
+    f.moves_far = b.flag()
+    f.strengths = b.read(2)
+    f.has_turns = b.flag()
+    f.overlaps = b.flag()
+    f.quantizer = b.read(2)
+    b.at += f.buckets * 8
+    let size: Option<(u64, u64)> = .None
+    if b.flag() {
+        let wide = (b.read(12) + 1) * 2
+        size = .Some((wide, (b.read(12) + 1) * 2))
+    }
+    f.far_steps = f.moves_far && b.flag()
+    f.light_range = if b.flag() { b.read(3).to_i64() + 9 } else { 0 }
+    f.colour_range = if b.flag() { b.read(3).to_i64() + 9 } else { 0 }
+    size
+}
+
+/// One bit for each macroblock (8.7). `is_late` tells that each macroblock has its own bit.
+struct Bitmap { is_late: bool, d: Vec<bool> }
+
+fn Bitmap.blank() -> Bitmap { Bitmap { is_late: false, d: [] } }
+
+/// The bit of the macroblock `at`. It reads the bit, if that comes with the macroblock.
+@inline
+fn Bitmap.told(mut m: Bitmap, at: u64, mut b: Bits) -> bool {
+    if m.is_late { b.flag() } else { m.d[at] }
+}
+
+fn Bitmap.read(mut b: Bits, across: u64, down: u64) -> Bitmap fails { Error } {
+    let inverts = b.flag()
+    let d: Vec<bool> = Vec.filled(across * down, false)
+    let differs = false
+    if b.flag() {
+        if b.flag() { in_sixes(mut b, across, down, mut d)? } else { in_pairs(mut b, mut d) }
+    } else if b.flag() {
+        if b.flag() { for x in 0..across { in_line(mut b, x, across, down, mut d) } } else {
+            for y in 0..down { in_line(mut b, y * across, 1, across, mut d) }
+        }
+    } else if b.flag() {
+        in_pairs(mut b, mut d)
+        differs = true
+    } else if b.flag() {
+        in_sixes(mut b, across, down, mut d)?
+        differs = true
+    } else { return Bitmap { is_late: true, d } }
+    if differs {
+        for y in 0..down {
+            for x in 0..across {
+                let n = y * across + x
+                let guess = if x == 0 && y == 0 { inverts } else if y == 0 { d[n - 1] } else if x == 0 { d[n - across] } else if d[n - 1] != d[n - across] { inverts } else { d[n - 1] }
+                d[n] = d[n] != guess
+            }
+        }
+    } else if inverts { for n in 0..d.len() { d[n] = !d[n] } }
+    Bitmap { is_late: false, d }
+}
+
+/// A row or a column. The first bit tells if one of its bits is set.
+priv fn in_line(mut b: Bits, first: u64, step: u64, count: u64, mut d: Vec<bool>) {
+    if b.flag() { for n in 0..count { d[first + n * step] = b.flag() } }
+}
+
+priv fn in_pairs(mut b: Bits, mut d: Vec<bool>) {
+    let n = d.len() % 2
+    if n == 1 { d[0] = b.flag() }
+    while n < d.len() {
+        if b.flag() {
+            if b.flag() { d[n] = true; d[n + 1] = true } else if b.flag() { d[n + 1] = true } else { d[n] = true }
+        }
+        n += 2
+    }
+}
+
+priv fn in_sixes(mut b: Bits, across: u64, down: u64, mut d: Vec<bool>) fails { Error } {
+    let is_tall = down % 3 == 0 && across % 3 != 0
+    let (w, h): (u64, u64) = if is_tall { (2, 3) } else { (3, 2) }
+    let (left, top) = (across % w, down % h)
+    let y = top
+    while y < down {
+        let x = left
+        while x < across {
+            let six = six_bits(mut b)?
+            for n in 0..6u64 { d[(y + n / w) * across + x + n % w] = six >> n & 1 == 1 }
+            x += w
+        }
+        y += h
+    }
+    for x in 0..left { in_line(mut b, x, across, down, mut d) }
+    if top == 1 { in_line(mut b, left, 1, across - left, mut d) }
+}
+
+/// Table 81. The tile with more than three bits is the opposite of a tile with fewer.
+priv fn six_bits(mut b: Bits) -> u64 fails { Error } {
+    if b.flag() { return 0 }
+    let few = few_bits(mut b)
+    if few < 64 { return few }
+    // The code starts with 0001: three bits are set, or more.
+    if b.flag() {
+        if b.flag() { return 63 }
+        let many = few_bits(mut b)
+        if many < 64 { return 63 - many }
+        fail bad("a tile of bits does not exist")
+    }
+    let low = b.read(5)
+    let set: u64 = 0
+    for n in 0..5u64 { set += low >> n & 1 }
+    if set == 3 { low } else if set == 2 { low + 32 } else { fail bad("a tile of bits does not exist") }
+}
+
+/// The tiles with one or two bits. The first 0 of the code is read. The result is 64 for a longer code, 0001.
+priv fn few_bits(mut b: Bits) -> u64 {
+    let next = b.look()
+    let three = next >> 29
+    if three >= 2 { b.at += 3; return [0u64, 0, 1, 2, 4, 8, 16, 32][three] }
+    if three == 1 { b.at += 3; return 64 }
+    // The code is 0000 and four more bits.
+    b.at += 7
+    [3u64, 5, 6, 9, 10, 12, 17, 18, 20, 24, 33, 34, 36, 40, 48, 64][next >> 25 & 15]
+}
+
+@derive(Copy, Eq)
+enum PictureKind { I, P, B, Bi, Same }
+
+/// How the macroblocks of a picture get their strength (7.1.1.31).
+@derive(Copy)
+enum Strengths { One, Sides(u64), TwoKinds, Free }
+
+/// How the lines of a picture are coded: all together, together but with macroblocks that can have lines of two times, or
+/// one field after the other.
+@derive(Copy, Eq)
+enum Form { Plain, Laced, Fields }
+
+/// What the header of one picture says, or the header of one field.
+struct Head {
+    kind: PictureKind
+    form: Form
+    top_first: bool           // TFF
+    field: u64                // 0 for the top field, 1 for the bottom field
+    is_second: bool
+    later: PictureKind        // the kind of the second field
+    distance: u64             // REFDIST
+    has_two: bool             // NUMREF: each movement tells its field
+    is_same: bool             // REFFIELD: the movements use the field of the same lines
+    far_across: bool          // DMVRANGE
+    far_down: bool
+    splits: Bitmap            // FIELDTX
+    kind_codes: u64           // MBMODETAB
+    two_codes: u64            // 2MVBPTAB
+    four_codes: u64           // 4MVBPTAB
+    light_top: Option<(i64, i64)> // LUMSCALE and LUMSHIFT of each field
+    light_bottom: Option<(i64, i64)>
+    index: u64                // PQINDEX
+    strength: i64             // PQUANT
+    half: i64                 // HALFQP
+    is_even: bool             // the uniform quantizer
+    strengths: Strengths
+    other: i64                // ALTPQUANT
+    far: u64                  // MVRANGE
+    is_half: bool             // movements count half points
+    is_linear: bool           // the bilinear filter
+    can_split: bool           // Mixed-MV
+    light: Option<(i64, i64)> // LUMSCALE and LUMSHIFT
+    fours: Bitmap             // MVTYPEMB
+    skips: Bitmap             // SKIPMB
+    directs: Bitmap           // DIRECTMB, or FORWARDMB in a field
+    guesses: Bitmap           // ACPRED
+    overlaps: Bitmap          // OVERFLAGS
+    move_codes: u64           // MVTAB
+    block_codes: u64          // CBPTAB
+    turn: u64                 // TTFRM, or 4 if each macroblock tells its turn
+    changed_runs: u64         // TRANSACFRM
+    whole_runs: u64           // TRANSACFRM2, or TRANSACFRM
+    levels: u64               // TRANSDCTAB
+    round: i64                // RND
+    fraction: i64             // BFRACTION times 256
+    is_late: bool             // BFRACTION is 1/2 or more
+    is_small: bool            // RANGEREDFRM
+    size: u64                 // RESPIC
+    smooths: u64              // overlap smoothing: 0 for no block, 1 for all, 2 for the macroblocks in `overlaps`
+}
+
+fn Head.is_whole(h: Head) -> bool { h.kind is .I | .Bi }
+
+fn Head.blank() -> Head {
+    Head {
+        kind: .I, form: .Plain, top_first: true, field: 0, is_second: false, later: .I, distance: 0, has_two: false,
+        is_same: false, far_across: false, far_down: false, splits: Bitmap.blank(), kind_codes: 0, two_codes: 0,
+        four_codes: 0, light_top: .None, light_bottom: .None, index: 1, strength: 1, half: 0, is_even: true, strengths: .One, other: 1, far: 0, is_half: false,
+        is_linear: false, can_split: false, light: .None, fours: Bitmap.blank(), skips: Bitmap.blank(),
+        directs: Bitmap.blank(), guesses: Bitmap.blank(), overlaps: Bitmap.blank(), move_codes: 0, block_codes: 0,
+        turn: 4, changed_runs: 0, whole_runs: 0, levels: 0, round: 0, fraction: 128, is_late: true, is_small: false,
+        size: 0, smooths: 0,
+    }
+}
+
+/// 0, 10 or 11.
+priv fn one_of(mut b: Bits) -> u64 { if !b.flag() { 0 } else if b.flag() { 2 } else { 1 } }
+
+/// The count of 1 bits before a 0. It reads `most` bits or less.
+priv fn ones(mut b: Bits, most: u64) -> u64 {
+    let n: u64 = 0
+    while n < most && b.flag() { n += 1 }
+    n
+}
+
+priv fn zeros(mut b: Bits, most: u64) -> u64 {
+    let n: u64 = 0
+    while n < most && !b.flag() { n += 1 }
+    n
+}
+
+/// Table 40: the parts of the fractions, and 256 divided by each lower part.
+priv const UPPER: [i64; 21] = [1, 1, 2, 1, 3, 1, 2, 3, 4, 1, 5, 1, 2, 3, 4, 5, 6, 1, 3, 5, 7]
+priv const LOWER: [u64; 21] = [2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8]
+priv const PARTS: [i64; 9] = [0, 256, 128, 85, 64, 51, 43, 37, 32]
+
+/// Reads where the picture is between its neighbours. The result is false for a whole picture.
+priv fn Head.read_fraction(mut h: Head, mut b: Bits) -> bool fails { Error } {
+    let code = b.read(3)
+    if code == 7 {
+        code = b.read(4) + 7
+        if code == 22 { return false }
+        if code == 21 { fail bad("the place of a picture is not known") }
+    }
+    h.fraction = UPPER[code] * PARTS[LOWER[code]]
+    h.is_late = UPPER[code].to_u64() * 2 >= LOWER[code]
+    true
+}
+
+/// PQINDEX and the elements after it (7.1.1.6 to 7.1.1.8).
+priv fn Head.read_strength(mut h: Head, f: Film, mut b: Bits) fails { Error } {
+    h.index = b.read(5)
+    if h.index == 0 { fail bad("a picture does not have a strength") }
+    h.half = if h.index <= 8 && b.flag() { 1 } else { 0 }
+    h.strength = h.index.to_i64()
+    h.is_even = f.quantizer == 3
+    if f.quantizer == 1 { h.is_even = b.flag() }
+    if f.quantizer == 0 {
+        h.is_even = h.index <= 8
+        if h.index > 8 { h.strength = if h.index == 29 { 27 } else if h.index == 30 { 29 } else if h.index == 31 { 31 } else { h.strength - 3 } }
+    }
+}
+
+/// VOPDQUANT (Table 24). A side of the picture has a bit: 1 left, 2 top, 4 right, 8 bottom.
+priv fn Head.read_strengths(mut h: Head, f: Film, mut b: Bits) {
+    if f.strengths == 0 { return }
+    if f.strengths == 2 { h.strengths = .Sides(15) } else {
+        if !b.flag() { return }
+        h.strengths = match b.read(2) {
+            0 => .Sides(15)
+            1 => .Sides([3u64, 6, 12, 9][b.read(2)])
+            2 => .Sides(1 << b.read(2))
+            _ => if b.flag() { .TwoKinds } else { .Free }
+        }
+        if h.strengths is .Free { return }
+    }
+    let more = b.read(3)
+    h.other = if more == 7 { b.read(5).to_i64() } else { h.strength + more.to_i64() + 1 }
+}
+
+/// How the movements are written, by the code and the strength (Tables 46, 47, 49 and 50).
+priv fn Head.set_moves(mut h: Head, code: u64) {
+    let mode = if h.strength > 12 { [3u64, 0, 2, 1][code] } else { [0u64, 1, 2, 3][code] }
+    h.can_split = mode == 1
+    h.is_half = mode >= 2
+    h.is_linear = mode == 3
+}
+
+/// The elements that the changed pictures of all profiles have, from MVRANGE on.
+priv fn Head.read_changed(mut h: Head, f: Film, mut b: Bits, across: u64, down: u64) fails { Error } {
+    if h.kind is .P {
+        let code = zeros(mut b, 4)
+        if code == 3 || code == 4 {
+            // 0000 is the last mode. 0001 changes the light too.
+            if code == 3 {
+                let second = zeros(mut b, 3)
+                h.set_moves(second)
+                let scale = b.read(6).to_i64()
+                h.light = .Some((scale, b.read(6).to_i64()))
+            } else { h.set_moves(3) }
+        } else { h.set_moves(code) }
+        if h.can_split { h.fours = Bitmap.read(mut b, across, down)? }
+    } else {
+        h.is_linear = !b.flag()
+        h.is_half = h.is_linear
+        h.directs = Bitmap.read(mut b, across, down)?
+    }
+    h.skips = Bitmap.read(mut b, across, down)?
+    h.move_codes = b.read(2)
+    h.block_codes = b.read(2)
+    h.read_numbers(f, mut b)
+}
+
+/// The elements about the numbers of a changed picture, from VOPDQUANT on.
+priv fn Head.read_numbers(mut h: Head, f: Film, mut b: Bits) {
+    h.read_strengths(f, mut b)
+    h.turn = if !f.has_turns { 0 } else if b.flag() { b.read(2) } else { 4 }
+    h.changed_runs = one_of(mut b)
+    h.whole_runs = h.changed_runs
+    h.levels = b.read(1)
+}
+
+/// The header of a picture of the simple and the main profile (Tables 16, 17, 19 and 21). `round` is RND of
+/// the picture before.
+fn Head.of_main(f: Film, mut b: Bits, across: u64, down: u64, round: i64) -> Head fails { Error } {
+    let h = Head.blank()
+    if f.tells_between { b.at += 1 }
+    b.at += 2
+    h.is_small = f.has_ranges && b.flag()
+    if b.flag() { h.kind = .P } else if f.has_between && !b.flag() {
+        h.kind = if h.read_fraction(mut b)? { .B } else { .Bi }
+    }
+    if h.is_whole() { b.at += 7 }
+    h.read_strength(f, mut b)?
+    if f.moves_far { h.far = ones(mut b, 3) }
+    if f.has_sizes && (h.kind is .I | .P) { h.size = b.read(2) }
+    h.round = match h.kind { .P => 1 - round, .B => round, _ => 1 }
+    if h.is_whole() {
+        h.changed_runs = one_of(mut b)
+        h.whole_runs = one_of(mut b)
+        h.levels = b.read(1)
+    } else { h.read_changed(f, mut b, across, down)? }
+    if f.overlaps && h.strength >= 9 && !(h.kind is .B) { h.smooths = 1 }
+    h
+}
+
+/// The header of a picture of the advanced profile (Tables 18, 20, 22, 23 and 82 to 85). `rows` is the count of lines of
+/// macroblocks in one field. For two fields, the result is the header of the first one.
+fn Head.of_advanced(f: Film, mut b: Bits, across: u64, down: u64, rows: u64) -> Head fails { Error } {
+    let h = Head.blank()
+    if f.laced && b.flag() { h.form = if b.flag() { .Fields } else { .Laced } }
+    if h.form is .Fields {
+        let code = b.read(3)
+        h.kind = [PictureKind.I, .I, .P, .P, .B, .B, .Bi, .Bi][code]
+        h.later = [PictureKind.I, .P, .I, .P, .B, .Bi, .B, .Bi][code]
+    } else { h.kind = match ones(mut b, 4) { 0 => .P, 1 => .B, 2 => .I, 3 => .Bi, _ => .Same } }
+    if f.counts && !(h.kind is .Same) { b.at += 8 }
+    let windows: u64 = if f.laced && !f.whole_frames { 2 } else { 1 }
+    if f.repeats {
+        if windows == 1 { windows += b.read(2) } else {
+            h.top_first = b.flag()
+            windows += b.read(1)
+        }
+    }
+    if f.has_windows && b.flag() { b.at += windows * 64 }
+    if h.kind is .Same { return h }
+    h.round = b.read(1).to_i64()
+    if f.laced { b.at += 1 }
+    if f.tells_between && h.form is .Plain { b.at += 1 }
+    if h.form is .Fields {
+        if h.kind is .I | .P {
+            if f.tells_distance { h.distance = b.read(2); if h.distance == 3 { h.distance += ones(mut b, 13) } }
+        } else if !h.read_fraction(mut b)? { fail bad("the place of a picture is not known") }
+        h.field = if h.top_first { 0 } else { 1 }
+        h.read_field(f, mut b, across, rows)?
+        return h
+    }
+    if h.kind is .B && h.form is .Plain { if !h.read_fraction(mut b)? { fail bad("the place of a picture is not known") } }
+    h.read_strength(f, mut b)?
+    if f.tells_after { b.at += 2 }
+    if h.is_whole() {
+        if h.form is .Laced { h.splits = Bitmap.read(mut b, across, down)? }
+        h.read_whole(f, mut b, across, down)?
+        return h
+    }
+    if h.kind is .B && h.form is .Laced { if !h.read_fraction(mut b)? { fail bad("the place of a picture is not known") } }
+    if f.moves_far { h.far = ones(mut b, 3) }
+    if h.form is .Laced { h.read_laced(f, mut b, across, down)? } else { h.read_changed(f, mut b, across, down)? }
+    if f.overlaps && h.strength >= 9 && h.kind is .P { h.smooths = 1 }
+    h
+}
+
+/// The header of the second field (Table 86). `h` is that of the first one.
+fn Head.of_second(h: Head, f: Film, mut b: Bits, across: u64, rows: u64) -> Head fails { Error } {
+    let s = Head.blank()
+    s.form = .Fields
+    s.kind = h.later
+    s.later = h.later
+    s.top_first = h.top_first
+    s.field = 1 - h.field
+    s.is_second = true
+    s.distance = h.distance
+    s.round = h.round
+    s.fraction = h.fraction
+    s.is_late = h.is_late
+    s.read_field(f, mut b, across, rows)?
+    s
+}
+
+/// The elements of a complete picture, from ACPRED on.
+priv fn Head.read_whole(mut h: Head, f: Film, mut b: Bits, across: u64, down: u64) fails { Error } {
+    h.guesses = Bitmap.read(mut b, across, down)?
+    if f.overlaps {
+        h.smooths = if h.strength >= 9 { 1 } else { one_of(mut b) }
+        if h.smooths == 2 { h.overlaps = Bitmap.read(mut b, across, down)? }
+    }
+    h.changed_runs = one_of(mut b)
+    h.whole_runs = one_of(mut b)
+    h.levels = b.read(1)
+    h.read_strengths(f, mut b)
+}
+
+/// DMVRANGE (Table 97).
+priv fn Head.read_far_steps(mut h: Head, f: Film, mut b: Bits) {
+    let far = if f.far_steps { ones(mut b, 3) } else { 0 }
+    h.far_across = far == 1 || far == 3
+    h.far_down = far >= 2
+}
+
+priv fn read_light(mut b: Bits) -> Option<(i64, i64)> {
+    let scale = b.read(6).to_i64()
+    .Some((scale, b.read(6).to_i64()))
+}
+
+/// The elements of a changed interlaced frame, after MVRANGE (Tables 83 and 84).
+priv fn Head.read_laced(mut h: Head, f: Film, mut b: Bits, across: u64, down: u64) fails { Error } {
+    h.read_far_steps(f, mut b)
+    h.can_split = h.kind is .P && b.flag()
+    if b.flag() { h.light = read_light(mut b) }
+    if h.kind is .B { h.light = .None; h.directs = Bitmap.read(mut b, across, down)? }
+    h.skips = Bitmap.read(mut b, across, down)?
+    h.kind_codes = b.read(2)
+    h.move_codes = b.read(2)
+    h.block_codes = b.read(3)
+    h.two_codes = b.read(2)
+    if h.can_split || h.kind is .B { h.four_codes = b.read(2) }
+    h.read_numbers(f, mut b)
+}
+
+/// The header of one field (Tables 87 to 89).
+priv fn Head.read_field(mut h: Head, f: Film, mut b: Bits, across: u64, rows: u64) fails { Error } {
+    h.read_strength(f, mut b)?
+    if f.tells_after { b.at += 2 }
+    if h.is_whole() { h.read_whole(f, mut b, across, rows)?; return }
+    h.has_two = h.kind is .B || b.flag()
+    if !h.has_two { h.is_same = b.flag() }
+    if f.moves_far { h.far = ones(mut b, 3) }
+    h.read_far_steps(f, mut b)
+    if h.kind is .P {
+        let code = zeros(mut b, 4)
+        if code == 3 {
+            let second = zeros(mut b, 3)
+            h.set_moves(second)
+            let both = b.flag()
+            let is_bottom = !both && b.flag()
+            if is_bottom { h.light_bottom = read_light(mut b) } else { h.light_top = read_light(mut b) }
+            if both { h.light_bottom = read_light(mut b) }
+        } else { h.set_moves(if code == 4 { 3 } else { code }) }
+    } else {
+        let code = zeros(mut b, 3)
+        h.set_moves(code)
+        h.directs = Bitmap.read(mut b, across, rows)?
+    }
+    h.kind_codes = b.read(3)
+    h.move_codes = b.read(if h.has_two { 3 } else { 2 })
+    h.block_codes = b.read(3)
+    if h.can_split { h.four_codes = b.read(2) }
+    h.read_numbers(f, mut b)
+    if f.overlaps && h.strength >= 9 && h.kind is .P { h.smooths = 1 }
+}

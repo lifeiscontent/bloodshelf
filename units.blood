@@ -1,4 +1,4 @@
-/// Finds the pictures in a stream of H.264, HEVC, MPEG-1 or MPEG-2 that has only start codes between its units, and
+/// Finds the pictures in a stream of H.264, HEVC, MPEG-1, MPEG-2 or VC-1 that has only start codes between its units, and
 /// gives each picture its time.
 namespace bloodshelf
 
@@ -66,7 +66,7 @@ priv struct Units {
 }
 
 fn Units.new(codec: PictureCodec) -> Units {
-    let old = codec is .Mpeg2
+    let old = codec is .Mpeg2 | .Vc1
     let strip = Strip { is_video: true, entry: [], rate: REEL_CLOCK, lengths: !old }
     Units { codec, strip: move strip }
 }
@@ -100,15 +100,15 @@ fn Units.close_unit(mut u: Units, end: u64) {
     let .Some(at) = u.unit else { return }
     u.unit = .None
     let to = end
-    if !(u.codec is .Mpeg2) { while to > at && u.held[to - 1] == 0 { to -= 1 } }
+    if !(u.codec is .Mpeg2 | .Vc1) { while to > at && u.held[to - 1] == 0 { to -= 1 } }
     if to < at + 2 { return }
-    match u.codec { .Mpeg2 => u.old_unit(at, to), _ => u.new_unit(at, to) }
+    match u.codec { .Mpeg2 => u.old_unit(at, to), .Vc1 => u.vc_unit(at, to), _ => u.new_unit(at, to) }
 }
 
 /// Ends the stream.
 fn Units.finish(mut u: Units) {
     u.close_unit(u.held.len())
-    if u.codec is .Mpeg2 && !u.strip.runs.is_empty() { u.strip.size = u.from + u.held.len() - u.strip.runs[0].at }
+    if u.codec is .Mpeg2 | .Vc1 && !u.strip.runs.is_empty() { u.strip.size = u.from + u.held.len() - u.strip.runs[0].at }
     u.close_picture()
     u.settle_group()
     u.held = []
@@ -294,6 +294,31 @@ fn Units.old_unit(mut u: Units, at: u64, to: u64) {
     }
 }
 
+/// A unit of VC-1. A player can start where the two headers of the film come again.
+fn Units.vc_unit(mut u: Units, at: u64, to: u64) {
+    let code = u.held[at]
+    let start = u.from + at - 3
+    let opens = code >= 13 && code <= 15
+    if opens && u.open.has_slice {
+        u.strip.size = start - u.strip.runs[0].at
+        u.close_picture()
+    }
+    if u.strip.runs.is_empty() {
+        if !opens { return }
+        u.strip.runs.push(Run { from: 0, at: start })
+        u.open.from = 0
+    }
+    if opens && u.open.start == 0 { u.open.start = start }
+    if code == 14 { u.open.is_key = true }
+    if code == 13 { u.open.has_slice = true }
+    if code is 14 | 15 && !u.started {
+        if code == 15 { u.sets.clear() }
+        let bytes: Vec<u8> = [0, 0, 1]
+        bytes.push_bytes(u.held[at..to])
+        u.sets.push(move bytes)
+    }
+}
+
 fn Units.close_old(mut u: Units, o: Open, at: Option<i64>) {
     if o.structure != 3 && u.half && !u.strip.clips.is_empty() {
         // The second field of the picture before.
@@ -340,6 +365,15 @@ fn Units.entry(mut u: Units) -> Option<Vec<u8>> {
             u.strip.width = width
             u.strip.height = height
             .Some(picture_entry("hvc1", width, height, [mp4_box("hvcC", [config])]))
+        },
+        .Vc1 => {
+            let config: Vec<u8> = []
+            for s in u.sets { config.push_bytes(s) }
+            let look = wmv.vc_look(config)?
+            u.strip.width = look.width
+            u.strip.height = look.height
+            let (across, down) = if look.shape.0 > 0 { look.shape } else { SHAPES[look.shape.1] }
+            .Some(old_picture_entry("vc1", "WVC1", config, look.width, look.height, [shape_box(across, down)]))
         },
         _ => {
             let (w, h) = (u.strip.width, u.strip.height)

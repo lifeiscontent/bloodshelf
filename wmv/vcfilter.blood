@@ -1,0 +1,55 @@
+/// The two filters that VC-1 uses on a picture that is decoded: the one between complete blocks, before the points have
+/// their limits (8.5), and the one at the sides of all blocks (8.6).
+namespace wmv
+
+/// Smooths four points across a side. The remainder goes to one side for a line, and to the other side for the next.
+@inline
+priv fn smooth_four(mut d: Vec<i16>, n: u64, step: u64, is_odd: bool) {
+    let (a, b) = (d[n].to_i32(), d[n + step].to_i32())
+    let (c, e) = (d[n + 2 * step].to_i32(), d[n + 3 * step].to_i32())
+    let (r, s): (i32, i32) = if is_odd { (3, 4) } else { (4, 3) }
+    d[n] = ((7 * a + e + r) >> 3).to_i16()
+    d[n + step] = ((7 * b - a + c + e + s) >> 3).to_i16()
+    d[n + 2 * step] = ((a + b + 7 * c - e + r) >> 3).to_i16()
+    d[n + 3 * step] = ((a + 7 * e + s) >> 3).to_i16()
+}
+
+/// Smooths the left side of the block at `n`, which is its first point.
+fn smooth_left(mut d: Vec<i16>, n: u64, wide: u64) { for j in 0..8u64 { smooth_four(mut d, n + j * wide - 2, 1, j & 1 == 1) } }
+
+fn smooth_top(mut d: Vec<i16>, n: u64, wide: u64) { for i in 0..8u64 { smooth_four(mut d, n + i - 2 * wide, wide, i & 1 == 1) } }
+
+/// Filters one pair of points (Figure 82). `n` is the first point after the side, and `s` the distance across it. The
+/// result tells if the other pairs of the part need the filter.
+@inline
+priv fn filter_pair(mut d: Vec<u8>, n: u64, s: u64, strength: i32) -> bool {
+    let (p4, p5) = (d[n - s].to_i32(), d[n].to_i32())
+    let (p3, p6) = (d[n - 2 * s].to_i32(), d[n + s].to_i32())
+    let a0 = (2 * (p3 - p6) - 5 * (p4 - p5) + 4) >> 3
+    let size = if a0 < 0 { -a0 } else { a0 }
+    if size >= strength { return false }
+    let (p1, p2) = (d[n - 4 * s].to_i32(), d[n - 3 * s].to_i32())
+    let (p7, p8) = (d[n + 2 * s].to_i32(), d[n + 3 * s].to_i32())
+    let a1 = (2 * (p1 - p4) - 5 * (p2 - p3) + 4) >> 3
+    let a2 = (2 * (p5 - p8) - 5 * (p6 - p7) + 4) >> 3
+    let (b1, b2) = (if a1 < 0 { -a1 } else { a1 }, if a2 < 0 { -a2 } else { a2 })
+    let a3 = if b1 < b2 { b1 } else { b2 }
+    if a3 >= size { return false }
+    let limit = (p4 - p5) / 2
+    if limit == 0 { return false }
+    let change = 5 * ((if a0 < 0 { -a3 } else { a3 }) - a0) / 8
+    let c = if limit > 0 { std.num.clamp(change, 0, limit) } else { std.num.clamp(change, limit, 0) }
+    d[n - s] = (p4 - c).to_u8()
+    d[n] = (p5 + c).to_u8()
+    true
+}
+
+/// Filters four pairs. The third one decides for the others.
+@inline
+fn filter_side(mut d: Vec<u8>, n: u64, across: u64, along: u64, strength: i32) {
+    if filter_pair(mut d, n + 2 * along, across, strength) {
+        let _ = filter_pair(mut d, n, across, strength)
+        let _ = filter_pair(mut d, n + along, across, strength)
+        let _ = filter_pair(mut d, n + 3 * along, across, strength)
+    }
+}

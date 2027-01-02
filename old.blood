@@ -1,9 +1,10 @@
 /// Opens the pictures that Apple devices and browsers cannot play, or that only new ones can: MPEG-1, MPEG-2,
-/// MPEG-4 (DivX and Xvid), the MPEG-4 of Microsoft (DivX 3), Motion JPEG, VP8, VP9 and AV1. `convert.blood` makes H.264 from them.
+/// MPEG-4 (DivX and Xvid), the MPEG-4 of Microsoft (DivX 3), VC-1 and Windows Media 9, Motion JPEG, VP8, VP9 and AV1.
+/// `convert.blood` makes H.264 from them.
 namespace bloodshelf
 
 @derive(Copy, Eq, Show)
-pub enum PictureCodec { Avc, Hevc, Mpeg2, Mpeg4, Microsoft, Mjpeg, Vp8, Vp9, Av1 }
+pub enum PictureCodec { Avc, Hevc, Mpeg2, Mpeg4, Microsoft, Vc1, Mjpeg, Vp8, Vp9, Av1 }
 
 /// The version of the MPEG-4 of Microsoft. Most files have the last one.
 priv fn microsoft_version(tag: str) -> wmv.Old {
@@ -17,7 +18,7 @@ priv struct OldConfig { tag: str, data: Vec<u8> }
 priv fn old_picture_entry(codec: str, tag: str, config: [u8], width: u64, height: u64, extra: [Vec<u8>] = []) -> Vec<u8> {
     let boxes: Vec<Vec<u8>> = [mp4_box("bcfg", [std.bytes.of_str(tag), config.to_vec()])]
     for e in extra { boxes.push(e.clone()) }
-    picture_entry(match codec { "mpeg2" => "m2v1", "mjpeg" => "jpeg", "msmpeg4" => "MP43", _ => "mp4v" }, width, height, boxes)
+    picture_entry(match codec { "mpeg2" => "m2v1", "mjpeg" => "jpeg", "msmpeg4" => "MP43", "wmv3" => "WMV3", "vc1" => "WVC1", _ => "mp4v" }, width, height, boxes)
 }
 
 /// An MKV file can have the description of an AVI file.
@@ -39,16 +40,25 @@ pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
             // `mp4v` with a different number of its codec.
             "V_MPEG1" | "V_MPEG2" | "m2v1" | "mp2v" | "mpg1" | "mpg2" | "mp4v" => "mpeg2",
             "V_MPEG4/MS/V3" | "MP43" => "msmpeg4",
+            "WMV3" => "wmv3",
+            "WVC1" | "vc-1" => "vc1",
             "V_MJPEG" | "jpeg" | "mjpa" => "mjpeg",
             _ => "",
         }
     }
-    match name { "mpeg2" => .Some(.Mpeg2), "mpeg4" => .Some(.Mpeg4), "msmpeg4" => .Some(.Microsoft), "mjpeg" => .Some(.Mjpeg), _ => .None }
+    match name {
+        "mpeg2" => .Some(.Mpeg2),
+        "mpeg4" => .Some(.Mpeg4),
+        "msmpeg4" => .Some(.Microsoft),
+        "wmv3" | "vc1" => .Some(.Vc1),
+        "mjpeg" => .Some(.Mjpeg),
+        _ => .None,
+    }
 }
 
 /// The name of the codec for the catalogue.
 pub fn picture_codec_name(t: remux.Track) -> str {
-    match picture_codec(t) { .Some(.Mpeg2) => "mpeg2", .Some(.Mpeg4) => "mpeg4", .Some(.Microsoft) => "msmpeg4", .Some(.Mjpeg) => "mjpeg", _ => codec_label(t) }
+    match picture_codec(t) { .Some(.Mpeg2) => "mpeg2", .Some(.Mpeg4) => "mpeg4", .Some(.Microsoft) => "msmpeg4", .Some(.Vc1) => "vc1", .Some(.Mjpeg) => "mjpeg", _ => codec_label(t) }
 }
 
 /// Tells if a player can get the pictures as they are. The names of the other ones mean nothing to a player.
@@ -59,6 +69,9 @@ priv fn old_config(t: remux.Track) -> OldConfig {
     if t.sample_entry is .Some(entry) && entry.len() > 86 {
         let found: Option<Option<Mp4Box>> = try find_box(entry, 86, entry.len(), 0x62636667)
         if (found ?? .None) is .Some(b) && b.end - b.body >= 4 { return OldConfig { tag: four(entry, b.body), data: entry[b.body + 4..b.end].to_vec() } }
+        // `dvc1`: the headers of VC-1 in an MP4 file come after seven bytes with a description of them.
+        let headers: Option<Option<Mp4Box>> = try find_box(entry, 86, entry.len(), 0x64766331)
+        if (headers ?? .None) is .Some(b) && b.end - b.body > 7 { return OldConfig { tag: "WVC1", data: entry[b.body + 7..b.end].to_vec() } }
     }
     OldConfig { tag: "", data: t.codec_private.clone() }
 }
@@ -69,6 +82,7 @@ priv enum OldDecoder {
     Mpeg2 { decoder: mpeg2.Decoder, times: Vec<i64>, sorts: bool },
     Mpeg4 { decoder: mpeg4.Decoder, unpacker: mpeg4.Unpacker, times: Vec<i64> },
     Microsoft(wmv.Decoder),
+    Vc1 { decoder: wmv.VcDecoder, times: Vec<i64> },
     Mjpeg,
     Vp8(vp8dec.Decoder),
     Vp9(vp9dec.Decoder),
@@ -91,6 +105,10 @@ priv fn open_old(t: remux.Track, codec: PictureCodec) -> OldDecoder needs { std.
             .Mpeg4 { decoder: move d, unpacker: mpeg4.Unpacker.new(), times: [] }
         },
         .Microsoft => .Microsoft(wmv.Decoder.new(microsoft_version(c.tag), t.width.to_u64(), t.height.to_u64()) catch { wmv.Error { reason } => fail avc.Error { reason: reason.clone() } }),
+        .Vc1 => {
+            let d = wmv.VcDecoder.new(c.data, c.tag != "WMV3", t.width.to_u64(), t.height.to_u64()) catch { wmv.Error { reason } => fail avc.Error { reason: reason.clone() } }
+            .Vc1 { decoder: move d, times: [] }
+        },
         .Vp8 => .Vp8(vp8dec.Decoder.new()),
         .Vp9 => .Vp9(vp9dec.Decoder.new()),
         .Av1 => {
@@ -170,6 +188,12 @@ fn OldDecoder.packet(move d: OldDecoder, data: [u8], at: i64, size: (u64, u64), 
             if move planes is .Some(p) { raw.push(Shot { at, planes: even_planes(move p, size.0, size.1, 1), w: size.0 / 2 * 2, h: size.1 / 2 * 2 }) }
             .Microsoft(move m)
         },
+        .Vc1 { decoder: m, times } => {
+            let out: Option<Vec<wmv.Picture>> = try m.decode(data)
+            // A picture that did not open does not use its time.
+            if move out is .Some(all) { times.push(at); take_vc1(move all, mut times, size, mut raw) }
+            .Vc1 { decoder: move m, times }
+        },
         .Mjpeg => {
             let shot: Option<Shot> = try jpeg_shot(data, at, size.1)
             if move shot is .Some(s) { raw.push(move s) }
@@ -221,6 +245,12 @@ fn OldDecoder.finish(move d: OldDecoder, size: (u64, u64), mut raw: Vec<Shot>) -
             take_mpeg4(move out, mut times, size, mut raw)
             .Mpeg4 { decoder: move m, unpacker: move u, times }
         },
+        .Vc1 { decoder: m, times } => {
+            let out: Vec<wmv.Picture> = []
+            if m.finish() is .Some(p) { out.push(p.clone()) }
+            take_vc1(move out, mut times, size, mut raw)
+            .Vc1 { decoder: move m, times }
+        },
         other => move other,
     }
 }
@@ -247,5 +277,15 @@ priv fn take_mpeg4(move out: Vec<mpeg4.Frame>, mut times: Vec<i64>, size: (u64, 
         let at = least_time(mut times)
         if f.pixels.len() != size.0 * size.1 * 3 / 2 { continue }
         raw.push(Shot { at: at ?? f.time, planes: f.pixels.clone(), w: size.0, h: size.1 })
+    }
+}
+
+priv fn take_vc1(move out: Vec<wmv.Picture>, mut times: Vec<i64>, size: (u64, u64), mut raw: Vec<Shot>) {
+    for p in move out {
+        let .Some(at) = least_time(mut times) else { continue }
+        raw.push(Shot {
+            at, planes: even_planes(p.planes.clone(), size.0, size.1, 1), w: size.0 / 2 * 2, h: size.1 / 2 * 2, woven: p.is_laced,
+            top_first: p.top_first,
+        })
     }
 }

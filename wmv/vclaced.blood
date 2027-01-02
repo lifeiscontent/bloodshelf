@@ -1,0 +1,584 @@
+/// The interlaced pictures of VC-1 (section 10 of SMPTE ST 421:2013). A field is decoded in planes of half the height, and then
+/// its lines go to the frame. An interlaced frame is decoded in its place. Each of its macroblocks can use lines of a frame or
+/// of two fields.
+namespace wmv
+
+/// A movement. In a field, `is_far` tells that it goes to the field with the other lines.
+@derive(Copy)
+struct Way { x: i64, y: i64, is_far: bool }
+
+fn Way.none() -> Way { Way { x: 0, y: 0, is_far: false } }
+
+/// How a movement to one field becomes a movement to the other field (Tables 113 to 115). `curves_far` tells which of the two
+/// directions has two zones.
+@derive(Copy)
+struct Scales { plain: i64, near: i64, more: i64, zone_x: i64, zone_y: i64, add_x: i64, add_y: i64, curves_far: bool }
+
+priv fn Scales.of(rows: [[i64; 7]; 4], distance: i64, curves_far: bool) -> Scales {
+    let r = rows[std.num.clamp(distance, 0, 3).to_u64()]
+    Scales { plain: r[0], near: r[1], more: r[2], zone_x: r[3], zone_y: r[4], add_x: r[5], add_y: r[6], curves_far }
+}
+
+/// Table 113, for the first field.
+priv const FIRST: [[i64; 7]; 4] = [[128, 512, 219, 32, 8, 37, 10], [192, 341, 236, 48, 12, 20, 5], [213, 307, 242, 53, 13, 14, 4], [224, 293, 245, 56, 14, 11, 3]]
+
+/// Table 114, for the second field.
+priv const SECOND_FIELD: [[i64; 7]; 4] = [[128, 512, 219, 32, 8, 37, 10], [64, 1024, 204, 16, 4, 52, 13], [43, 1536, 200, 11, 3, 56, 14], [32, 2048, 198, 8, 2, 58, 15]]
+
+/// Table 115, for movements to the later picture in the first field.
+priv const LATER: [[i64; 7]; 4] = [[171, 384, 230, 43, 11, 26, 7], [205, 320, 239, 51, 13, 17, 4], [219, 299, 244, 55, 14, 12, 3], [228, 288, 246, 57, 14, 10, 3]]
+
+priv fn curved(v: i64, limit: i64, zone: i64, s: Scales, add: i64) -> i64 {
+    if v.abs() > limit { v } else if v.abs() < zone { (v * s.near) >> 8 } else if v < 0 { ((v * s.more) >> 8) - add } else { ((v * s.more) >> 8) + add }
+}
+
+priv fn Scales.curve(s: Scales, h: Head, v: Way, is_far: bool) -> Way {
+    let (w, d) = (RANGE_ACROSS[h.far], RANGE_DOWN[h.far] / 2)
+    let up: i64 = if is_far && h.field == 1 { 1 } else { 0 }
+    Way {
+        x: std.num.clamp(curved(v.x, 255, s.zone_x, s, s.add_x), -w, w - 1),
+        y: std.num.clamp(curved(v.y, 63, s.zone_y, s, s.add_y), up - d, d - 1 + up), is_far,
+    }
+}
+
+priv fn Scales.line(s: Scales, v: Way, is_far: bool) -> Way { Way { x: (v.x * s.plain) >> 8, y: (v.y * s.plain) >> 8, is_far } }
+
+/// The movement `v` as one to the field that `is_far` tells.
+priv fn Scales.turned(s: Scales, h: Head, v: Way, is_far: bool) -> Way {
+    if v.is_far == is_far || !h.has_two { v } else if is_far == s.curves_far { s.curve(h, v, is_far) } else { s.line(v, is_far) }
+}
+
+/// Table 75.
+priv const RANGE_ACROSS: [i64; 4] = [256, 512, 2048, 4096]
+
+priv const RANGE_DOWN: [i64; 4] = [128, 256, 512, 1024]
+
+@inline
+priv fn folded(v: i64, range: i64) -> i64 { ((v + range) & (range * 2 - 1)) - range }
+
+/// Changes the planes and the size between those of the frame and those of a field.
+fn VcDecoder.change_field(mut x: VcDecoder) {
+    std.mem.swap(mut x.now, mut x.half)
+    std.mem.swap(mut x.down, mut x.rows)
+    x.in_field = !x.in_field
+}
+
+/// Gets the memory that only interlaced pictures need.
+fn VcDecoder.prepare_laced(mut x: VcDecoder) {
+    if !x.ways.is_empty() { return }
+    let count = x.across * (x.down + 1)
+    x.ways = [Vec.filled(count * 4, Way.none()), Vec.filled(count * 4, Way.none())]
+    x.old_fields = [Vec.filled(count, Way.none()), Vec.filled(count, Way.none())]
+    x.kinds = Vec.filled(count, 0)
+    x.splits = Vec.filled(count, false)
+}
+
+/// Prepares for the macroblocks of one field.
+fn VcDecoder.start_field(mut x: VcDecoder, h: Head) {
+    x.prepare_laced()
+    if !x.in_field {
+        if x.rows == 0 {
+            x.rows = (x.high / 2 + 15) / 16
+            x.half = Shown.new(x.across, x.rows)
+        }
+        x.change_field()
+    }
+    x.is_split = false
+    for field in 0..2u64 {
+        let light = if field == 0 { h.light_top } else { h.light_bottom }
+        if light is .Some((scale, shift)) {
+            if h.is_second && field != h.field {
+                // The frame that a person sees keeps its light.
+                x.half.kept = x.half.planes.clone()
+                x.half.kept_field = field
+                x.half.change_light(scale, shift, field, 2)
+            } else { x.past.change_light(scale, shift, field, 2) }
+        }
+    }
+    let (on, back) = (h.distance.to_i64(), 0i64)
+    if h.kind is .B {
+        on = (h.fraction * x.old_distance.to_i64()) >> 8
+        back = std.num.max(x.old_distance.to_i64() - on - 1, 0)
+    }
+    x.scales = if h.is_second { [Scales.of(SECOND_FIELD, on, false), Scales.of(FIRST, back, false)] } else { [Scales.of(FIRST, on, false), Scales.of(LATER, back, true)] }
+}
+
+/// Puts the lines of the field in the frame, and keeps what the pictures between two others need.
+fn VcDecoder.end_field(mut x: VcDecoder, h: Head) {
+    for p in 0..3u64 {
+        let wide = x.now.planes[p].wide
+        for y in 0..x.now.planes[p].high {
+            if y * 2 + h.field >= x.half.planes[p].high { break }
+            let (from, to) = (y * wide, (y * 2 + h.field) * wide)
+            for i in 0..wide { x.half.planes[p].d[to + i] = x.now.planes[p].d[from + i] }
+        }
+    }
+    if h.kind is .B | .Bi { return }
+    for m in 0..x.across * x.down {
+        x.old_fields[h.field][m] = if h.kind is .I || x.cells[1].whole[m] { Way.none() } else { x.kept_way(h, m) }
+    }
+}
+
+/// The movement of a macroblock for the pictures between two others, in quarters (Figure 125).
+priv fn VcDecoder.kept_way(x: VcDecoder, h: Head, m: u64) -> Way {
+    let first = m / x.across * 4 * x.across + m % x.across * 2
+    let times: i64 = if h.is_half { 2 } else { 1 }
+    let v = if x.singles[m] { x.ways[0][first] } else { x.shared_way(0, first, 1) }
+    Way { x: v.x * times, y: v.y * times, is_far: v.is_far }
+}
+
+/// The one movement for four blocks. If two go to each field, it is the one to the field with the same lines.
+priv fn VcDecoder.shared_way(x: VcDecoder, side: u64, first: u64, times: i64) -> Way {
+    let low = first + x.across * 2
+    let four = [x.ways[side][first], x.ways[side][first + 1], x.ways[side][low], x.ways[side][low + 1]]
+    let count: u64 = 0
+    for v in four { if v.is_far { count += 1 } }
+    let is_far = count > 2
+    let v: Vec<Way> = []
+    for o in four { if o.is_far == is_far { v.push(Way { x: o.x * times, y: o.y * times, is_far }) } }
+    if v.len() == 4 { return Way { x: middle_of_four(v[0].x, v[1].x, v[2].x, v[3].x), y: middle_of_four(v[0].y, v[1].y, v[2].y, v[3].y), is_far } }
+    if v.len() == 3 { return Way { x: middle(v[0].x, v[1].x, v[2].x), y: middle(v[0].y, v[1].y, v[2].y), is_far } }
+    Way { x: (v[0].x + v[1].x) / 2, y: (v[0].y + v[1].y) / 2, is_far }
+}
+
+/// The change of a movement in an interlaced picture (Figures 113 and 114). The second part tells that the movement goes to the
+/// field that is less usual.
+priv fn VcDecoder.way_change(x: VcDecoder, h: Head, mut b: Bits) -> ((i64, i64), bool) fails { Error } {
+    let has_two = h.form is .Fields && h.has_two
+    let code = if has_two { x.far_moves[h.move_codes].read(mut b)? } else { x.near_moves[h.move_codes].read(mut b)? }
+    if code == (if has_two { 125 } else { 71 }) {
+        let across = b.read([9u64, 10, 12, 13][h.far]).to_i64()
+        let down = b.read([8u64, 9, 10, 11][h.far]).to_i64()
+        if !has_two { return ((across, down), false) }
+        return ((across, (down + (down & 1)) >> 1), down & 1 == 1)
+    }
+    let across = laced_part((code + 1) % 9, h.far_across, mut b)
+    let n = (code + 1) / 9
+    if !has_two { return ((across, laced_part(n, h.far_down, mut b)), false) }
+    ((across, laced_part(n / 2, h.far_down, mut b)), n & 1 == 1)
+}
+
+@inline
+priv fn laced_part(n: u64, is_far: bool, mut b: Bits) -> i64 {
+    if n == 0 { return 0 }
+    let v = b.read(if is_far { n + 1 } else { n })
+    let size = (v >> 1).to_i64() + (if is_far { (1i64 << n.to_i64()) - 1 } else { 1i64 << (n.to_i64() - 1) })
+    if v & 1 == 1 { -size } else { size }
+}
+
+/// A movement in a field: the guess from the blocks around it, and the change (Figures 117 to 121). `n` is the block, or 4 for the
+/// macroblock.
+priv fn VcDecoder.field_way(x: VcDecoder, h: Head, side: u64, at: u64, y: u64, n: u64, change: ((i64, i64), bool), top: u64, mut b: Bits) -> Way {
+    let w = x.across * 2
+    let (bx, by) = if n == 4 { (at * 2, y * 2) } else { (at * 2 + n % 2, y * 2 + n / 2) }
+    let i = by * w + bx
+    let (near, far): ([Way; 3], [Way; 3]) = ([Way.none(); 3], [Way.none(); 3])
+    let (count, far_count, used) = (0u64, 0u64, [false; 3])
+    for k in 0..3u64 {
+        let from: i64 = match k {
+            0 => if by > top * 2 { (i - w).to_i64() } else { -1 }
+            1 => if by == top * 2 { -1 } else if n == 4 && at > 0 && at + 1 == x.across { (i - w - 2).to_i64() } else { x.third(at, bx, by, n) }
+            _ => if bx > 0 { i.to_i64() - 1 } else { -1 }
+        }
+        if from < 0 { continue }
+        if x.cells[0].whole[from.to_u64()] { continue }
+        let v = x.ways[side][from.to_u64()]
+        used[k] = true
+        count += 1
+        if v.is_far { far_count += 1 }
+        near[k] = x.scales[side].turned(h, v, false)
+        far[k] = x.scales[side].turned(h, v, true)
+    }
+    let is_far = if h.has_two { (far_count * 2 >= count) != change.1 } else { !h.is_same }
+    let all = if is_far { far } else { near }
+    let g: (i64, i64) = (0, 0)
+    if count > 1 { g = (middle(all[0].x, all[1].x, all[2].x), middle(all[0].y, all[1].y, all[2].y)) } else {
+        for k in 0..3u64 { if used[k] { g = (all[k].x, all[k].y) } }
+    }
+    if h.kind is .P && used[0] && used[2] {
+        let limit: i64 = if h.is_half { 16 } else { 32 }
+        if (g.0 - all[0].x).abs() + (g.1 - all[0].y).abs() > limit || (g.0 - all[2].x).abs() + (g.1 - all[2].y).abs() > limit {
+            let k: u64 = if b.flag() { 0 } else { 2 }
+            g = (all[k].x, all[k].y)
+        }
+    }
+    let down = if h.has_two { RANGE_DOWN[h.far] / 2 } else { RANGE_DOWN[h.far] }
+    let up: i64 = if is_far && h.field == 1 { 1 } else { 0 }
+    Way { x: folded(g.0 + change.0 .0, RANGE_ACROSS[h.far]), y: folded(g.1 + change.0 .1 - up, down) + up, is_far }
+}
+
+/// The four blocks of light of a macroblock.
+@inline
+priv fn VcDecoder.spots(x: VcDecoder, at: u64, y: u64) -> [u64; 4] {
+    let first = y * 4 * x.across + at * 2
+    [first, first + 1, first + x.across * 2, first + x.across * 2 + 1]
+}
+
+/// Forgets what the macroblock had in the picture before.
+priv fn VcDecoder.clear_block(mut x: VcDecoder, h: Head, at: u64, y: u64) {
+    let m = y * x.across + at
+    for i in x.spots(at, y) { x.cells[0].whole[i] = false; x.cells[0].turns[i] = 0 }
+    for p in 1..3u64 { x.cells[p].whole[m] = false; x.cells[p].turns[m] = 0 }
+    x.strengths[m] = h.strength * 2 + h.half
+    x.singles[m] = true
+}
+
+/// A complete macroblock in a changed interlaced picture.
+priv fn VcDecoder.laced_whole(mut x: VcDecoder, h: Head, k: Block, at: u64, y: u64, has: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    for i in x.spots(at, y) {
+        x.ways[0][i] = Way.none()
+        x.ways[1][i] = Way.none()
+        x.moves[i] = (0, 0)
+    }
+    x.colour_moves[m] = (0, 0)
+    x.strengths[m] = k.double
+    for n in 0..6u64 { x.whole_block(h, k, at, y, n, has >> (5 - n) & 1 == 1, mut b, mut s)? }
+}
+
+/// The blocks with numbers of a changed macroblock.
+priv fn VcDecoder.laced_changes(mut x: VcDecoder, h: Head, at: u64, y: u64, has: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    if has == 0 { return }
+    let k = Block.of(h, x.strength(h, at, y, mut b)?, false)
+    x.strengths[y * x.across + at] = k.double
+    let t = x.turn(h, true, mut b)?
+    for n in 0..6u64 { if has >> (5 - n) & 1 == 1 { x.changed_block(h, k, at, y, n, mut t, mut b, mut s)? } }
+}
+
+/// A macroblock of a changed field (Tables 94 and 95).
+fn VcDecoder.field_block(mut x: VcDecoder, mut h: Head, at: u64, y: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    x.clear_block(h, at, y)
+    let kind = if h.can_split { x.mixed_kinds[h.kind_codes].read(mut b)? } else { x.single_kinds[h.kind_codes].read(mut b)? }
+    if kind < 2 {
+        let strength = x.strength(h, at, y, mut b)?
+        let k = Block.of(h, strength, b.flag())
+        let told = if kind == 1 { x.laced_blocks[h.block_codes].read(mut b)? } else { 0 }
+        x.laced_whole(h, k, at, y, told, mut b, mut s)?
+        return
+    }
+    let is_four = kind > 5
+    // 1 for the earlier picture, 2 for the later one, and 3 for both.
+    let (uses, is_direct, has_second): (u64, bool, bool) = (1, false, false)
+    if h.kind is .B && !h.directs.told(m, mut b) {
+        uses = 2
+        if !is_four && b.flag() {
+            uses = 3
+            if b.flag() { has_second = b.flag() } else { is_direct = true }
+        }
+    }
+    let side: u64 = if uses == 2 { 1 } else { 0 }
+    let none: ((i64, i64), bool) = ((0, 0), false)
+    if is_four {
+        x.singles[m] = false
+        let told = x.four_codes[h.four_codes].read(mut b)?
+        for n in 0..4u64 {
+            let change = if told >> (3 - n) & 1 == 1 { x.way_change(h, mut b)? } else { none }
+            x.ways[side][x.spots(at, y)[n]] = x.field_way(h, side, at, y, n, change, s.top, mut b)
+        }
+        if h.kind is .B { x.set_way(1 - side, at, y, x.field_way(h, 1 - side, at, y, 4, none, s.top, mut b)) }
+    } else if is_direct {
+        let old = x.old_fields[h.field][m]
+        x.set_way(0, at, y, h.direct_way(old, h.fraction))
+        x.set_way(1, at, y, h.direct_way(old, h.fraction - 256))
+    } else {
+        let change = if kind & 1 == 1 { x.way_change(h, mut b)? } else { none }
+        let first = x.field_way(h, side, at, y, 4, change, s.top, mut b)
+        if h.kind is .B {
+            let second = if has_second { x.way_change(h, mut b)? } else { none }
+            let other = x.field_way(h, 1 - side, at, y, 4, second, s.top, mut b)
+            x.set_way(1 - side, at, y, other)
+        }
+        x.set_way(side, at, y, first)
+    }
+    if uses & 1 == 1 { x.take_field(h, 0, at, y, is_four, false) }
+    if uses & 2 == 2 { x.take_field(h, 1, at, y, is_four, uses == 3) }
+    let told = if kind == 4 || kind == 5 || kind == 7 { x.laced_blocks[h.block_codes].read(mut b)? } else { 0 }
+    x.laced_changes(h, at, y, told, mut b, mut s)?
+}
+
+priv fn VcDecoder.set_way(mut x: VcDecoder, side: u64, at: u64, y: u64, v: Way) { for i in x.spots(at, y) { x.ways[side][i] = v } }
+
+/// A part of the movement of the later picture (Figure 126). `v` counts quarters.
+priv fn Head.direct_way(h: Head, v: Way, scale: i64) -> Way {
+    if h.is_half { Way { x: (v.x * scale + 255) >> 9, y: (v.y * scale + 255) >> 9, is_far: v.is_far } } else {
+        Way { x: (v.x * scale + 128) >> 8, y: (v.y * scale + 128) >> 8, is_far: v.is_far }
+    }
+}
+
+/// Takes the points of a macroblock from a field of the earlier picture (`side` 0) or the later one.
+priv fn VcDecoder.take_field(mut x: VcDecoder, h: Head, side: u64, at: u64, y: u64, is_four: bool, is_mixed: bool) {
+    let m = y * x.across + at
+    let spots = x.spots(at, y)
+    let times: i64 = if h.is_half { 2 } else { 1 }
+    // A movement of 0 to the other field goes to a place between two of its lines.
+    let between: i64 = if h.field == 1 { 2 } else { -2 }
+    let wide = x.now.planes[0].wide
+    for n in 0..(if is_four { 4u64 } else { 1 }) {
+        let v = x.ways[side][spots[n]]
+        let (px, py) = (at * 16 + n % 2 * 8, y * 16 + n / 2 * 8)
+        let move_by = (v.x * times, v.y * times + (if v.is_far { between } else { 0 }))
+        x.take(h, side, if v.is_far { 1 - h.field } else { h.field }, 0, (px.to_i64(), py.to_i64()), move_by, if is_four { 8 } else { 16 }, (py * wide + px, wide), is_mixed)
+    }
+    let v = x.ways[side][spots[0]]
+    let one = if is_four { x.shared_way(side, spots[0], times) } else { Way { x: v.x * times, y: v.y * times, is_far: v.is_far } }
+    let c = colour_move((one.x, one.y), x.film.rounds_colour)
+    if side == 0 {
+        // The filter compares the movements of blocks. Two that go to different fields are different.
+        for i in spots { let o = x.ways[0][i]; x.moves[i] = (o.x, o.y + (if o.is_far { 0x10000 } else { 0 })) }
+        x.colour_moves[m] = (c.0, c.1 + (if one.is_far { 0x10000 } else { 0 }))
+    }
+    if one.is_far { c.1 += between }
+    for p in 1..3u64 {
+        x.take(h, side, if one.is_far { 1 - h.field } else { h.field }, p, ((at * 8).to_i64(), (y * 8).to_i64()), c, 8, (y * 8 * (wide / 2) + at * 8, wide / 2), is_mixed)
+    }
+}
+
+/// Takes `size` * `size` points from a place in a field (0 or 1) or in all lines (2) of another picture. `to` is the first point and the
+/// distance between lines. `is_mixed` makes the middle with the points that are there.
+priv fn VcDecoder.take(
+    mut x: VcDecoder, h: Head, side: u64, field: u64, p: u64, place: (i64, i64), m: (i64, i64), size: u64, to: (u64, u64),
+    is_mixed: bool,
+) {
+    // The second field can use the first one, which is in the same frame.
+    let is_own = x.in_field && h.is_second && side == 0 && field != h.field
+    let is_laced = is_own || (if side == 0 { x.past.is_laced } else { x.next.is_laced })
+    let v = x.view(p, field, is_laced)
+    let f = Fetch { view: v, x: place.0, y: place.1, by: m, size, round: h.round, is_linear: h.is_linear || p > 0 }
+    if is_mixed {
+        if is_own { f.take(x.half.planes[p], mut x.other, 0, size, mut x.patch) } else if side == 0 {
+            f.take(x.past.planes[p], mut x.other, 0, size, mut x.patch)
+        } else { f.take(x.next.planes[p], mut x.other, 0, size, mut x.patch) }
+        mix_in(mut x.now.planes[p].d, to.0, to.1, x.other, size)
+    } else if is_own { f.take(x.half.planes[p], mut x.now.planes[p].d, to.0, to.1, mut x.patch) } else if side == 0 {
+        f.take(x.past.planes[p], mut x.now.planes[p].d, to.0, to.1, mut x.patch)
+    } else { f.take(x.next.planes[p], mut x.now.planes[p].d, to.0, to.1, mut x.patch) }
+}
+
+/// A macroblock of a changed interlaced frame (Tables 91 and 92).
+fn VcDecoder.frame_block(mut x: VcDecoder, mut h: Head, at: u64, y: u64, mut b: Bits, mut s: Slice) fails { Error } {
+    let m = y * x.across + at
+    x.clear_block(h, at, y)
+    x.is_split = false
+    x.splits[m] = false
+    x.kinds[m] = 0
+    let is_skipped = h.skips.told(m, mut b)
+    let code: u64 = if is_skipped { 15 } else { x.frame_kinds[h.kind_codes + (if h.can_split { 0 } else { 4 })].read(mut b)? }
+    if code == 14 {
+        x.is_split = b.flag()
+        x.splits[m] = x.is_split
+        let told = if b.flag() { x.laced_blocks[h.block_codes].read(mut b)? } else { 0 }
+        let guesses = b.flag()
+        let k = Block.of(h, x.strength(h, at, y, mut b)?, guesses)
+        x.laced_whole(h, k, at, y, told, mut b, mut s)?
+        return
+    }
+    // 0 for one movement, 1 for one of each field, 2 for four, and 3 for two of each field.
+    let kind = if code < 5 || is_skipped { 0u64 } else { (code - 2) / 3 }
+    // 0 for blocks with the lines of the frame, 1 for those of a field, and 2 for no blocks.
+    let blocks = if is_skipped { 2u64 } else if code < 5 { code % 3 } else { (code - 2) % 3 }
+    x.kinds[m] = kind.to_u8()
+    x.is_split = blocks == 1 || blocks == 2 && kind & 1 == 1
+    x.splits[m] = x.is_split
+    let (uses, is_direct, is_switched): (u64, bool, bool) = (1, false, false)
+    if h.kind is .B {
+        is_direct = h.directs.told(m, mut b)
+        uses = if is_direct { 3 } else if b.flag() { if b.flag() { 3 } else if h.is_late { 1 } else { 2 } } else if h.is_late { 2 } else { 1 }
+        if kind == 1 && uses < 3 { is_switched = b.flag() }
+    }
+    let has = if blocks < 2 { x.laced_blocks[h.block_codes].read(mut b)? } else { 0 }
+    let side: u64 = if uses == 2 { 1 } else { 0 }
+    let none: (i64, i64) = (0, 0)
+    if is_direct {
+        let old = [x.old_moves[m], if kind == 1 { x.old_low[m] } else { x.old_moves[m] }]
+        for n in 0..4u64 {
+            let v = Way { x: old[n / 2].0, y: old[n / 2].1, is_far: false }
+            let i = x.spots(at, y)[n]
+            x.ways[0][i] = h.direct_way(v, h.fraction)
+            x.ways[1][i] = h.direct_way(v, h.fraction - 256)
+        }
+    } else if uses == 3 {
+        let count: u64 = if kind == 0 { 2 } else { 4 }
+        let told = if is_skipped { 0 } else if kind == 0 { x.two_codes[h.two_codes].read(mut b)? } else { x.four_codes[h.four_codes].read(mut b)? }
+        for n in 0..count {
+            let change = if told >> (count - 1 - n) & 1 == 1 { x.way_change(h, mut b)?.0 } else { none }
+            x.frame_way(h, n % 2, at, y, if kind == 0 { 4 } else { n / 2 * 2 }, change, s.top)
+        }
+    } else if kind == 0 {
+        let change = if code < 3 { x.way_change(h, mut b)?.0 } else { none }
+        x.frame_way(h, side, at, y, 4, change, s.top)
+        if h.kind is .B { x.fill_ways(1 - side, at, y, s.top) }
+    } else if kind == 1 {
+        let told = x.two_codes[h.two_codes].read(mut b)?
+        for n in 0..2u64 {
+            let change = if told >> (1 - n) & 1 == 1 { x.way_change(h, mut b)?.0 } else { none }
+            x.frame_way(h, if n == 1 && is_switched { 1 - side } else { side }, at, y, n * 2, change, s.top)
+        }
+        if is_switched {
+            // Each picture has one movement now. It counts for both fields.
+            let spots = x.spots(at, y)
+            for n in 0..2u64 { x.ways[side][spots[2 + n]] = x.ways[side][spots[0]]; x.ways[1 - side][spots[n]] = x.ways[1 - side][spots[2]] }
+        } else if h.kind is .B { x.fill_ways(1 - side, at, y, s.top) }
+    } else {
+        let told = x.four_codes[h.four_codes].read(mut b)?
+        for n in 0..4u64 {
+            let change = if told >> (3 - n) & 1 == 1 { x.way_change(h, mut b)?.0 } else { none }
+            x.frame_way(h, side, at, y, n, change, s.top)
+        }
+    }
+    if is_switched { x.take_frame(h, side, at, y, 1, false); x.take_frame(h, 1 - side, at, y, 2, false) } else {
+        if uses & 1 == 1 { x.take_frame(h, 0, at, y, 3, false) }
+        if uses & 2 == 2 { x.take_frame(h, 1, at, y, 3, uses == 3) }
+    }
+    x.laced_changes(h, at, y, has, mut b, mut s)?
+}
+
+/// Guesses the movements to the picture that the macroblock does not use. The macroblocks after it need them (10.8.6.7.1).
+priv fn VcDecoder.fill_ways(mut x: VcDecoder, side: u64, at: u64, y: u64, top: u64) {
+    let m = y * x.across + at
+    let kind = x.kinds[m]
+    let spots = x.spots(at, y)
+    let (high, low) = (x.frame_guess(side, at, y, 0, 1, top), x.frame_guess(side, at, y, 2, 1, top))
+    for n in 0..4u64 { x.ways[side][spots[n]] = if n < 2 || kind == 0 { high } else { low } }
+}
+
+/// Sets a movement of an interlaced frame. `n` is the block, 4 for the macroblock, or 0 and 2 for the two fields.
+priv fn VcDecoder.frame_way(mut x: VcDecoder, h: Head, side: u64, at: u64, y: u64, n: u64, change: (i64, i64), top: u64) {
+    let kind = x.kinds[y * x.across + at].to_u64()
+    let g = x.frame_guess(side, at, y, n, kind, top)
+    let v = Way { x: folded(g.x + change.0, RANGE_ACROSS[h.far]), y: folded(g.y + change.1, RANGE_DOWN[h.far]), is_far: false }
+    let spots = x.spots(at, y)
+    if n == 4 { x.set_way(side, at, y, v) } else {
+        x.ways[side][spots[n]] = v
+        if kind == 1 { x.ways[side][spots[n + 1]] = v }
+    }
+}
+
+/// The guess for a movement of an interlaced frame (Figures 134 to 147).
+priv fn VcDecoder.frame_guess(x: VcDecoder, side: u64, at: u64, y: u64, n: u64, kind: u64, top: u64) -> Way {
+    let (c, r) = if n == 4 { (0u64, 0u64) } else { (n % 2, n / 2) }
+    let is_field = kind & 1 == 1
+    let own = x.spots(at, y)
+    let all: Vec<Way> = []
+    if c == 1 { all.push(x.ways[side][own[r * 2]]) } else if at > 0 { x.neighbour(side, at - 1, y, 1, r, is_field, true, mut all) }
+    if r == 1 && !is_field {
+        all.push(x.ways[side][own[0]])
+        all.push(x.ways[side][own[1]])
+    } else if y > top {
+        x.neighbour(side, at, y - 1, c, r, is_field, false, mut all)
+        if at + 1 < x.across { x.neighbour(side, at + 1, y - 1, 0, r, is_field, false, mut all) } else if at > 0 {
+            x.neighbour(side, at - 1, y - 1, 1, r, is_field, false, mut all)
+        }
+    }
+    let count = all.len()
+    if count == 0 { return Way.none() }
+    if count == 1 { return all[0] }
+    if !is_field {
+        let last = if count > 2 { all[2] } else { Way.none() }
+        return Way { x: middle(all[0].x, all[1].x, last.x), y: middle(all[0].y, all[1].y, last.y), is_far: false }
+    }
+    // A movement of an odd count of lines goes to the other field.
+    let far: u64 = 0
+    for v in all { if v.y & 4 != 0 { far += 1 } }
+    if count == 3 && (far == 0 || far == 3) { return Way { x: middle(all[0].x, all[1].x, all[2].x), y: middle(all[0].y, all[1].y, all[2].y), is_far: false } }
+    let wants_far = far * 2 > count
+    for v in all { if (v.y & 4 != 0) == wants_far { return v } }
+    all[0]
+}
+
+/// Adds the movement of another macroblock. `c` is its side that is near: 0 for its left half, and 1 for its right half. `r` is 0 for the
+/// top half or field of this macroblock.
+priv fn VcDecoder.neighbour(x: VcDecoder, side: u64, at: u64, y: u64, c: u64, r: u64, is_field: bool, is_left: bool, mut all: Vec<Way>) {
+    let m = y * x.across + at
+    if x.cells[1].whole[m] { return }
+    let spots = x.spots(at, y)
+    let (high, low) = (x.ways[side][spots[c]], x.ways[side][spots[2 + c]])
+    if x.kinds[m] & 1 == 1 {
+        all.push(if !is_field { Way { x: (high.x + low.x + 1) >> 1, y: (high.y + low.y + 1) >> 1, is_far: false } } else if r == 0 { high } else { low })
+    } else { all.push(if is_left && r == 0 { high } else { low }) }
+}
+
+/// The colours of a movement of one field move by these parts of a line (Figure 148).
+priv const FIELD_PARTS: [i64; 16] = [0, 0, 1, 2, 4, 4, 5, 6, 2, 2, 3, 8, 6, 6, 7, 12]
+
+/// Takes the points of a macroblock for an interlaced frame. `fields` is 1 for the top field, 2 for the bottom field, and 3 for both.
+priv fn VcDecoder.take_frame(mut x: VcDecoder, h: Head, side: u64, at: u64, y: u64, fields: u64, is_mixed: bool) {
+    let m = y * x.across + at
+    let kind = x.kinds[m]
+    let spots = x.spots(at, y)
+    for p in 0..3u64 {
+        let size: u64 = if p == 0 { 16 } else { 8 }
+        let wide = x.now.planes[p].wide
+        let (px, py) = (at * size, y * size)
+        if kind == 0 {
+            let v = x.ways[side][spots[0]]
+            let c = if p == 0 { (v.x, v.y) } else { colour_move((v.x, v.y), false) }
+            x.take(h, side, 2, p, (px.to_i64(), py.to_i64()), c, size, (py * wide + px, wide), is_mixed)
+            continue
+        }
+        let half = size / 2
+        for n in 0..4u64 {
+            let v = x.ways[side][spots[n]]
+            let (left, r) = (px + n % 2 * half, n / 2)
+            if kind == 2 {
+                let c = if p == 0 { (v.x, v.y) } else { colour_move((v.x, v.y), false) }
+                x.take(h, side, 2, p, (left.to_i64(), (py + r * half).to_i64()), c, half, ((py + r * half) * wide + left, wide), is_mixed)
+                continue
+            }
+            if fields >> r & 1 == 0 { continue }
+            let down = if p == 0 { v.y } else { (v.y >> 4) * 8 + FIELD_PARTS[(v.y & 15).to_u64()] }
+            let across = if p == 0 { v.x } else { colour_move((v.x, 0), false).0 }
+            // The line in the frame tells the field. The fraction counts between the lines of this field.
+            let line = (py + r).to_i64() + (down >> 2)
+            x.take(h, side, (line & 1).to_u64(), p, (left.to_i64(), line >> 1), (across, down & 3), half, ((py + r) * wide + left, wide * 2), is_mixed)
+        }
+    }
+}
+
+/// Filters an interlaced frame. Each filter uses the lines of one field (Figures 152 to 156).
+fn VcDecoder.filter_laced(mut x: VcDecoder, h: Head, top: u64, bottom: u64) {
+    let strength = h.strength.to_i32()
+    for y in top..bottom {
+        for at in 0..x.across {
+            let is_split = x.splits[y * x.across + at]
+            let (is_first, is_last) = (y == top, y + 1 == bottom)
+            for n in 0..6u64 {
+                let (p, bx, by) = place(at, y, n)
+                let wide = x.now.planes[p].wide
+                let is_cut = x.cells[p].turns[by * x.cells[p].wide + bx] >> 4 & 1 == 1
+                let r = n / 2
+                if p == 0 && is_split {
+                    let corner = (y * 16 + 8 + r) * wide + bx * 8
+                    if is_cut { x.filter_lines(p, corner, wide, strength) }
+                    if !is_last { x.filter_lines(p, corner + 8 * wide, wide, strength) }
+                    continue
+                }
+                let can_cut = if p > 0 { !is_first && !is_last } else if r == 0 { !is_first } else { !is_last }
+                let corner = by * 8 * wide + bx * 8
+                for f in 0..2u64 { if is_cut && can_cut { x.filter_lines(p, corner + (4 + f) * wide, wide, strength) } }
+                if p == 0 && r == 0 || !is_last { for f in 0..2u64 { x.filter_lines(p, corner + (8 + f) * wide, wide, strength) } }
+            }
+        }
+    }
+    for y in top..bottom {
+        for at in 0..x.across {
+            let is_split = x.splits[y * x.across + at]
+            for n in 0..6u64 {
+                let (p, bx, by) = place(at, y, n)
+                let wide = x.now.planes[p].wide
+                let is_cut = x.cells[p].turns[by * x.cells[p].wide + bx] >> 5 & 1 == 1
+                let (corner, apart) = if p == 0 && is_split { ((y * 16 + n / 2) * wide + bx * 8, 8 * wide) } else { (by * 8 * wide + bx * 8, wide) }
+                for f in 0..2u64 {
+                    if is_cut { filter_side(mut x.now.planes[p].d, corner + f * apart + 4, 1, 2 * wide, strength) }
+                    if at + 1 < x.across || p == 0 && n % 2 == 0 { filter_side(mut x.now.planes[p].d, corner + f * apart + 8, 1, 2 * wide, strength) }
+                }
+            }
+        }
+    }
+}
+
+/// Filters 8 points across a side between two lines of the same field.
+@inline
+priv fn VcDecoder.filter_lines(mut x: VcDecoder, p: u64, corner: u64, wide: u64, strength: i32) {
+    for i in 0..2u64 { filter_side(mut x.now.planes[p].d, corner + i * 4, 2 * wide, 1, strength) }
+}
