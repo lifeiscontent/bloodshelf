@@ -1,13 +1,24 @@
 /// Reads Ogg files with Opus, Vorbis or FLAC sound. Many players cannot play them, thus the server changes the sound to AAC.
+/// `oggfilm.blood` makes the tracks of the files that also have pictures.
 namespace bloodshelf
 
 @derive(Copy, Eq)
-priv enum OggKind { Opus, Vorbis, Flac }
+priv enum OggKind {
+    Opus, Vorbis, Flac, Theora,
+    /// The pictures, the sound and the subtitles of the programs for Windows that made `.ogm` files.
+    OldPictures, OldSound, OldWords,
+    /// The server does not know it.
+    Other,
+}
 
 /// A page is a piece of the file. `table` has the sizes of its parts: a part with less than 255 bytes ends a packet.
 priv struct OggPage { body: u64, next: u64, granule: i64, serial: u64, table: Vec<u8> }
 
-/// The sound of an Ogg file. `first` has the first bytes of each packet, which tell its length.
+/// The packets before page `upto` end at the number `granule` of the page.
+@derive(Copy)
+priv struct OggMark { upto: u64, granule: i64 }
+
+/// The sound or the pictures of an Ogg file. `first` has the first bytes of each packet, which tell its length.
 priv struct OggSound {
     kind: OggKind = .Vorbis,
     /// The packets before the sound: the kind of the sound, the tags, and the tables of Vorbis or the blocks of FLAC.
@@ -17,11 +28,24 @@ priv struct OggSound {
     first: Vec<Vec<u8>> = [],
     size: u64 = 0,
     serial: u64 = 0,
+    marks: Vec<OggMark> = [],
+    /// The packet that is not complete yet: where it starts in the track, its size, and its first bytes.
+    from: u64 = 0,
+    part: u64 = 0,
+    start: Vec<u8> = [],
+    /// How many packets come before the sound, and how many bytes of each other packet are necessary.
+    wanted: u64 = 1,
+    near: u64 = 2,
+    /// How many pictures the packet stays on the screen. `read_ogg` puts it in the time of the packet.
+    lasts: i64 = 1,
+    /// The packet is not for the player.
+    skips: bool = false,
 }
 
 priv const OGG_HEAD: u64 = 27
 /// Where a damaged file can go on.
 priv const OGG_LOST: u64 = 262_144
+priv const MAX_OGG_TRACKS: u64 = 32
 
 pub fn is_ogg(name: str) -> bool {
     let n = std.text.ascii_lower_str(name)
@@ -48,55 +72,99 @@ priv fn ogg_page(mut t: Tape, from: u64) -> Option<OggPage> needs { remux.Source
     .None
 }
 
-/// Takes the file apart. With `only_heads`, it stops before the sound.
-priv fn read_ogg(mut t: Tape, only_heads: bool) -> OggSound needs { remux.Source } fails { BadMedia } {
-    let s = OggSound {}
+/// Tells what is in a track, from its first packet.
+fn OggSound.meet(mut s: OggSound) {
+    let d = s.start
+    let name = std.text.from_utf8_lossy(d[0..std.num.min(d.len(), 8)])
+    if name == "OpusHead" { s.kind = .Opus; s.wanted = 2 } else if name.starts_with("\u{1}vorbis") && d.len() >= 30 { s.kind = .Vorbis; s.wanted = 3 } else if name.starts_with("\u{7F}FLAC") && d.len() >= 51 {
+        // The name of FLAC is after the byte 0x7F. RFC 9639, section 10.1.
+        s.kind = .Flac
+        // The header of a FLAC frame has up to 16 bytes.
+        s.near = 16
+        // The file can tell zero when it does not know the number. The tags are always there.
+        s.wanted = 1 + std.num.max(d[7].to_u64() << 8 | d[8].to_u64(), 1)
+    } else if theora.is_head(d, 0x80) { s.kind = .Theora; s.wanted = 3 } else if name.starts_with("\u{1}video") && d.len() >= 53 { s.kind = .OldPictures } else if name.starts_with("\u{1}audio") && d.len() >= 53 { s.kind = .OldSound } else if name.starts_with("\u{1}text") && d.len() >= 53 { s.kind = .OldWords } else { s.kind = .Other }
+}
+
+/// The next bytes of the track are at `at` in the file.
+fn OggSound.go_on(mut s: OggSound, at: u64) {
+    // An empty piece has no use, and it stops a reader.
+    let n = s.runs.len()
+    if n > 0 && s.runs[n - 1].from == s.size { s.runs[n - 1].at = at } else { s.runs.push(Run { from: s.size, at }) }
+}
+
+/// Takes the packets of one page.
+fn OggSound.take(mut s: OggSound, mut t: Tape, p: OggPage) needs { remux.Source } fails { BadMedia } {
+    let is_old = s.kind is .OldPictures | .OldSound | .OldWords
+    let place = p.body
+    let before = s.clips.len()
+    s.go_on(place)
+    for part in p.table {
+        let len = part.to_u64()
+        let is_head = s.heads.len() < s.wanted
+        let skip: u64 = 0
+        if is_old && !is_head && s.part == 0 && len > 0 {
+            // The first byte tells how many bytes come before the data. They have the length of the packet.
+            let flags = t.bytes(place, 1)?[0].to_u64()
+            s.start = [flags.to_u8()]
+            s.skips = flags & 1 == 1
+            let wide = flags >> 6 | (flags & 2) << 1
+            skip = std.num.min(1 + wide, len)
+            s.lasts = if wide > 0 && !s.skips { std.num.clamp(le(t.bytes(place, skip)?, 1, std.num.min(wide, 4)).to_i64(), 1, 1_000_000) } else { 1 }
+            // The names of the track come in a packet of this kind.
+            if s.skips { s.start.clear() }
+            // For subtitles, `old_words` reads the time from these bytes.
+            if s.kind is .OldWords { skip = 0 }
+            s.go_on(place + skip)
+        }
+        let keep = if is_head || s.skips { len } else if is_old { 0 } else { std.num.min(len, s.near - std.num.min(s.start.len(), s.near)) }
+        if s.start.len() + keep > MAX_TAG { fail bad_reel("the tags are too large") }
+        if keep > 0 { s.start.push_bytes(t.bytes(place, keep)?) }
+        place += len
+        s.part += len - skip
+        s.size += len - skip
+        if part == 255 { continue }
+        if is_head {
+            if s.heads.is_empty() { s.meet(); is_old = s.kind is .OldPictures | .OldSound | .OldWords }
+            s.heads.push(std.mem.take(mut s.start))
+        } else if (s.part > 0 || s.kind is .Theora) && !s.skips {
+            if s.clips.len() >= MAX_CLIPS { fail bad_reel("the file is too long") }
+            s.clips.push(Clip { from: s.from, size: s.part, at: s.lasts, key: true })
+            s.first.push(std.mem.take(mut s.start))
+        }
+        if is_head || s.skips {
+            // These bytes are not in the track.
+            s.size = s.from
+            while s.runs.len() > 1 && s.runs[s.runs.len() - 1].from > s.size { let _: Option<Run> = try s.runs.pop() }
+            s.go_on(place)
+        }
+        if s.skips && s.heads.len() < 2 { s.heads.push(std.mem.take(mut s.start)) }
+        s.start.clear()
+        s.from = s.size
+        s.part = 0
+        s.skips = false
+    }
+    if s.clips.len() > before && p.granule >= 0 { s.marks.push(OggMark { upto: s.clips.len(), granule: p.granule }) }
+}
+
+/// Takes the file apart. With `only_heads`, it stops before the sound of the first track.
+priv fn read_ogg(mut t: Tape, only_heads: bool) -> Vec<OggSound> needs { remux.Source } fails { BadMedia } {
+    let all: Vec<OggSound> = []
     let at: u64 = 0
-    // The packet that is not complete yet.
-    let (from, size): (u64, u64) = (0, 0)
-    let start: Vec<u8> = []
-    let wanted: u64 = 1
-    // The header of a FLAC frame has up to 16 bytes.
-    let near: u64 = 2
     while ogg_page(mut t, at)? is .Some(p) {
         at = p.next
-        if s.heads.is_empty() && size == 0 { s.serial = p.serial }
-        if p.serial != s.serial { continue }
-        s.runs.push(Run { from: s.size, at: p.body })
-        let place = p.body
-        for part in p.table {
-            let len = part.to_u64()
-            let keep = if s.heads.len() < wanted { len } else { std.num.min(len, near - std.num.min(start.len(), near)) }
-            if start.len() + keep > MAX_TAG { fail bad_reel("the tags are too large") }
-            if keep > 0 { start.push_bytes(t.bytes(place, keep)?) }
-            place += len
-            size += len
-            s.size += len
-            if part == 255 { continue }
-            if s.heads.len() < wanted {
-                if s.heads.is_empty() {
-                    let name = std.text.from_utf8_lossy(start[0..std.num.min(start.len(), 8)])
-                    // The name of FLAC is after the byte 0x7F. RFC 9639, section 10.1.
-                    if name == "OpusHead" { s.kind = .Opus; wanted = 2 } else if name.starts_with("\u{1}vorbis") && start.len() >= 30 { wanted = 3 } else if name.starts_with("\u{7F}FLAC") && start.len() >= 51 {
-                        s.kind = .Flac
-                        near = 16
-                        // The file can tell zero when it does not know the number. The tags are always there.
-                        wanted = 1 + std.num.max(start[7].to_u64() << 8 | start[8].to_u64(), 1)
-                    } else { fail bad_reel("the sound is not Opus, Vorbis or FLAC") }
-                }
-                s.heads.push(std.mem.take(mut start))
-                if only_heads && s.heads.len() == wanted { return s }
-            } else if size > 0 {
-                if s.clips.len() >= MAX_CLIPS { fail bad_reel("the file is too long") }
-                s.clips.push(Clip { from, size, at: 0, key: true })
-                s.first.push(std.mem.take(mut start))
-            }
-            from = s.size
-            size = 0
+        let .Some(n) = all.find_index({ s => s.serial == p.serial }) else {
+            // All tracks start before the first sound. A later one belongs to a second file after this one.
+            if all.len() < MAX_OGG_TRACKS && !all.any({ s => !s.clips.is_empty() }) { let s = OggSound { serial: p.serial }; s.take(mut t, p)?; all.push(move s) }
+            continue
         }
+        if only_heads && n > 0 { continue }
+        if all[n].kind is .Other { continue }
+        all[n].take(mut t, p)?
+        if only_heads && all[0].heads.len() >= all[0].wanted { break }
     }
-    if s.heads.len() < wanted || wanted == 1 { fail bad_reel("the start of the file is damaged") }
-    s
+    if all.is_empty() || all[0].heads.len() < all[0].wanted { fail bad_reel("the start of the file is damaged") }
+    all
 }
 
 /// The samples of an Opus packet. RFC 6716, section 3.1.
@@ -107,9 +175,27 @@ priv fn opus_samples(d: [u8]) -> i64 {
     one * match d[0] & 3 { 0 => 1i64, 3 => if d.len() > 1 { (d[1] & 63).to_i64() } else { 0 }, _ => 2 }
 }
 
-/// Makes the track of an Ogg file.
+/// Makes the tracks of an Ogg file.
 priv fn index_ogg(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
-    let s = read_ogg(mut t, false)?
+    let all = read_ogg(mut t, false)?
+    if all.any({ s => s.kind is .Theora | .OldPictures }) { return index_ogg_film(mut t, move all)? }
+    for s in move all { if s.kind is .Opus | .Vorbis | .Flac { return [ogg_sound(mut t, move s)?] } }
+    fail bad_reel("the sound is not Opus, Vorbis or FLAC")
+}
+
+/// The language that the second packet tells, in three letters.
+fn OggSound.language(s: OggSound) -> str {
+    let from: u64 = if s.kind is .Opus { 8 } else { 7 }
+    if s.kind is .Flac || s.heads.len() < 2 || s.heads[1].len() < from { return "" }
+    let about = Tags {}
+    let _: Option<()> = try read_comments(s.heads[1][from..], mut about)
+    code_of_language(about.language)
+}
+
+/// Makes the track of the sound.
+priv fn ogg_sound(mut t: Tape, move s: OggSound) -> Strip needs { remux.Source } fails { BadMedia } {
+    if s.heads.len() < s.wanted { fail bad_reel("the start of the sound is damaged") }
+    let language = s.language()
     let now: i64 = 0
     let (rate, channels): (u64, u64) = (48_000, 2)
     let codec: Vec<u8> = []
@@ -140,21 +226,25 @@ priv fn index_ogg(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadM
         // The first packet has no sound of its own.
         for n in 0..good.len() { good[n].at = now; if n > 0 { now += long[n].to_i64() } }
         s.clips = move good
-        // The three packets, one after the other, with the sizes of the first two.
-        let all: Vec<u8> = [2]
-        for n in 0..2u64 {
-            for _ in 0..s.heads[n].len() / 255 { all.push(255) }
-            all.push((s.heads[n].len() % 255).to_u8())
-        }
-        for h in s.heads { all.push_bytes(h) }
-        codec = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0xDD, false, all)])
+        codec = sound_entry("mp4a", channels, 16, rate, [mpeg_box(0xDD, false, lace(s.heads))])
     }
     if s.clips.is_empty() { fail bad_reel("the file has no sound") }
     // The last packet can have more sound than the song. The last page tells where the song ends.
     let begun = s.clips[s.clips.len() - 1].at
     let end = ogg_end(mut t, s.serial)?
     let last = if end > begun && end < now { end - begun } else { now - begun }
-    [Strip { is_video: false, entry: codec, rate: rate.to_i64(), last, size: s.size, runs: s.runs.clone(), clips: s.clips.clone() }]
+    Strip { is_video: false, entry: codec, rate: rate.to_i64(), last, size: s.size, runs: move s.runs, clips: move s.clips, language }
+}
+
+/// Puts three packets one after the other, with the sizes of the first two before them.
+priv fn lace(heads: [Vec<u8>]) -> Vec<u8> {
+    let all: Vec<u8> = [2]
+    for n in 0..2u64 {
+        for _ in 0..heads[n].len() / 255 { all.push(255) }
+        all.push((heads[n].len() % 255).to_u8())
+    }
+    for h in heads { all.push_bytes(h) }
+    all
 }
 
 /// The number of samples in the file, from its last page.
@@ -170,15 +260,17 @@ priv fn ogg_end(mut t: Tape, serial: u64) -> i64 needs { remux.Source } fails { 
 
 /// Reads the tags and the length of an Ogg file, without its sound.
 priv fn ogg_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
-    let s = read_ogg(mut t, true)?
-    let out = Tags { codec: match s.kind { .Opus => "opus", .Vorbis => "vorbis", .Flac => "flac" } }
-    let skip: u64 = match s.kind { .Opus => 8, .Vorbis => 7, .Flac => 4 }
+    let all = read_ogg(mut t, true)?
+    let s = all[0]
+    if !(s.kind is .Opus | .Vorbis | .Flac) { fail bad_reel("the sound is not Opus, Vorbis or FLAC") }
+    let out = Tags { codec: match s.kind { .Opus => "opus", .Vorbis => "vorbis", _ => "flac" } }
+    let skip: u64 = match s.kind { .Opus => 8, .Vorbis => 7, _ => 4 }
     // A song with damaged tags still plays.
     let _: Option<()> = try read_comments(s.heads[1][std.num.min(skip, s.heads[1].len())..], mut out)
     let (rate, early): (u64, u64) = match s.kind {
         .Opus => (48_000, if s.heads[0].len() >= 12 { le(s.heads[0], 10, 2) } else { 0 }),
         .Vorbis => (le(s.heads[0], 12, 4), 0),
-        .Flac => (s.heads[0][27].to_u64() << 12 | s.heads[0][28].to_u64() << 4 | s.heads[0][29].to_u64() >> 4, 0),
+        _ => (s.heads[0][27].to_u64() << 12 | s.heads[0][28].to_u64() << 4 | s.heads[0][29].to_u64() >> 4, 0),
     }
     let end = ogg_end(mut t, s.serial)?
     if rate > 0 { out.duration_ms = (end.to_u64().saturating_sub(early).to_f64() * 1000.0 / rate.to_f64()).to_i64() }

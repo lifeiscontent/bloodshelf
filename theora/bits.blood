@@ -1,0 +1,54 @@
+namespace theora
+
+@derive(Show, Eq)
+pub struct Error { pub reason: str }
+
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// Bits from the most significant end. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+/// The next 32 bits. It does not go past them.
+@inline
+fn Bits.look(b: Bits) -> u64 {
+    let (byte, v) = (b.at >> 3, 0u64)
+    for n in 0u64..5 { v = v << 8 | (if byte + n < b.d.len() { b.d[byte + n].to_u64() } else { 0 }) }
+    v >> (8 - (b.at & 7)) & 0xFFFF_FFFF
+}
+
+/// `count` is 32 or less.
+@inline
+fn Bits.read(mut b: Bits, count: u64) -> u64 {
+    let out = b.look() >> (32 - count)
+    b.at += count
+    out
+}
+
+@inline
+fn Bits.flag(mut b: Bits) -> bool { b.read(1) == 1 }
+
+fn Bits.is_over(b: Bits) -> bool { b.at > b.d.len() * 8 }
+
+/// Flags that come as runs of the same value. Their number tells how many follow, thus the last run can end early.
+/// `is_free` is true when the next run can have each value: the first one, and the one after the longest run.
+struct Runs { value: bool, left: u64, is_long: bool, is_free: bool }
+
+/// The runs of `is_long` can have up to 4129 flags, and the other ones up to 30. Section 7.2.
+fn Runs.new(is_long: bool) -> Runs { Runs { value: false, left: 0, is_long, is_free: true } }
+
+@inline
+fn Runs.next(mut r: Runs, mut b: Bits) -> bool {
+    if r.left == 0 { r.begin(mut b) }
+    r.left -= 1
+    r.value
+}
+
+priv fn Runs.begin(mut r: Runs, mut b: Bits) {
+    r.value = if r.is_free { b.flag() } else { !r.value }
+    let ones: u64 = 0
+    let most: u64 = if r.is_long { 6 } else { 5 }
+    while ones < most && b.flag() { ones += 1 }
+    let (first, bits): (u64, u64) = if r.is_long { [(1u64, 0u64), (2, 1), (4, 1), (6, 2), (10, 3), (18, 4), (34, 12)][ones] } else { [(1u64, 1u64), (3, 1), (5, 1), (7, 2), (11, 2), (15, 4)][ones] }
+    r.left = first + (if bits > 0 { b.read(bits) } else { 0 })
+    r.is_free = r.is_long && r.left == 4129
+}

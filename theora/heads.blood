@@ -1,0 +1,142 @@
+/// The three packets before the pictures. See "Theora Specification", chapter 6.
+namespace theora
+
+/// What the first packet tells. The sides count points, and `shape` has the sides of one point. `left` and `low` are the place of the picture in the frame, from the
+/// corner at the left and at the bottom. `shift` splits the number of a page into that of the last complete picture and
+/// the count after it.
+@derive(Copy, Show)
+pub struct Head { pub across: u64, pub down: u64, pub width: u64, pub height: u64, pub left: u64, pub low: u64, pub rate: u64, pub scale: u64, pub shape: (u64, u64), pub shift: u64, pub form: u64, pub is_old: bool }
+
+/// The tables of the third packet. `factors` has 64 numbers for each level, plane and kind of block.
+struct Tables { limits: Vec<i64>, factors: Vec<i64>, trees: Vec<Tree> }
+
+/// The codes of 32 tokens. The first ten bits select an entry, which has the token and the length. An entry of a longer code
+/// has the node where the search goes on, and 255 as its length. A node has the next node for each bit, or a token with `LEAF`.
+struct Tree { fast: Vec<u32>, nodes: Vec<u32> }
+
+priv const LEAF: u32 = 0x8000_0000
+priv const FAST: u64 = 10
+/// The codes have up to 32 different tokens.
+priv const MOST_LEAVES: u64 = 32
+
+/// Tells if this packet is the one before the pictures with this number: 0x80, 0x81 or 0x82.
+pub fn is_head(d: [u8], kind: u8) -> bool { d.len() >= 7 && d[0] == kind && d[1] == 't' && d[2] == 'h' && d[3] == 'e' && d[4] == 'o' && d[5] == 'r' && d[6] == 'a' }
+
+/// Tells if a picture needs no other picture.
+pub fn is_whole(d: [u8]) -> bool { !d.is_empty() && d[0] & 0xC0 == 0 }
+
+pub fn read_head(d: [u8]) -> Head fails { Error } {
+    if !is_head(d, 0x80) || d.len() < 42 || d[7] != 3 || d[8] != 2 { fail bad("the header of Theora is damaged") }
+    let b = Bits { d: d.to_vec(), at: 80 }
+    let (across, down) = (b.read(16) * 16, b.read(16) * 16)
+    let (width, height, left, low) = (b.read(24), b.read(24), b.read(8), b.read(8))
+    let (rate, scale) = (b.read(32), b.read(32))
+    let shape = (b.read(24), b.read(24))
+    // The colours, the bytes in a second and the quality are only facts for the player.
+    b.at += 8 + 24 + 6
+    let (shift, form) = (b.read(5), b.read(2))
+    if width == 0 || height == 0 || left + width > across || low + height > down || rate == 0 || scale == 0 || form == 1 { fail bad("the header of Theora is damaged") }
+    if across > 8192 || down > 8192 { fail bad("the pictures are too large") }
+    Head { across, down, width, height, left, low, rate, scale, shape, shift, form, is_old: d[9] == 0 }
+}
+
+/// The bits that are necessary for the numbers up to `v`.
+priv fn bits_of(v: u64) -> u64 { let (n, left) = (0u64, v); while left > 0 { n += 1; left = left >> 1 }; n }
+
+/// A list of levels, each with the matrix at its start. The last entry has only a matrix.
+priv struct Levels { sizes: Vec<u64>, bases: Vec<u64> }
+
+/// Early encoders counted the levels that are left in a different way, thus a file can need the second try.
+fn read_tables(d: [u8]) -> Tables fails { Error } {
+    let usual: Option<Tables> = try read_tables_with(d, 62)
+    if move usual is .Some(t) { t } else { read_tables_with(d, 63)? }
+}
+
+priv fn read_tables_with(d: [u8], most: u64) -> Tables fails { Error } {
+    if !is_head(d, 0x82) { fail bad("the tables of Theora are absent") }
+    let b = Bits { d: d.to_vec(), at: 56 }
+    let wide = b.read(3)
+    let limits: Vec<i64> = [if wide == 0 { 0 } else { b.read(wide).to_i64() } for _ in 0..64u64]
+    wide = b.read(4) + 1
+    let others: Vec<u64> = [b.read(wide) for _ in 0..64u64]
+    wide = b.read(4) + 1
+    let averages: Vec<u64> = [b.read(wide) for _ in 0..64u64]
+    let count = b.read(9) + 1
+    if count > 384 { fail bad("the tables of Theora are damaged") }
+    let bases: Vec<u64> = [b.read(8) for _ in 0..count * 64]
+    let sets: Vec<Levels> = []
+    for kind in 0..2u64 { for plane in 0..3u64 {
+        let n = kind * 3 + plane
+        if n > 0 && !b.flag() {
+            // The levels are the same as those of a set before this one.
+            sets.push(sets[if kind > 0 && b.flag() { n - 3 } else { n - 1 }].clone())
+            continue
+        }
+        let s = Levels { sizes: [], bases: [b.read(bits_of(count - 1))] }
+        let level: u64 = 0
+        while level < 63 {
+            let size = b.read(bits_of(most - level)) + 1
+            s.sizes.push(size)
+            s.bases.push(b.read(bits_of(count - 1)))
+            level += size
+        }
+        if level != 63 || s.bases.any({ m => m >= count }) { fail bad("the tables of Theora are damaged") }
+        sets.push(move s)
+    } }
+    let factors: Vec<i64> = Vec.with_capacity(64 * 6 * 64)
+    for level in 0..64u64 { for n in 0..6u64 {
+        let s = sets[n]
+        let (at, first) = (0u64, 0u64)
+        while first + s.sizes[at] < level { first += s.sizes[at]; at += 1 }
+        let size = s.sizes[at]
+        for k in 0..64u64 {
+            let base = (2 * (first + size - level) * bases[s.bases[at] * 64 + k] + 2 * (level - first) * bases[s.bases[at + 1] * 64 + k] + size) / (2 * size)
+            let least: u64 = (if k == 0 { 16u64 } else { 8u64 }) * (if n < 3 { 1u64 } else { 2u64 })
+            factors.push(std.num.max(least, std.num.min((if k == 0 { averages[level] } else { others[level] }) * base / 100 * 4, 4096)).to_i64())
+        }
+    } }
+    let trees: Vec<Tree> = []
+    for _ in 0..80u64 { trees.push(read_tree(mut b)?) }
+    if b.is_over() { fail bad("the tables of Theora are cut short") }
+    Tables { limits, factors, trees }
+}
+
+priv fn read_tree(mut b: Bits) -> Tree fails { Error } {
+    let t = Tree { fast: Vec.filled(1u64 << FAST, 0u32), nodes: [] }
+    let leaves: u64 = 0
+    let _ = read_node(mut b, mut t, 0, mut leaves)?
+    for n in 0..1u64 << FAST {
+        let (at, deep) = (0u32, 0u64)
+        while at & LEAF == 0 && deep < FAST && t.nodes.len() > 0 {
+            at = t.nodes[at.to_u64() * 2 + (n >> (FAST - 1 - deep) & 1)]
+            deep += 1
+        }
+        t.fast[n] = if t.nodes.is_empty() { 0 } else if at & LEAF != 0 { (at & 31) << 8 | deep.to_u32() } else { at << 8 | 255 }
+    }
+    t
+}
+
+/// Reads a part of the tree, and gives its place.
+priv fn read_node(mut b: Bits, mut t: Tree, deep: u64, mut leaves: u64) -> u32 fails { Error } {
+    if b.flag() {
+        leaves += 1
+        if leaves > MOST_LEAVES { fail bad("the codes of Theora are damaged") }
+        return LEAF | b.read(5).to_u32()
+    }
+    if deep >= MOST_LEAVES || b.is_over() { fail bad("the codes of Theora are damaged") }
+    let at = t.nodes.len()
+    t.nodes.push(0)
+    t.nodes.push(0)
+    for bit in 0..2u64 { let next = read_node(mut b, mut t, deep + 1, mut leaves)?; t.nodes[at + bit] = next }
+    (at / 2).to_u32()
+}
+
+@inline
+fn Tree.read(t: Tree, mut b: Bits) -> u64 {
+    let found = t.fast[b.look() >> (32 - FAST)]
+    if found & 255 != 255 { b.at += (found & 255).to_u64(); return (found >> 8).to_u64() }
+    b.at += FAST
+    let at = found >> 8
+    while at & LEAF == 0 { at = t.nodes[at.to_u64() * 2 + b.read(1)] }
+    (at & 31).to_u64()
+}

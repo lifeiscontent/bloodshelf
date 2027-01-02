@@ -17,7 +17,7 @@ This page shows where each part of Bloodshelf is, and how the parts work togethe
                      the server (/)
             catalogue, media, accounts, live TV
                             |
-       decoders: dts/ truehd/ wma/ wmv/ vp6/ wavpack/ ape/ ...
+       decoders: dts/ truehd/ wma/ wmv/ vp6/ theora/ wavpack/ ape/ ...
 ```
 
 All parts are packages of one Blood workspace.

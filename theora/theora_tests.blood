@@ -1,0 +1,85 @@
+namespace theora
+
+/// Writes numbers bit by bit.
+priv struct Pen { all: Vec<u8> = [], free: u64 = 0 }
+
+fn Pen.put(mut p: Pen, value: u64, count: u64) {
+    for n in 0..count {
+        if p.free == 0 { p.all.push(0); p.free = 8 }
+        p.free -= 1
+        let last = p.all.len() - 1
+        p.all[last] = p.all[last] | ((value >> (count - 1 - n) & 1) << p.free).to_u8()
+    }
+}
+
+priv fn put_tree(mut p: Pen, from: u64, size: u64, tree: u64) {
+    if size == 1 { p.put(1, 1); p.put((from ^ tree) & 31, 5); return }
+    p.put(0, 1)
+    put_tree(mut p, from, size / 2, tree)
+    put_tree(mut p, from + size / 2, size / 2, tree)
+}
+
+priv fn next(mut seed: u64) -> u64 { seed = seed * 48271 % 2147483647; seed >> 8 }
+
+priv fn named(kind: u8) -> Pen {
+    let all: Vec<u8> = [kind]
+    all.push_str("theora")
+    Pen { all }
+}
+
+/// Makes the three headers and five pictures from numbers in a fixed order. A decoder accepts almost all bits, so they reach
+/// parts that real films use rarely. `form` is 0 for 4:2:0, 2 for 4:2:2 and 3 for 4:4:4.
+priv fn film(form: u64, first: u64) -> Vec<Vec<u8>> {
+    let seed = first
+    let about = named(0x80)
+    for (v, n) in [(3u64, 8u64), (2, 8), (1, 8), (4, 16), (3, 16), (60, 24), (42, 24), (2, 8), (4, 8), (25, 32), (1, 32), (0, 48), (0, 8), (0, 24), (0, 6), (6, 5), (form, 2), (0, 3)] { about.put(v, n) }
+    let tables = named(0x82)
+    tables.put(6, 3)
+    for _ in 0..64u64 { tables.put(next(mut seed) & 63, 6) }
+    for _ in 0..2u64 { tables.put(7, 4); for n in 0..64u64 { tables.put(70 - n, 8) } }
+    tables.put(1, 9)
+    for _ in 0..128u64 { tables.put(next(mut seed) & 15 | 1, 8) }
+    // One set of levels from the first matrix to the second one. The five other sets are the same.
+    for (v, n) in [(0u64, 1u64), (62, 6), (1, 1), (0, 2), (1, 6)] { tables.put(v, n) }
+    for tree in 0..80u64 { put_tree(mut tables, 0, 32, tree) }
+    let out: Vec<Vec<u8>> = [about.all.clone(), named(0x81).all.clone(), tables.all.clone()]
+    for k in 0..5u64 {
+        let d: Vec<u8> = [((if k == 0 { 0u64 } else { 64 }) | next(mut seed) & 63).to_u8(), (next(mut seed) & 15).to_u8()]
+        while d.len() < 700 { d.push((next(mut seed) & 255).to_u8()) }
+        out.push(move d)
+    }
+    out
+}
+
+/// Adler-32, as in zlib.
+priv fn sum_of(all: [u8]) -> u64 {
+    let (a, b) = (1u64, 0u64)
+    for v in all { a = (a + v.to_u64()) % 65521; b = (b + a) % 65521 }
+    b << 16 | a
+}
+
+test "the pictures are the same as those of libtheora" {
+    for (form, seed, sum) in [
+        (0u64, 126u64, 3984033313u64), (0, 224, 4140326509), (2, 63, 1162774987), (2, 56, 1746829571), (3, 189, 3036943643), (3, 245, 2947025176),
+    ] {
+        let packets = film(form, seed)
+        let d = Decoder.new(packets[0], packets[2])?
+        assert d.size() == (60, 42)
+        let all: Vec<u8> = []
+        for p in packets[3..] { all.push_bytes(d.decode(p)?) }
+        assert sum_of(all) == sum
+    }
+}
+
+test "an empty packet shows the last picture again, and damaged headers are refused" {
+    let packets = film(0, 7)
+    let d = Decoder.new(packets[0], packets[2])?
+    let first = d.decode(packets[3])?
+    assert d.decode([])? == first
+    for cut in [8u64, 60, 200, 900] {
+        let made: Option<Decoder> = try Decoder.new(packets[0], packets[2][0..cut])
+        assert made.is_none()
+    }
+    let short: Option<Decoder> = try Decoder.open([2, 255])
+    assert short.is_none()
+}

@@ -1,0 +1,102 @@
+namespace bloodshelf
+
+/// An Ogg page with some short packets.
+priv fn sheet(serial: u8, granule: u64, packets: [Vec<u8>]) -> Vec<u8> {
+    let out = std.bytes.of_str("OggS")
+    out.push_bytes([0, 0])
+    for n in 0..8u64 { out.push((granule >> n * 8 & 255).to_u8()) }
+    out.push_bytes([serial, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, packets.len().to_u8()])
+    for p in packets { out.push(p.len().to_u8()) }
+    for p in packets { out.push_bytes(p) }
+    out
+}
+
+/// The first packet of a track in an `.ogm` file.
+priv fn ogm_track(kind: str, codec: str, unit: u64, many: u64, wide: u8, high: u8) -> Vec<u8> {
+    let d: Vec<u8> = [1]
+    d.push_str(kind)
+    d.push_bytes(Vec.filled(9 - d.len(), 0u8))
+    d.push_str(codec)
+    d.push_bytes(Vec.filled(57 - d.len(), 0u8))
+    for n in 0..4u64 { d[17 + n] = (unit >> n * 8 & 255).to_u8(); d[25 + n] = (many >> n * 8 & 255).to_u8() }
+    d[45] = wide
+    d[49] = high
+    d
+}
+
+priv fn ogm_names(line: str) -> Vec<u8> {
+    let d: Vec<u8> = [3]
+    d.push_str("vorbis")
+    d.push_bytes([0, 0, 0, 0, 1, 0, 0, 0, line.len().to_u8(), 0, 0, 0])
+    d.push_str(line)
+    d
+}
+
+/// The times of the packets of a track in milliseconds, and their bytes.
+priv fn film_packets(track: u64) -> Vec<(i64, Vec<u8>)> needs { remux.Source } fails { remux.Error } {
+    let media = remux.open()?
+    let packets = media.packets_of([track])?
+    let out: Vec<(i64, Vec<u8>)> = []
+    while packets.next(media)? is .Some(p) { out.push((to_ms(media.tracks[track], p.pts), p.data.clone())) }
+    out
+}
+
+test "an .ogm film has the times of its pages, the time of each picture, and its subtitles" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // 25 pictures in a second. The subtitles count milliseconds.
+        let file = sheet(1, 0, [ogm_track("video", "XVID", 400_000, 1, 64, 48)])
+        file.push_bytes(sheet(2, 0, [ogm_track("text", "", 10_000, 1, 0, 0)]))
+        file.push_bytes(sheet(1, 0, [ogm_names("TITLE=Low Tide")]))
+        file.push_bytes(sheet(2, 0, [ogm_names("LANGUAGE=French")]))
+        // The second picture stays for three pictures.
+        file.push_bytes(sheet(1, 4, [[8, 10], [0x40, 3, 11], [0, 12]]))
+        file.push_bytes(sheet(2, 120, [[0x88, 0x2c, 1, 'O', 'u', 0xe9, 0]]))
+        // The pages before this one are lost.
+        file.push_bytes(sheet(1, 11, [[0, 13], [0, 14]]))
+        // The length of this picture is damaged.
+        file.push_bytes(sheet(1, 13, [[2, 0, 0, 1, 0xb6, 15], [0, 16]]))
+        std.sys.Fs.write("/v/a.ogm", file)?
+        let packets = provide { Film("/v/a.ogm") } { film_packets(0)? }
+        assert [p.0 for p in packets] == [0i64, 40, 160, 400, 440, 480, 520]
+        assert [p.1[0] for p in packets] == [10u8, 11, 12, 13, 14, 15, 16]
+        let tracks = list_subtitles("/v/a.ogm")?
+        assert tracks.len() == 1 && tracks[0].name == "French"
+        assert (read_subtitles("/v/a.ogm", tracks[0].id)? ?? "") == "WEBVTT\n\n00:00:00.120 --> 00:00:00.420\nOué\n"
+    }
+}
+
+test "a Theora film has the times of its pages, and leaves out its empty packets" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // 64 by 48 points, 25 pictures in a second, and 6 bits for the count after a complete picture.
+        let head: Vec<u8> = [0x80]
+        head.push_str("theora")
+        head.push_bytes([3, 2, 1, 0, 4, 0, 3, 0, 0, 64, 0, 0, 48, 0, 0, 0, 0, 0, 25, 0, 0, 0, 1, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0xc0])
+        let (names, tables): (Vec<u8>, Vec<u8>) = ([0x81], [0x82])
+        names.push_str("theora")
+        tables.push_str("theora")
+        let file = sheet(1, 0, [head])
+        file.push_bytes(sheet(1, 0, [names, tables]))
+        // A complete picture, two changes, and the same picture again.
+        file.push_bytes(sheet(1, 1 << 6 | 3, [[0, 10], [0x40, 11], [0x40, 12], []]))
+        file.push_bytes(sheet(1, 5 << 6, [[0, 13]]))
+        std.sys.Fs.write("/v/a.ogv", file)?
+        provide { Film("/v/a.ogv") } {
+            assert [(p.0, p.1[1]) for p in film_packets(0)?] == [(0i64, 10u8), (40, 11), (80, 12), (160, 13)]
+            let media = remux.open()?
+            assert picture_codec_name(media.tracks[0]) == "theora" && media.tracks[0].width == 64
+        }
+    }
+}
+
+test "damaged packets do not move the pictures after them" {
+    provide { std.tasks.PoolTasks } {
+        let d = OldDecoder.Mpeg4 { decoder: mpeg4.Decoder.new("XVID"), unpacker: mpeg4.Unpacker.new(), times: [] }
+        let raw: Vec<Shot> = []
+        for n in 0..5i64 { d = d.packet([0, 0, 1, 0xb6, 0x10, 7], n, (64, 48), false, mut raw) }
+        assert raw.is_empty() && d is .Mpeg4 { times, .. } && times.len() <= 1
+    }
+}

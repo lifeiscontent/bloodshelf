@@ -36,7 +36,7 @@ priv fn line(mut d: [i64; 64], at: u64, step: u64, add: i64, shift: i64) {
 }
 
 /// Changes the spectrum of a block to its points.
-fn to_points(mut d: [i64; 64], is_flat: bool) {
+pub fn to_points(mut d: [i64; 64], is_flat: bool) {
     if is_flat {
         let v = d[0] + 15 >> 5
         for n in 0..64u64 { d[n] = v }

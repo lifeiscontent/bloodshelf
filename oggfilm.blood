@@ -1,0 +1,175 @@
+/// Reads films in Ogg files: `.ogv` with the pictures of Theora, and `.ogm` with pictures that are usually in AVI files.
+namespace bloodshelf
+
+/// Makes the tracks. The pictures are the first one.
+priv fn index_ogg_film(mut t: Tape, move all: Vec<OggSound>) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let out: Vec<Strip> = []
+    let (sounds, words): (Vec<Strip>, Vec<Strip>) = ([], [])
+    for s in move all {
+        if s.kind is .Theora | .OldPictures {
+            if out.is_empty() { out.push(if s.kind is .Theora { theora_pictures(move s)? } else { ogm_pictures(move s)? }) }
+        } else if s.kind is .OldSound { if ogm_sound(mut t, move s)? is .Some(made) { sounds.push(made) } } else if s.kind is .OldWords { if old_words(move s) is .Some(made) { words.push(made) } } else if s.kind is .Opus | .Vorbis | .Flac {
+            let first: Option<OggMark> = if s.marks.is_empty() { .None } else { .Some(s.marks[0]) }
+            let skipped = if s.kind is .Vorbis { s.first.count({ d => !d.is_empty() && d[0] & 1 == 1 }) } else { 0 }
+            let made: Option<Strip> = try ogg_sound(mut t, move s)
+            let .Some(x) = move made else { continue }
+            // A part of a longer recording does not start with zero.
+            if first is .Some(m) && skipped == 0 && m.upto < x.clips.len() && m.upto > 0 {
+                let late = m.granule - x.clips[m.upto].at
+                if late > x.rate / 10 { for n in 0..x.clips.len() { x.clips[n].at += late } }
+            }
+            sounds.push(move x)
+        }
+    }
+    if out.is_empty() || out[0].clips.is_empty() { fail bad_reel("no pictures") }
+    out.append_move(move sounds)
+    out.append_move(move words)
+    from_zero(mut out)
+    out
+}
+
+/// Makes the first picture or the first sound start at zero.
+priv fn from_zero(mut all: Vec<Strip>) {
+    let least = std.f64.MAX
+    for s in all { if !s.clips.is_empty() && !s.is_words { least = std.f64.min(least, s.clips[0].at.to_f64() / s.rate.to_f64()) } }
+    for n in 0..all.len() {
+        let early = (least * all[n].rate.to_f64()).round().to_i64()
+        for k in 0..all[n].clips.len() { all[n].clips[k].at -= early }
+    }
+}
+
+/// Gives each picture its number. Before this, its time tells how many pictures it stays on the screen. The pages tell the number
+/// of their last picture in `marks`.
+priv fn count_pictures(mut s: OggSound) {
+    let (at, next) = (0u64, 0i64)
+    let end = if s.marks.is_empty() { 0 } else { s.marks[s.marks.len() - 1].granule }
+    for m in s.marks {
+        // A damaged page can have any number. No page comes after the end of the film.
+        if m.granule > end { continue }
+        let lasts: i64 = 0
+        for n in at..m.upto { lasts += s.clips[n].at }
+        if lasts > m.granule + 1 - next {
+            // The pictures do not fit between the two pages, thus their own numbers are wrong.
+            for n in at..m.upto { s.clips[n].at = 1 }
+            lasts = (m.upto - at).to_i64()
+        }
+        // A recording can have a gap, but its time does not go back.
+        next = std.num.max(next, m.granule + 1 - lasts)
+        while at < m.upto { let many = s.clips[at].at; s.clips[at].at = next; next += many; at += 1 }
+    }
+    while at < s.clips.len() { let many = s.clips[at].at; s.clips[at].at = next; next += many; at += 1 }
+}
+
+priv fn theora_pictures(move s: OggSound) -> Strip fails { BadMedia } {
+    if s.heads.len() < 3 { fail bad_reel("the start of the pictures is damaged") }
+    let h = theora.read_head(s.heads[0]) catch { theora.Error { reason } => fail bad_reel(reason) }
+    // The number of a page has two parts: the last complete picture, and the count after it.
+    for n in 0..s.marks.len() { let g = s.marks[n].granule; s.marks[n].granule = (g >> h.shift.to_i64()) + (g & (1i64 << h.shift.to_i64()) - 1) - (if h.is_old { 0 } else { 1 }) }
+    count_pictures(mut s)
+    for n in 0..s.clips.len() { s.clips[n].at *= h.scale.to_i64(); s.clips[n].key = theora.is_whole(s.first[n]) }
+    // An empty packet keeps the picture before it on the screen.
+    s.clips.retain({ c => c.size > 0 })
+    let (width, height) = (h.width / 2 * 2, h.height / 2 * 2)
+    let shape: Vec<Vec<u8>> = if h.shape.0 > 0 && h.shape.1 > 0 && h.shape.0 != h.shape.1 { [shape_box(h.shape.0, h.shape.1)] } else { [] }
+    let entry = old_picture_entry("theora", "THEO", lace(s.heads), width, height, shape)
+    ogg_pictures(move s, move entry, width, height, h.rate.to_i64(), h.scale.to_i64())
+}
+
+priv fn ogg_pictures(move s: OggSound, move entry: Vec<u8>, width: u64, height: u64, rate: i64, last: i64) -> Strip {
+    // A film starts with a complete picture.
+    let .Some(first) = s.clips.find_index({ c => c.key }) else { return Strip { is_video: true, entry, rate, width, height } }
+    Strip { is_video: true, entry, rate, width, height, last, size: s.size, runs: move s.runs, clips: s.clips[first..].to_vec() }
+}
+
+/// The description of a track in an `.ogm` file: the name of its codec, and `unit` parts of 100 ns for each `many` pictures or
+/// samples. `across` is the width, or the channels of the sound.
+@derive(Copy)
+priv struct OgmHead { unit: i64, many: i64, across: u64, down: u64 }
+
+priv fn ogm_head(d: [u8]) -> OgmHead fails { BadMedia } {
+    let h = OgmHead { unit: (le(d, 21, 4) << 32 | le(d, 17, 4)).to_i64(), many: (le(d, 29, 4) << 32 | le(d, 25, 4)).to_i64(), across: le(d, 45, 4), down: le(d, 49, 4) }
+    if h.unit <= 0 || h.many <= 0 || h.unit > 1_000_000_000_000 || h.many > 1_000_000_000_000 { fail bad_reel("the description of a track is damaged") }
+    h
+}
+
+priv fn ogm_pictures(move s: OggSound) -> Strip fails { BadMedia } {
+    let h = ogm_head(s.heads[0])?
+    let name = four(s.heads[0], 9)
+    let codec = avi_picture_codec(name)
+    if codec.is_empty() || codec == "avc" || codec == "dv" || h.across == 0 || h.down == 0 || h.across > 16384 || h.down > 16384 { fail bad_reel("the server does not know the pictures of type $name") }
+    check_old(codec, [])?
+    count_pictures(mut s)
+    // One picture has `unit / many` parts of 100 ns.
+    let (rate, step) = smaller(10_000_000 * h.many, h.unit)
+    for n in 0..s.clips.len() { s.clips[n].at *= step; s.clips[n].key = s.first[n][0] & 8 != 0 || codec == "mjpeg" }
+    ogg_pictures(move s, old_picture_entry(codec, name, [], h.across, h.down), h.across, h.down, rate, step)
+}
+
+/// Divides both numbers by their largest divider. The first one then fits in the header of a track.
+priv fn smaller(a: i64, b: i64) -> (i64, i64) {
+    let (x, y) = (a, b)
+    while y > 0 { let rest = x % y; x = y; y = rest }
+    let (p, q) = (a / x, b / x)
+    while p > 1_000_000 { p = p / 10; q = std.num.max(q / 10, 1) }
+    (p, q)
+}
+
+/// The result is `None` for a sound that the server does not know.
+priv fn ogm_sound(mut t: Tape, move s: OggSound) -> Option<Strip> needs { remux.Source } fails { BadMedia } {
+    let d = s.heads[0].clone()
+    let head: Option<OgmHead> = try ogm_head(d)
+    let .Some(h) = head else { return .None }
+    // The name is the number of the sound in a WAV file, in letters.
+    let tag: u64 = 0
+    for c in d[9..13] { tag = tag << 4 | (if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }).to_u64() }
+    let (rate, _) = smaller(10_000_000 * h.many, h.unit)
+    let w = Wave { tag, channels: le(d, 45, 2), rate: rate.to_u64(), block: std.num.max(le(d, 47, 2), 1), bits: le(d, 41, 2) }
+    if w.channels == 0 || w.channels > 8 || s.clips.is_empty() { return .None }
+    let first: i64 = if s.marks.is_empty() { 0 } else { std.num.max(s.marks[0].granule, 0) }
+    let strip = Strip { is_video: false, entry: [], rate, size: s.size, language: s.language(), runs: move s.runs }
+    if frame_kind_of(tag) is .Some(kind) {
+        let cutter = Cutter { kind, at: first }
+        for c in s.clips { cutter.take(read_strip(mut t, strip, c.from, c.size)?, .None) }
+        return cut_strip(move cutter, move strip)
+    }
+    if tag != 1 && tag != 0xff { return .None }
+    // The description of an AVI file has 18 bytes before the data for the decoder. Here they are 56.
+    let about: Vec<u8> = Vec.filled(18, 0u8)
+    if d.len() > 56 { about.push_bytes(d[56..]) }
+    strip.entry = wave_entry(w, about)
+    time_wave(mut t, w, [], [Clip { at: first, ..c } for c in s.clips], false, mut strip)?
+    .Some(strip)
+}
+
+/// The subtitles of an `.ogm` file. Each packet keeps its first bytes, which tell how long the text is on the screen.
+priv fn old_words(move s: OggSound) -> Option<Strip> {
+    let head: Option<OgmHead> = try ogm_head(s.heads[0])
+    let .Some(h) = head else { return .None }
+    let (rate, step) = smaller(10_000_000 * h.many, h.unit)
+    let at: u64 = 0
+    for m in s.marks { while at < m.upto { s.clips[at].at = m.granule * step; at += 1 } }
+    if at == 0 { return .None }
+    .Some(Strip { is_video: false, is_words: true, entry: words_entry(WORDS_OGM, []), rate, last: 1, size: s.size, language: s.language(), runs: move s.runs, clips: s.clips[0..at].to_vec() })
+}
+
+/// The text of a packet, and how long it is on the screen in parts of its track.
+priv fn old_line(d: [u8]) -> (str, i64) {
+    if d.is_empty() { return ("", 0) }
+    let wide = d[0].to_u64() >> 6 | (d[0].to_u64() & 2) << 1
+    if d.len() < 1 + wide { return ("", 0) }
+    let to = d.len()
+    while to > 1 + wide && d[to - 1] == 0 { to -= 1 }
+    (decode_text(d[1 + wide..to]), le(d, 1, std.num.min(wide, 4)).to_i64())
+}
+
+/// Reads bytes of a track, which can be in more than one piece of the file.
+priv fn read_strip(mut t: Tape, s: Strip, from: u64, size: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia } {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    while out.len() < size {
+        let n = run_at(s.runs, from + out.len())
+        let len = std.num.min(s.end_of(n) - from - out.len(), size - out.len())
+        if len == 0 { break }
+        out.push_bytes(t.bytes(s.runs[n].at + from + out.len() - s.runs[n].from, len)?)
+    }
+    out
+}

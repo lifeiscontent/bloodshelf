@@ -319,7 +319,7 @@ priv fn is_text(media: remux.Media, t: remux.Track) -> bool {
         .Srt | .Ass | .MovText => true,
         // In MP4, a WebVTT packet is a tree of boxes.
         .WebVtt => media.container is .Matroska,
-        _ => false,
+        _ => t.codec_id == WORDS_OGM,
     }
 }
 
@@ -387,10 +387,11 @@ priv fn track_cues(index: u64) -> Option<Vec<Cue>> needs { remux.Source } fails 
                 let end = std.num.min(2 + std.bytes.load_u16_be(p.data, 0).to_u64(), p.data.len())
                 clean_text(std.text.from_utf8_lossy(p.data[2..end]))
             },
-            _ => clean_text(std.text.from_utf8_lossy(p.data)),
+            _ => if track.codec_id == WORDS_OGM { clean_text(old_line(p.data).0) } else { clean_text(std.text.from_utf8_lossy(p.data)) },
         }
         let start_ms = to_ms(track, p.pts) - origin
-        let lasts = if p.duration is .Some(d) { to_ms(track, d.to_i64()) } else { DEFAULT_CUE_MS }
+        let own = if track.codec_id == WORDS_OGM { old_line(p.data).1 } else { 0 }
+        let lasts = if own > 0 { to_ms(track, own) } else if p.duration is .Some(d) { to_ms(track, d.to_i64()) } else { DEFAULT_CUE_MS }
         cues.push(Cue { start_ms, end_ms: start_ms + lasts, text })
     }
     .Some(move cues)

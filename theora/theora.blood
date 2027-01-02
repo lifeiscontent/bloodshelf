@@ -1,0 +1,437 @@
+/// The pictures of Theora. The lines of a frame go from the bottom to the top. See "Theora Specification", chapter 7.
+namespace theora
+
+/// A plane of a frame. `first` is the number of its first block.
+struct Plane { wide: u64, high: u64, d: Vec<u8> }
+
+@derive(Copy)
+priv struct Area { across: u64, down: u64, first: u64 }
+
+pub struct Decoder {
+    head: Head, tables: Tables
+    areas: Vec<Area>
+    /// The order of the blocks in the file, and the place of each group of 16 blocks in this order.
+    order: Vec<u32>, groups: Vec<u64>
+    /// The blocks of each macroblock: four of the light, and then those of the two colours.
+    squares: Vec<Vec<u32>>
+    last: Vec<Plane>, golden: Vec<Plane>
+    has_picture: bool
+    /// For each block: the frame that it comes from, or `SAME` for a block that did not change.
+    froms: Vec<u8>
+    moves: Vec<(i64, i64)>
+    /// The level of each block in the list of the frame, and then the place of its factors in the tables.
+    levels: Vec<u8>, steps: Vec<u32>
+    /// The next number of each block, and the count that selects the short way for a block with only an average.
+    places: Vec<u8>, counts: Vec<u8>
+    averages: Vec<i64>
+    /// All numbers but the averages. They are zero between two frames.
+    numbers: Vec<i32>
+}
+
+priv const WHOLE: u8 = 0
+priv const LAST: u8 = 1
+priv const GOLDEN: u8 = 2
+priv const SAME: u8 = 3
+/// The way along 16 blocks, as the place to the right and the place up.
+priv const WAY: [(u64, u64); 16] = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 2), (0, 3), (1, 3), (1, 2), (2, 2), (2, 3), (3, 3), (3, 2), (3, 1), (2, 1), (2, 0), (3, 0)]
+priv const SQUARE_WAY: [(u64, u64); 4] = [(0, 0), (0, 1), (1, 1), (1, 0)]
+/// The kinds of a macroblock. `FOUR` has a movement for each block of light.
+priv const SAME_PLACE: u64 = 0
+priv const ITSELF: u64 = 1
+priv const MOVED: u64 = 2
+priv const AGAIN: u64 = 3
+priv const BEFORE: u64 = 4
+priv const GOLDEN_MOVED: u64 = 6
+priv const FOUR: u64 = 7
+/// The kinds for the codes of each scheme. Table 7.19.
+priv const KINDS: [[u64; 8]; 6] = [[3, 4, 2, 0, 1, 5, 6, 7], [3, 4, 0, 2, 1, 5, 6, 7], [3, 2, 4, 0, 1, 5, 6, 7], [3, 2, 0, 4, 1, 5, 6, 7], [0, 3, 4, 2, 1, 5, 6, 7], [0, 5, 3, 4, 2, 1, 6, 7]]
+priv const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+/// The parts of the blocks at the left, below at the left, below, and below at the right, and the divider. Table 7.47.
+priv const NEAR: [[i64; 5]; 16] = [
+    [0, 0, 0, 0, 1], [1, 0, 0, 0, 1], [0, 1, 0, 0, 1], [1, 0, 0, 0, 1], [0, 0, 1, 0, 1], [1, 0, 1, 0, 2], [0, 0, 1, 0, 1], [29, -26, 29, 0, 32],
+    [0, 0, 0, 1, 1], [75, 0, 0, 53, 128], [0, 1, 0, 1, 2], [75, 0, 0, 53, 128], [0, 0, 1, 0, 1], [75, 0, 0, 53, 128], [0, 3, 10, 3, 16], [29, -26, 29, 0, 32],
+]
+
+/// Keeps the 16 low bits with their sign.
+@inline
+priv fn short(v: i64) -> i64 { (v + 32_768 & 0xFFFF) - 32_768 }
+
+/// Opens a film. `first` and `third` are the first packet and the third one.
+pub fn Decoder.new(first: [u8], third: [u8]) -> Decoder fails { Error } {
+    let head = read_head(first)?
+    let tables = read_tables(third)?
+    let (half_x, half_y): (u64, u64) = (if head.form == 3 { 1 } else { 2 }, if head.form == 0 { 2 } else { 1 })
+    let (w, h) = (head.across / 8, head.down / 8)
+    let (cw, ch) = (w / half_x, h / half_y)
+    let areas: Vec<Area> = [Area { across: w, down: h, first: 0 }, Area { across: cw, down: ch, first: w * h }, Area { across: cw, down: ch, first: w * h + cw * ch }]
+    let (order, groups): (Vec<u32>, Vec<u64>) = ([], [0])
+    for a in areas { for y in 0..(a.down + 3) / 4 { for x in 0..(a.across + 3) / 4 {
+        for (right, up) in WAY { if x * 4 + right < a.across && y * 4 + up < a.down { order.push((a.first + (y * 4 + up) * a.across + x * 4 + right).to_u32()) } }
+        groups.push(order.len())
+    } } }
+    let squares: Vec<Vec<u32>> = []
+    for y in 0..(h + 3) / 4 { for x in 0..(w + 3) / 4 { for (right, up) in SQUARE_WAY {
+        let (mx, my) = (x * 2 + right, y * 2 + up)
+        if mx * 2 >= w || my * 2 >= h { continue }
+        let all: Vec<u32> = []
+        for n in 0..3u64 {
+            let a = areas[n]
+            let (sx, sy): (u64, u64) = if n == 0 { (2, 2) } else { (2 / half_x, 2 / half_y) }
+            for v in 0..sy { for u in 0..sx { all.push((a.first + (my * sy + v) * a.across + mx * sx + u).to_u32()) } }
+        }
+        squares.push(move all)
+    } } }
+    let count = order.len()
+    Decoder {
+        head, tables, areas, order, groups, squares, last: empty_frame(areas), golden: empty_frame(areas), has_picture: false,
+        froms: Vec.filled(count, WHOLE), moves: Vec.filled(count, (0, 0)), levels: Vec.filled(count, 0), steps: Vec.filled(count, 0), places: Vec.filled(count, 0),
+        counts: Vec.filled(count, 0), averages: Vec.filled(count, 0), numbers: Vec.filled(count * 64, 0),
+    }
+}
+
+priv fn empty_frame(areas: [Area]) -> Vec<Plane> { [Plane { wide: a.across * 8, high: a.down * 8, d: Vec.filled(a.across * a.down * 64, 128) } for a in areas] }
+
+/// The sides of the pictures that come out. They are even.
+pub fn Decoder.size(x: Decoder) -> (u64, u64) { (x.head.width / 2 * 2, x.head.height / 2 * 2) }
+
+/// Opens a film with the three packets in one piece, as an MKV file has them: first the number of packets less one, and the
+/// sizes of the first two.
+pub fn Decoder.open(d: [u8]) -> Decoder fails { Error } {
+    let sizes: Vec<u64> = []
+    let at: u64 = 1
+    while sizes.len() < 2 {
+        let size: u64 = 0
+        while at < d.len() && d[at] == 255 { size += 255; at += 1 }
+        if at >= d.len() || d[0] != 2 { fail bad("the start of the pictures is damaged") }
+        sizes.push(size + d[at].to_u64())
+        at += 1
+    }
+    if at + sizes[0] + sizes[1] > d.len() { fail bad("the start of the pictures is damaged") }
+    Decoder.new(d[at..at + sizes[0]], d[at + sizes[0] + sizes[1]..])?
+}
+
+/// Decodes one picture. The result has the light, then the two colours with a quarter of the points. Its lines go from the top
+/// to the bottom. A packet without data shows the last picture again.
+pub fn Decoder.decode(mut x: Decoder, d: [u8]) -> Vec<u8> fails { Error } {
+    if d.is_empty() && x.has_picture { return x.show() }
+    if d.is_empty() || d[0] & 0x80 != 0 { fail bad("the packet has no picture") }
+    let b = Bits { d: d.to_vec(), at: 1 }
+    let whole = !b.flag()
+    if !whole && !x.has_picture { fail bad("the first picture is absent") }
+    let levels: Vec<u64> = [b.read(6)]
+    while levels.len() < 3 && b.flag() { levels.push(b.read(6)) }
+    if whole && b.read(3) != 0 { fail bad("the server does not know this kind of picture") }
+    x.pick_blocks(whole, mut b)
+    if whole { for n in 0..x.froms.len() { x.froms[n] = WHOLE } } else { x.read_kinds(mut b) }
+    let coded: Vec<u32> = [n for n in x.order if x.froms[n.to_u64()] != SAME]
+    x.pick_levels(coded, levels, mut b)
+    x.read_numbers(coded, mut b)
+    let now = [Plane { wide: p.wide, high: p.high, d: p.d.clone() } for p in x.last]
+    for n in 0..3u64 {
+        x.add_averages(n)
+        x.make_plane(n, levels[0], mut now[n])
+        let limit = x.tables.limits[levels[0]]
+        if limit > 0 { x.soften(x.areas[n], limit, mut now[n]) }
+    }
+    x.last = move now
+    if whole { for n in 0..3u64 { x.golden[n].d = x.last[n].d.clone() } }
+    x.has_picture = true
+    x.show()
+}
+
+/// Reads which blocks the frame changes. Section 7.3.
+priv fn Decoder.pick_blocks(mut x: Decoder, whole: bool, mut b: Bits) {
+    if whole { return }
+    let count = x.groups.len() - 1
+    let parts = Runs.new(true)
+    let partly: Vec<bool> = [parts.next(mut b) for _ in 0..count]
+    let all = Runs.new(true)
+    let full: Vec<bool> = [!p && all.next(mut b) for p in partly]
+    let some = Runs.new(false)
+    for g in 0..count {
+        for n in x.groups[g]..x.groups[g + 1] { x.froms[x.order[n].to_u64()] = if (if partly[g] { some.next(mut b) } else { full[g] }) { LAST } else { SAME } }
+    }
+}
+
+priv fn read_part(mut b: Bits) -> i64 {
+    let code = b.read(3)
+    let size: i64 = match code { 0 => 0, 1 | 2 => 1, 3 => 2, 4 => 3, 5 => 4 + b.read(2).to_i64(), 6 => 8 + b.read(3).to_i64(), _ => 16 + b.read(4).to_i64() }
+    if code == 0 || code == 1 { size } else if code == 2 || b.flag() { -size } else { size }
+}
+
+priv fn read_plain(mut b: Bits) -> i64 { let size = b.read(5).to_i64(); if b.flag() { -size } else { size } }
+
+priv fn read_move(mut b: Bits, is_plain: bool) -> (i64, i64) {
+    if is_plain { let right = read_plain(mut b); return (right, read_plain(mut b)) }
+    let right = read_part(mut b)
+    (right, read_part(mut b))
+}
+
+/// Divides and rounds. A half goes away from zero.
+priv fn share(v: i64, by: i64) -> i64 { if v < 0 { -((by / 2 - v) / by) } else { (v + by / 2) / by } }
+
+/// Reads how each macroblock changes, and then the movements. Sections 7.4 and 7.5.
+priv fn Decoder.read_kinds(mut x: Decoder, mut b: Bits) {
+    let scheme = b.read(3)
+    let names: [u64; 8] = [0; 8]
+    if scheme == 0 { for kind in 0..8u64 { let at = b.read(3); names[at] = kind } } else if scheme < 7 { names = KINDS[scheme - 1] }
+    let kinds: Vec<u64> = Vec.with_capacity(x.squares.len())
+    for s in x.squares {
+        let has_light = x.froms[s[0].to_u64()] != SAME || x.froms[s[1].to_u64()] != SAME || x.froms[s[2].to_u64()] != SAME || x.froms[s[3].to_u64()] != SAME
+        if !has_light { kinds.push(SAME_PLACE); continue }
+        if scheme == 7 { kinds.push(b.read(3)); continue }
+        let ones: u64 = 0
+        while ones < 7 && b.flag() { ones += 1 }
+        kinds.push(names[ones])
+    }
+    let is_plain = b.flag()
+    let (one, two): ((i64, i64), (i64, i64)) = ((0, 0), (0, 0))
+    for n in 0..kinds.len() {
+        let kind = kinds[n]
+        let s = x.squares[n].clone()
+        if kind == FOUR {
+            let now = one
+            let each: [(i64, i64); 4] = [(0, 0); 4]
+            for k in 0..4u64 {
+                let at = s[k].to_u64()
+                if x.froms[at] != SAME { now = read_move(mut b, is_plain); each[k] = now }
+                x.moves[at] = each[k]
+            }
+            two = one
+            one = now
+            let (a, c, e, g) = (each[0], each[1], each[2], each[3])
+            let colours: Vec<(i64, i64)> = match x.head.form {
+                0 => [(share(a.0 + c.0 + e.0 + g.0, 4), share(a.1 + c.1 + e.1 + g.1, 4))],
+                2 => [(share(a.0 + c.0, 2), share(a.1 + c.1, 2)), (share(e.0 + g.0, 2), share(e.1 + g.1, 2))],
+                _ => each.to_vec(),
+            }
+            for k in 4..s.len() { x.moves[s[k].to_u64()] = colours[(k - 4) % colours.len()] }
+            continue
+        }
+        let now: (i64, i64) = match kind {
+            MOVED => { two = one; one = read_move(mut b, is_plain); one },
+            AGAIN => one,
+            BEFORE => { let old = two; two = one; one = old; old },
+            GOLDEN_MOVED => read_move(mut b, is_plain),
+            _ => (0, 0),
+        }
+        let from = if kind == ITSELF { WHOLE } else if kind == GOLDEN_MOVED || kind == 5 { GOLDEN } else { LAST }
+        for k in s {
+            let at = k.to_u64()
+            x.moves[at] = now
+            if x.froms[at] != SAME { x.froms[at] = from }
+        }
+    }
+}
+
+/// Reads which level each block uses. Section 7.6.
+priv fn Decoder.pick_levels(mut x: Decoder, coded: [u32], levels: [u64], mut b: Bits) {
+    for n in coded { x.levels[n.to_u64()] = 0 }
+    for pass in 1..levels.len() {
+        let runs = Runs.new(true)
+        for n in coded { let at = n.to_u64(); if x.levels[at].to_u64() == pass - 1 && runs.next(mut b) { x.levels[at] = pass.to_u8() } }
+    }
+    for p in 0..3u64 {
+        let a = x.areas[p]
+        for at in a.first..a.first + a.across * a.down { x.steps[at] = ((levels[std.num.min(x.levels[at].to_u64(), levels.len() - 1)] * 6 + (if x.froms[at] == WHOLE { 0 } else { 3 }) + p) * 64).to_u32() }
+    }
+}
+
+/// Reads the numbers of all blocks: first the first number of each block, then the second one, and so on. Section 7.7.
+priv fn Decoder.read_numbers(mut x: Decoder, coded: [u32], mut b: Bits) {
+    for n in coded { let at = n.to_u64(); x.places[at] = 0; x.averages[at] = 0; x.counts[at] = 0 }
+    // The blocks that are not complete, in the order of the file.
+    let open = coded.to_vec()
+    let light = x.areas[1].first
+    // How many of the next blocks end.
+    let ends: u64 = 0
+    let (tree_light, tree_colour): (u64, u64) = (0, 0)
+    for place in 0..64u64 {
+        if place < 2 { tree_light = b.read(4); tree_colour = b.read(4) }
+        let group: u64 = if place == 0 { 0 } else if place < 6 { 16 } else if place < 15 { 32 } else if place < 28 { 48 } else { 64 }
+        let (kept, left) = (0u64, open.len())
+        for k in 0..open.len() {
+            let at = open[k].to_u64()
+            if x.places[at].to_u64() != place { open[kept] = open[k]; kept += 1; continue }
+            x.counts[at] = place.to_u8()
+            if ends > 0 { ends -= 1; left -= 1; continue }
+            let token = x.tables.trees[group + (if at < light { tree_light } else { tree_colour })].read(mut b)
+            if token < 7 {
+                ends = match token { 0 | 1 | 2 => token + 1, 3 => 4 + b.read(2), 4 => 8 + b.read(3), 5 => 16 + b.read(4), _ => b.read(12) }
+                // Zero means all blocks that are not complete.
+                if ends == 0 { ends = left }
+                ends -= 1
+                left -= 1
+                continue
+            }
+            let next = x.take_token(at, place, token, mut b)
+            if next > 63 { left -= 1; continue }
+            x.places[at] = next.to_u8()
+            open[kept] = open[k]
+            kept += 1
+        }
+        open.truncate(kept)
+    }
+}
+
+/// Keeps the number of a token, and gives the place after it.
+@inline
+priv fn Decoder.take_token(mut x: Decoder, at: u64, place: u64, token: u64, mut b: Bits) -> u64 {
+    if token < 9 { return place + 1 + b.read(if token == 7 { 3 } else { 6 }) }
+    let (zeros, size, minus) = (0u64, 1i64, false)
+    if token < 13 { size = (token.to_i64() - 7) / 2; minus = token & 1 == 0 } else {
+        minus = b.flag()
+        if token < 17 { size = token.to_i64() - 10 } else if token < 23 {
+            let (bits, first): (u64, i64) = [(1u64, 7i64), (2, 9), (3, 13), (4, 21), (5, 37), (9, 69)][token - 17]
+            size = first + b.read(bits).to_i64()
+        } else if token < 28 { zeros = token - 22 } else if token == 28 { zeros = 6 + b.read(2) } else if token == 29 { zeros = 10 + b.read(3) } else {
+            size = 2 + b.read(1).to_i64()
+            zeros = if token == 30 { 1 } else { 2 + b.read(1) }
+        }
+    }
+    let to = place + zeros
+    // A damaged picture can have too many numbers.
+    if to > 63 { return 64 }
+    let v = if minus { -size } else { size }
+    if to == 0 { x.averages[at] = v } else {
+        let k = ZIGZAG[to].to_u64()
+        x.numbers[at * 64 + k] = short(v * x.tables.factors[x.steps[at].to_u64() + k]).to_i32()
+    }
+    x.counts[at] = (to + 1).to_u8()
+    to + 1
+}
+
+/// The file has only the difference of an average from those near it. Section 7.8.
+priv fn Decoder.add_averages(mut x: Decoder, plane: u64) {
+    let a = x.areas[plane]
+    let last: [i64; 4] = [0; 4]
+    for v in 0..a.down { for u in 0..a.across {
+        let at = a.first + v * a.across + u
+        let from = x.froms[at]
+        if from == SAME { continue }
+        let set: u64 = 0
+        if u > 0 && x.froms[at - 1] == from { set = 1 }
+        if v > 0 {
+            let below = at - a.across
+            if u > 0 && x.froms[below - 1] == from { set |= 2 }
+            if x.froms[below] == from { set |= 4 }
+            if u + 1 < a.across && x.froms[below + 1] == from { set |= 8 }
+        }
+        let guess = last[from.to_u64()]
+        if set > 0 {
+            let w = NEAR[set]
+            let (left, corner, under) = (if set & 1 != 0 { x.averages[at - 1] } else { 0 }, if set & 2 != 0 { x.averages[at - a.across - 1] } else { 0 }, if set & 4 != 0 { x.averages[at - a.across] } else { 0 })
+            guess = (left * w[0] + corner * w[1] + under * w[2] + (if w[3] != 0 { x.averages[at - a.across + 1] * w[3] } else { 0 })) / w[4]
+            if set & 7 == 7 { if (guess - under).abs() > 128 { guess = under } else if (guess - left).abs() > 128 { guess = left } else if (guess - corner).abs() > 128 { guess = corner } }
+        }
+        let value = short(x.averages[at] + guess)
+        x.averages[at] = value
+        last[from.to_u64()] = value
+    } }
+}
+
+/// Makes the blocks that change. `to` has the last frame. Section 7.9.
+priv fn Decoder.make_plane(mut x: Decoder, plane: u64, level: u64, mut to: Plane) {
+    let a = x.areas[plane]
+    let (ux, uy): (i64, i64) = (if plane > 0 && x.head.form != 3 { 4 } else { 2 }, if plane > 0 && x.head.form == 0 { 4 } else { 2 })
+    let block: [i64; 64] = [0; 64]
+    for v in 0..a.down { for u in 0..a.across {
+        let at = a.first + v * a.across + u
+        let from = x.froms[at]
+        if from == SAME { continue }
+        let base = at * 64
+        let first = x.averages[at] * x.tables.factors[(level * 6 + (if from == WHOLE { 0 } else { 3 }) + plane) * 64]
+        if x.counts[at] < 2 { block[0] = short(first); vp6.to_points(mut block, true) } else {
+            for k in 1..64u64 { block[k] = x.numbers[base + k].to_i64(); x.numbers[base + k] = 0 }
+            block[0] = short(first)
+            vp6.to_points(mut block, false)
+        }
+        if from == WHOLE {
+            for y in 0..8u64 { let t = (v * 8 + y) * to.wide + u * 8; for n in 0..8u64 { to.d[t + n] = std.num.clamp(block[y * 8 + n] + 128, 0, 255).to_u8() } }
+        } else if from == LAST { add_block(x.last[plane], mut to, u * 8, v * 8, x.moves[at], ux, uy, block) } else { add_block(x.golden[plane], mut to, u * 8, v * 8, x.moves[at], ux, uy, block) }
+    } }
+}
+
+/// Adds the block to one from a frame before this one. `m` counts parts of a point, `ux` and `uy` for each point. Between two
+/// points, the value is that of both points, one on each side.
+priv fn add_block(from: Plane, mut to: Plane, left: u64, low: u64, m: (i64, i64), ux: i64, uy: i64, block: [i64; 64]) {
+    let (x1, y1) = (m.0.abs() / ux, m.1.abs() / uy)
+    let (x2, y2) = ((m.0.abs() + ux - 1) / ux, (m.1.abs() + uy - 1) / uy)
+    let (sx, sy): (i64, i64) = (if m.0 < 0 { -1 } else { 1 }, if m.1 < 0 { -1 } else { 1 })
+    let (wide, high) = (from.wide.to_i64(), from.high.to_i64())
+    let (ax, ay, bx, by) = (left.to_i64() + x1 * sx, low.to_i64() + y1 * sy, left.to_i64() + x2 * sx, low.to_i64() + y2 * sy)
+    let is_one = ax == bx && ay == by
+    let is_inside = std.num.min(ax, bx) >= 0 && std.num.min(ay, by) >= 0 && std.num.max(ax, bx) + 8 <= wide && std.num.max(ay, by) + 8 <= high
+    for y in 0..8u64 {
+        let t = (low + y) * to.wide + left
+        if is_inside {
+            let p = (ay.to_u64() + y) * from.wide + ax.to_u64()
+            if is_one { for n in 0..8u64 { to.d[t + n] = std.num.clamp(from.d[p + n].to_i64() + block[y * 8 + n], 0, 255).to_u8() } } else {
+                let q = (by.to_u64() + y) * from.wide + bx.to_u64()
+                for n in 0..8u64 { to.d[t + n] = std.num.clamp((from.d[p + n].to_i64() + from.d[q + n].to_i64() >> 1) + block[y * 8 + n], 0, 255).to_u8() }
+            }
+            continue
+        }
+        let (p, q) = (std.num.clamp(ay + y.to_i64(), 0, high - 1) * wide, std.num.clamp(by + y.to_i64(), 0, high - 1) * wide)
+        for n in 0..8u64 {
+            let (one, two) = (from.d[(p + std.num.clamp(ax + n.to_i64(), 0, wide - 1)).to_u64()], from.d[(q + std.num.clamp(bx + n.to_i64(), 0, wide - 1)).to_u64()])
+            to.d[t + n] = std.num.clamp((one.to_i64() + two.to_i64() >> 1) + block[y * 8 + n], 0, 255).to_u8()
+        }
+    }
+}
+
+/// Makes the points at one side of a block more equal. `at` is the first point after the side, `step` goes across the side and
+/// `along` goes along it. Section 7.10.
+@inline
+priv fn soften_side(mut d: Vec<u8>, at: u64, step: u64, along: u64, limit: i64) {
+    for n in 0..8u64 {
+        let p = at + n * along
+        let (a, b) = (d[p - step].to_i64(), d[p].to_i64())
+        let r = d[p - step * 2].to_i64() - 3 * a + 3 * b - d[p + step].to_i64() + 4 >> 3
+        let size = r.abs()
+        if size >= limit * 2 || size == 0 { continue }
+        let change = if size < limit { r } else if r < 0 { size - limit * 2 } else { limit * 2 - size }
+        d[p - step] = std.num.clamp(a + change, 0, 255).to_u8()
+        d[p] = std.num.clamp(b - change, 0, 255).to_u8()
+    }
+}
+
+priv fn Decoder.soften(x: Decoder, a: Area, limit: i64, mut to: Plane) {
+    let wide = to.wide
+    for v in 0..a.down { for u in 0..a.across {
+        let at = a.first + v * a.across + u
+        if x.froms[at] == SAME { continue }
+        let p = v * 8 * wide + u * 8
+        if u > 0 { soften_side(mut to.d, p, 1, wide, limit) }
+        if v > 0 { soften_side(mut to.d, p, wide, 1, limit) }
+        if u + 1 < a.across && x.froms[at + 1] == SAME { soften_side(mut to.d, p + 8, 1, wide, limit) }
+        if v + 1 < a.down && x.froms[at + a.across] == SAME { soften_side(mut to.d, p + 8 * wide, wide, 1, limit) }
+    } }
+}
+
+/// The part of the last frame that is the picture.
+priv fn Decoder.show(x: Decoder) -> Vec<u8> {
+    let (w, h) = x.size()
+    let out: Vec<u8> = Vec.with_capacity(w * h * 3 / 2)
+    let (left, top) = (x.head.left / 2 * 2, std.num.min((x.head.low + x.head.height + 1) / 2 * 2, x.head.down))
+    let light = x.last[0]
+    for y in 0..h { let from = (top - 1 - y) * light.wide + left; out.push_bytes(light.d[from..from + w]) }
+    let (tall, broad) = (x.head.form != 0, x.head.form == 3)
+    for n in 1..3u64 {
+        let p = x.last[n]
+        for y in 0..h / 2 {
+            if !tall { let from = (top / 2 - 1 - y) * p.wide + left / 2; out.push_bytes(p.d[from..from + w / 2]); continue }
+            let (a, b) = ((top - 1 - y * 2) * p.wide, (top - 2 - y * 2) * p.wide)
+            for k in 0..w / 2 {
+                let at = if broad { left + k * 2 } else { left / 2 + k }
+                let sum = p.d[a + at].to_u32() + p.d[b + at].to_u32()
+                if broad { sum += p.d[a + at + 1].to_u32() + p.d[b + at + 1].to_u32() }
+                out.push((if broad { (sum + 2) / 4 } else { (sum + 1) / 2 }).to_u8())
+            }
+        }
+    }
+    out
+}

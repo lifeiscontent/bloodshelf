@@ -18,6 +18,13 @@ priv const LANGUAGES: [(str, str, str); 52] = [
     ("th", "tha", "Thai"), ("uk", "ukr", "Ukrainian"), ("vi", "vie", "Vietnamese"), ("sq", "alb", "Albanian"),
 ]
 
+/// The code of three letters for a language that a file tells in any form. The result is empty for one that is not in the list.
+priv fn code_of_language(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    for l in LANGUAGES { if low == l.0 || low == l.1 || low == std.text.ascii_lower_str(l.2) { return l.1.clone() } }
+    ""
+}
+
 /// The name of one track. `other` is the name when the file tells nothing about the track.
 priv fn track_name(language: str, title: str, other: str) -> str {
     let name = language.clone()

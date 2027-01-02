@@ -14,6 +14,8 @@ priv const LAST_CAPTION_MS: i64 = 5_000
 priv const WORDS_DISC: str = "PGS "
 priv const WORDS_DVD: str = "DVDS"
 priv const WORDS_TV: str = "DVBS"
+/// The text in an `.ogm` file. See `oggfilm.blood`.
+priv const WORDS_OGM: str = "OGMT"
 
 priv fn words_kind(t: remux.Track) -> Option<subpics.Kind> {
     match t.codec {

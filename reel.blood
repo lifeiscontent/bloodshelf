@@ -317,7 +317,7 @@ pub fn needs_reel(name: str) -> bool {
     REELS.any({ end => n.ends_with(end) })
 }
 
-priv const REELS: [str; 19] = [".dv", ".dif", ".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
+priv const REELS: [str; 21] = [".ogv", ".ogm", ".dv", ".dif", ".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
 
 /// The first bytes tell the format. The ending of the name is often wrong.
 priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {

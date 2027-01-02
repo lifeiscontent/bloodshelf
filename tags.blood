@@ -19,6 +19,8 @@ pub struct Tags {
     pub track: i64 = 0,
     pub duration_ms: i64 = 0,
     pub codec: str = "",
+    /// The language of a track in a film, as the file tells it.
+    pub language: str = "",
     pub genres: Vec<str> = [],
     /// The picture of the album, as the file has it.
     pub cover: Vec<u8> = [],
@@ -288,6 +290,7 @@ priv fn take_comment(mut t: Tags, name: str, text: str) {
         "tracknumber" | "track" => t.track = first_number(text) ?? 0,
         "discnumber" | "disc" => t.disc = first_number(text) ?? 0,
         "date" | "year" => t.year = tag_year(text),
+        "language" => t.language = text.clone(),
         "genre" => add_genres(mut t.genres, text),
         "lyrics" | "syncedlyrics" | "unsyncedlyrics" | "unsynced lyrics" => take_lyrics(mut t, text),
         _ => {},

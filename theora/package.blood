@@ -1,0 +1,8 @@
+/// Decodes the pictures of Theora, which Ogg films have. It knows nothing about the server.
+Package {
+    name: "theora",
+    deps: [
+        // Both codecs come from VP3, thus their blocks become points in the same way.
+        Dep { name: "vp6", source: .Path { path: "../vp6" }, caps: [] },
+    ],
+}
