@@ -178,7 +178,7 @@ priv fn choose_copy(to: Server, mut d: Download) needs { http.Client, Store } fa
     if sounds.len() > 0 {
         let n = sounds.find_index({ t => t.language == d.language }) ?? 0
         d.sound = sounds[n].id
-        d.sound_name = track_name(sounds[n].language, sounds[n].title, "Sound ${n + 1}")
+        d.sound_name = sounds[n].name.clone()
     }
 }
 

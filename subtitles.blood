@@ -6,13 +6,15 @@ priv const MAX_SRT_BYTES: u64 = 8_388_608
 /// How long a caption stays when the file does not say.
 priv const DEFAULT_CUE_MS: i64 = 4_000
 
-/// One subtitle track, as the API sends it. `id` is `t` and a track index, or `f` and a file index.
+/// One subtitle track, as the API sends it. `id` is `t` and a track index, or `f` and the number of a file. See `file_id`.
 @derive(std.Json, Eq, Show)
 pub struct Subtitle {
     pub id: str,
     /// A language code, or an empty string.
     pub language: str,
     pub title: str,
+    /// The name for the menu of a player. See `languages.blood`.
+    pub name: str = "",
     /// The subtitles are pictures. See `captions.blood`.
     pub pictures: bool = false,
 }
@@ -288,6 +290,14 @@ priv fn srt_names(names: Vec<str>, name: str) -> Vec<str> {
     found
 }
 
+/// The id of a file with subtitles. It comes from the name, because a player that is open keeps the ids
+/// while the server adds and removes files.
+priv fn file_id(name: str) -> str {
+    let sum: u64 = 2_166_136_261
+    for b in std.bytes.of_str(name) { sum = ((sum ^ b.to_u64()) * 16_777_619) & 0xffff_ffff }
+    "f$sum"
+}
+
 /// Reads the language and the title from the middle of a name such as `Film.en.forced.srt`.
 priv fn describe_srt(name: str, video: str, id: str) -> Subtitle {
     let from = stem(video).len() + 1
@@ -318,7 +328,7 @@ pub fn list_subtitles(path: str) -> Vec<Subtitle> needs { Reels, std.sys.Fs } fa
     let found: Vec<Subtitle> = []
     let files = srt_files(path)?
     for i in 0..files.len() {
-        let own = describe_srt(files[i], std.path.file_name(path) ?? "", "f$i")
+        let own = describe_srt(files[i], std.path.file_name(path) ?? "", file_id(files[i]))
         own.pictures = is_caption_file(files[i])
         if !std.text.ascii_lower_str(files[i]).ends_with(".idx") { found.push(own); continue }
         // Each language of a DVD is one track.
@@ -326,7 +336,7 @@ pub fn list_subtitles(path: str) -> Vec<Subtitle> needs { Reels, std.sys.Fs } fa
         let languages = read_idx(std.text.from_utf8_lossy(text))
         for n in 0..languages.len() {
             let language = if languages[n].0.len() == 2 { languages[n].0.clone() } else { own.language.clone() }
-            found.push(Subtitle { id: "f$i.$n", language, title: own.title.clone(), pictures: true })
+            found.push(Subtitle { id: "${own.id}.$n", language, title: own.title.clone(), pictures: true })
         }
     }
     provide { Film(path) } {
@@ -339,6 +349,8 @@ pub fn list_subtitles(path: str) -> Vec<Subtitle> needs { Reels, std.sys.Fs } fa
             }
         }
     }
+    let names = track_names([(s.language.clone(), s.title.clone()) for s in found], "Subtitles")
+    for n in 0..found.len() { found[n].name = names[n].clone() }
     found
 }
 
@@ -391,15 +403,15 @@ pub fn read_subtitles(path: str, id: str) -> Option<str> needs { Reels, std.sys.
 }
 
 priv fn subtitle_cues(path: str, id: str) -> Option<Vec<Cue>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia, UnsupportedMedia } {
-    // This also makes sure that byte 1 is the start of a character.
-    if !id.starts_with("f") && !id.starts_with("t") { return .None }
-    let index = small_number(id[1..id.len()])?.to_u64()
     if id.starts_with("f") {
         let files = srt_files(path)?
-        if index >= files.len() || is_caption_file(files[index]) { return .None }
-        let data = std.sys.Fs.read_regular_bounded_nofollow(beside(path, files[index]), MAX_SRT_BYTES)?
-        return .Some(parse_words(files[index], decode_text(data)))
+        let file = files.find({ f => file_id(f) == id })?
+        if is_caption_file(file) { return .None }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(beside(path, file), MAX_SRT_BYTES)?
+        return .Some(parse_words(file, decode_text(data)))
     }
+    if !id.starts_with("t") { return .None }
+    let index = small_number(id[1..id.len()])?.to_u64()
     provide { Film(path) } {
         track_cues(index) catch {
             BadMedia { reason } => fail BadMedia { reason },

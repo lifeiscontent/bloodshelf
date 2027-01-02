@@ -1,0 +1,44 @@
+/// The names of the sounds and the subtitles, as each player shows them.
+namespace bloodshelf
+
+/// The languages by their codes of two and three letters.
+priv const LANGUAGES: [(str, str, str); 52] = [
+    ("en", "eng", "English"), ("es", "spa", "Spanish"), ("fr", "fra", "French"), ("fr", "fre", "French"),
+    ("de", "deu", "German"), ("de", "ger", "German"), ("it", "ita", "Italian"), ("pt", "por", "Portuguese"),
+    ("nl", "nld", "Dutch"), ("nl", "dut", "Dutch"), ("ja", "jpn", "Japanese"), ("ko", "kor", "Korean"),
+    ("zh", "zho", "Chinese"), ("zh", "chi", "Chinese"), ("ru", "rus", "Russian"), ("pl", "pol", "Polish"),
+    ("sv", "swe", "Swedish"), ("no", "nor", "Norwegian"), ("da", "dan", "Danish"), ("fi", "fin", "Finnish"),
+    ("tr", "tur", "Turkish"), ("ar", "ara", "Arabic"), ("he", "heb", "Hebrew"), ("hi", "hin", "Hindi"),
+    ("el", "ell", "Greek"), ("cs", "ces", "Czech"), ("el", "gre", "Greek"), ("cs", "cze", "Czech"),
+    ("sq", "sqi", "Albanian"), ("bn", "ben", "Bengali"), ("bs", "bos", "Bosnian"), ("bg", "bul", "Bulgarian"),
+    ("ca", "cat", "Catalan"), ("hr", "hrv", "Croatian"), ("et", "est", "Estonian"), ("hu", "hun", "Hungarian"),
+    ("id", "ind", "Indonesian"), ("ms", "msa", "Malay"), ("ms", "may", "Malay"), ("fa", "fas", "Persian"),
+    ("fa", "per", "Persian"), ("ro", "ron", "Romanian"), ("ro", "rum", "Romanian"), ("sr", "srp", "Serbian"),
+    ("sk", "slk", "Slovak"), ("sk", "slo", "Slovak"), ("sl", "slv", "Slovenian"), ("ta", "tam", "Tamil"),
+    ("th", "tha", "Thai"), ("uk", "ukr", "Ukrainian"), ("vi", "vie", "Vietnamese"), ("sq", "alb", "Albanian"),
+]
+
+/// The name of one track. `other` is the name when the file tells nothing about the track.
+priv fn track_name(language: str, title: str, other: str) -> str {
+    let name = language.clone()
+    for l in LANGUAGES { if l.0 == language || l.1 == language { name = l.2.clone() } }
+    if name.is_empty() { return if title.is_empty() { other.clone() } else { title.clone() } }
+    let number: Option<i64> = try std.num.parse_i64(title)
+    // The second file of a language has a name such as `Film.en.2.srt`.
+    if number.is_some() { return "$name $title" }
+    if title.is_empty() || title == name { return name }
+    "$name (${if title == "sdh" || title == "cc" { std.text.ascii_upper_str(title) } else { title.clone() }})"
+}
+
+/// The names of all tracks of one kind. Each name is different, because a player shows nothing else.
+pub fn track_names(tracks: [(str, str)], other: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tracks {
+        let name = track_name(t.0, t.1, other)
+        let n: u64 = 1
+        let own = name.clone()
+        while out.contains(own) { n += 1; own = "$name $n" }
+        out.push(own)
+    }
+    out
+}

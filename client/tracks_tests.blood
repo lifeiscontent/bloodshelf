@@ -9,12 +9,6 @@ test "the player reads the words of the subtitles" {
     assert lines_at(cues, 3600.5) == ["Late."]
 }
 
-test "a track has a name that a person can read" {
-    assert track_name("spa", "", "Subtitles 1") == "Spanish"
-    assert track_name("en", "Signs", "Subtitles 1") == "English (Signs)"
-    assert track_name("und", "", "Sound 2") == "Sound 2"
-}
-
 test "the app makes a full address from what a person types" {
     assert full_address(" living-room/ ") == "http://living-room:8666"
     assert full_address("http://10.0.0.2:9000") == "http://10.0.0.2:9000"

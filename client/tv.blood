@@ -77,6 +77,8 @@ pub struct Tv {
     /// The time of the next question about the channels, and about the channel that plays.
     pub next_at: f64 = 0.0,
     pub air_at: f64 = 0.0,
+    /// The time when the person chose the channel.
+    pub tuned_at: f64 = 0.0,
 }
 
 /// The name of the group with the channels that the owner hid.
@@ -84,6 +86,8 @@ priv const HIDDEN: str = "Hidden channels"
 /// The seconds between two questions.
 priv const TV_EVERY: f64 = 60.0
 priv const AIR_EVERY: f64 = 20.0
+/// A tuner that nobody uses is free after this many seconds.
+priv const TUNER_FREE: f64 = 8.0
 /// The guide comes in parts of this many seconds and this many channels.
 priv const GUIDE_BLOCK: i64 = 4 * 3600
 priv const GUIDE_ROWS: u64 = 24
@@ -268,6 +272,7 @@ pub fn watch_channel(mut s: State, id: i64) {
     let page: Page = if is_casting(s) { .Remote } else { .Player }
     if s.pages.is_empty() || s.pages[s.pages.len() - 1] != page { s.pages.push(page) }
     s.tv.air_at = 0.0
+    s.tv.tuned_at = s.now
 }
 
 /// The open player gets a channel in place of a film.
@@ -286,6 +291,8 @@ pub fn take_tuning(mut s: State, mut l: Line, id: i64, t: Tuning) {
         }
         return
     }
+    // The server keeps the tuner of a channel for some seconds after the person leaves it.
+    if t.busy.len() > 0 && opens && s.now - s.tv.tuned_at < TUNER_FREE { l.ask(.Air { id, pause: true }); return }
     if t.busy.len() > 0 {
         s.film[0].trouble = "All tuners are in use"
         s.film[0].busy = t.busy.clone()

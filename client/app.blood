@@ -1176,12 +1176,7 @@ pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Tr
     // The person just got these, and they can have the same language as those in the file.
     let new: Option<str> = .None
     if s.finds.fresh && s.finds.id == s.film[0].item.id {
-        // The ids are the places in the list, thus they are different now. The names stay.
-        let old: Vec<str> = [t.name.clone() for t in s.film[0].subtitles]
-        for n in 0..subtitles.len() {
-            let at: Option<u64> = old.find_index({ name => name == subtitles[n].name })
-            if at is .Some(x) { old[x] = "" } else if new.is_none() { new = .Some(subtitles[n].name.clone()) }
-        }
+        for t in subtitles { if !s.film[0].subtitles.any({ x => x.id == t.id }) { new = .Some(t.id.clone()) } }
     }
     s.finds.fresh = false
     defer choose_new(mut s, new)

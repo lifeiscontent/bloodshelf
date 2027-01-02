@@ -25,11 +25,12 @@ test "a SUP file next to a video gives a list and pictures" {
         std.sys.Fs.make_dir_all("/v")?
         std.sys.Fs.write("/v/Harbour.mp4", [])?
         std.sys.Fs.write("/v/Harbour.de.sup", small_sup())?
-        let .Some(list) = list_captions("/v/Harbour.mp4", "f0")? else { assert false; return }
+        let own = list_subtitles("/v/Harbour.mp4")?[0].id.clone()
+        let .Some(list) = list_captions("/v/Harbour.mp4", own)? else { assert false; return }
         assert list == [Caption { name: "2000_2000_0", from_ms: 2000, to_ms: 5000, x: 100, y: 960, w: 4, h: 2, screen_w: 1920, screen_h: 1080 }]
-        let .Some(image) = read_caption("/v/Harbour.mp4", "f0", "2000_2000_0")? else { assert false; return }
+        let .Some(image) = read_caption("/v/Harbour.mp4", own, "2000_2000_0")? else { assert false; return }
         assert png.decode(image, 100)?.rgb[0..3] == [255u8, 1, 0][0..]
-        for bad in ["2000_2001_0", "2000_2000_1", "x", "1_2"] { assert read_caption("/v/Harbour.mp4", "f0", bad)?.is_none() }
+        for bad in ["2000_2001_0", "2000_2000_1", "x", "1_2"] { assert read_caption("/v/Harbour.mp4", own, bad)?.is_none() }
         assert list_captions("/v/Harbour.mp4", "f1")?.is_none()
     }
 }

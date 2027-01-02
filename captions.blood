@@ -155,25 +155,31 @@ priv fn caption_file(path: str, part: u64) -> Option<CaptionFile> needs { std.sy
 /// The file with the pictures of an `.idx` file.
 priv fn sub_of(path: str) -> str { "${path[0..path.len() - 4]}.${if path.ends_with("IDX") { "SUB" } else { "sub" }}" }
 
-/// `f2` is a file, `f2.1` is the second language in it, and `t3` is a track of the video.
-priv fn caption_id(id: str) -> Option<(u64, u64)> {
-    if !id.starts_with("f") && !id.starts_with("t") { return .None }
-    let parts = id[1..id.len()].clone().split(".")
+/// `f25` is a file, `f25.1` is the second language in it, and `t3` is a track of the video.
+/// The result is the part before the dot, and the number after it.
+priv fn caption_id(id: str) -> Option<(str, u64)> {
+    let parts = id.split(".")
+    if parts.len() > 2 { return .None }
     let second = if parts.len() == 2 { small_number(parts[1])? } else { 0i64 }
-    if parts.len() > 2 { .None } else { .Some((small_number(parts[0])?.to_u64(), second.to_u64())) }
+    .Some((parts[0].clone(), second.to_u64()))
 }
+
+/// The number of the track in an id such as `t3`.
+priv fn caption_track(id: str) -> Option<u64> { if id.starts_with("t") { .Some(small_number(id[1..id.len()])?.to_u64()) } else { .None } }
 
 /// Lists the pictures of one track. The result is `None` when the video has no such track.
 pub fn list_captions(path: str, id: str) -> Option<Vec<Caption>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia, UnsupportedMedia } {
-    let (index, part) = caption_id(id)?
+    let (own, part) = caption_id(id)?
     if id.starts_with("f") {
         let files = srt_files(path)?
-        if index >= files.len() || !is_caption_file(files[index]) { return .None }
-        let f = (caption_file(beside(path, files[index]), part)?)?
+        let file = files.find({ f => file_id(f) == own })?
+        if !is_caption_file(file) { return .None }
+        let f = (caption_file(beside(path, file), part)?)?
         let l = Lister { decoder: subpics.Decoder.new(f.kind, f.setup, false), kind: f.kind }
         for (ms, d) in f.packets { l.take(ms, ms, d) }
         return .Some((move l).finish())
     }
+    let index = caption_track(own)?
     provide { Film(path) } {
         track_captions(index) catch {
             BadMedia { reason } => fail BadMedia { reason },
@@ -197,12 +203,13 @@ priv fn track_captions(index: u64) -> Option<Vec<Caption>> needs { remux.Source 
 
 /// Makes one picture as PNG. The result is `None` when there is none with this name.
 pub fn read_caption(path: str, id: str, name: str) -> Option<Vec<u8>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia } {
-    let (index, part) = caption_id(id)?
+    let (own, part) = caption_id(id)?
     let (start, show, number) = caption_numbers(name)?
     if id.starts_with("f") {
         let files = srt_files(path)?
-        if index >= files.len() || !is_caption_file(files[index]) { return .None }
-        let f = (caption_file(beside(path, files[index]), part)?)?
+        let file = files.find({ f => file_id(f) == own })?
+        if !is_caption_file(file) { return .None }
+        let f = (caption_file(beside(path, file), part)?)?
         let finder = Finder { decoder: subpics.Decoder.new(f.kind, f.setup, true), show, number }
         for (ms, d) in f.packets {
             if ms < start { continue }
@@ -211,6 +218,7 @@ pub fn read_caption(path: str, id: str, name: str) -> Option<Vec<u8>> needs { Re
         }
         return .None
     }
+    let index = caption_track(own)?
     provide { Film(path) } { track_caption(index, start, show, number) catch { e => fail bad(e) } }
 }
 

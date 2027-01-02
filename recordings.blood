@@ -116,6 +116,7 @@ priv fn step_recordings(mut takes: Vec<Take>, now: i64) needs { Live, Shelf, std
         if size > before { trouble = if full { trouble } else { "" } } else if trouble.is_empty() { trouble = r.trouble.clone() }
         if over || full {
             finish_recording(r, size, trouble)?
+            Live.release(r.channel)
             let _: Option<Take> = try takes.remove(n)
             continue
         }

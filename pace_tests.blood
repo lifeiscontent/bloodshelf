@@ -17,6 +17,15 @@ test "a slow server offers only what it can make while the film plays" {
     assert lines_for(false, 5.0) == [720, 360]
     assert lines_for(false, 12.0) == [360]
     assert lines_for(false, 25.0) == []
+    // Interlaced H.264 needs more time, and the speed for other films does not tell it.
+    let paces = Paces {}
+    let fields = Load { codec: .Woven, pixels: 1920 * 1080, rate: 25.0, needed: false }
+    let all: Vec<Quality> = [Quality { lines: 360, width: 640, height: 360, bitrate: 900_000, mime: "" }]
+    assert useful_qualities(all, fields, paces).is_empty()
+    paces.learn(.Avc, Pace { decode: 3.0, encode: 20.0 })
+    assert useful_qualities(all, fields, paces).len() == 0
+    paces.learn(.Woven, Pace { decode: 5.0, encode: 20.0 })
+    assert useful_qualities(all, fields, paces).len() == 1
     // Not each browser plays HEVC, thus slow pictures are better than none.
     assert lines_for(true, 25.0) == [360]
 }

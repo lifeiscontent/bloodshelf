@@ -7,13 +7,13 @@ test "subtitles that the person finds in the player are in the film, and the fil
     let s = State { home: Home { films: [film] }, words_language: "en" }
     let l = Line { to: Server { address: "http://localhost" }, asked: std.Set.new() }
     start(mut s, 7, true)
-    take_tracks(mut s, [], [words("f0", "English (2)"), words("f1", "English")], [])
+    take_tracks(mut s, [], [words("f12", "English 2"), words("f9", "English")], [])
     let _ = on(mut s, .FindHere, ui.Cmds.new<Msg>())
     assert !s.film[0].playing && s.pages.len() == 2 && s.finds.busy
     take_found(mut s, 7, "en", [FoundWords { id: 40, name: "Lantern", language: "en", downloads: 2, exact: true, sounds: false, machine: false }], "")
     take_got(mut s, mut l, 7, 40, "Added.")
     assert s.film[0].playing && s.pages == [.Player] && l.waiting.any({ a => a.ask is .Tracks { id: 7 } })
     // The film has English subtitles already, and the new ones are on the screen.
-    take_tracks(mut s, [], [words("f0", "English (2)"), words("f1", "English (3)"), words("f2", "English")], [])
+    take_tracks(mut s, [], [words("f12", "English 2"), words("f40", "English 3"), words("f9", "English")], [])
     assert s.film[0].words == 1
 }

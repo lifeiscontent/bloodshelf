@@ -32,6 +32,25 @@ test "a usual screen gets a list without the HDR pictures" {
     assert film_list(info, [], ListWish { only_usual: true }).contains("PQ")
 }
 
+test "Chrome gets one codec for the pictures and one for the sounds" {
+    let avc = "video/mp4; codecs=\"avc1.640028\""
+    let info = StreamInfo {
+        mime: "video/mp4; codecs=\"hvc1.1.6.L120.B0\"", bitrate: 9, width: 1920, height: 1080, range: "SDR", duration: 4.0, segments: [], pieces: [],
+        qualities: [Quality { lines: 1080, width: 1920, height: 1080, bitrate: 8, mime: avc.clone() }, Quality { lines: 360, width: 640, height: 360, bitrate: 1, mime: avc.clone() }],
+        sounds: [SoundTrack { id: 1, language: "", title: "", codec: "flac", channels: 6, mime: "audio/mp4; codecs=\"fLaC\"", converts: true }],
+    }
+    let wish = ListWish { surround: true, steady: true }
+    let list = film_list(info, [], wish)
+    assert !list.contains("hvc1") && !list.contains("fLaC") && list.contains("converted/360") && list.contains("surround/1")
+    // A server that cannot make the full size in time gives the film as it is.
+    let _: Option<Quality> = try info.qualities.remove(0)
+    let list = film_list(info, [], wish)
+    assert list.contains("hvc1") && !list.contains("avc1")
+    // And a browser without HEVC asks again.
+    let list = film_list(info, [], ListWish { only_usual: true, ..wish })
+    assert !list.contains("hvc1") && list.contains("converted/360")
+}
+
 /// An `hvcC` record with one sequence parameter set.
 priv fn record_of(header: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.filled(22, 0)

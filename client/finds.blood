@@ -91,7 +91,7 @@ priv fn leave_finds(mut s: State) {
 
 /// Shows these subtitles in the film.
 priv fn choose_new(mut s: State, new: Option<str>) {
-    if new is .Some(name) && s.film.len() > 0 && s.film[0].subtitles.find_index({ t => t.name == name }) is .Some(n) { choose_words(mut s, n.to_i64()) }
+    if new is .Some(id) && s.film.len() > 0 && s.film[0].subtitles.find_index({ t => t.id == id }) is .Some(n) { choose_words(mut s, n.to_i64()) }
 }
 
 priv fn look_for_words(mut s: State) {

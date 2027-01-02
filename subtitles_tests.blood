@@ -46,3 +46,21 @@ test "a subtitle file in UTF-16" {
     assert decode_text([0xff, 0xfe, 0x41, 0x00, 0xe9, 0x00, 0x2c, 0x20, 0x3d, 0xd8, 0x00, 0xde]) == "A\u{e9}\u{202c}\u{1f600}"
     assert decode_text([0xfe, 0xff, 0x00, 0x41, 0x00]) == "A"
 }
+
+test "each track has a name that a person can read, and no two are the same" {
+    let tracks: Vec<(str, str)> = [("en", ""), ("en", "2"), ("eng", ""), ("spa", ""), ("en", "Signs"), ("en", "sdh"), ("", "Director"), ("", ""), ("", "")]
+    assert track_names(tracks, "Subtitles") == ["English", "English 2", "English 3", "Spanish", "English (Signs)", "English (SDH)", "Director", "Subtitles", "Subtitles 2"]
+}
+
+test "the id of a subtitle file stays when another file is added" {
+    provide { std.sys.MemFs, ReelsLive, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Harbour.mp4", [])?
+        std.sys.Fs.write("/v/Harbour.en.srt", std.bytes.of_str("1\n00:00:01,000 --> 00:00:02,000\nFirst\n"))?
+        let id = list_subtitles("/v/Harbour.mp4")?[0].id.clone()
+        std.sys.Fs.write("/v/Harbour.en.2.srt", std.bytes.of_str("1\n00:00:01,000 --> 00:00:02,000\nSecond\n"))?
+        assert [s.name.clone() for s in list_subtitles("/v/Harbour.mp4")?] == ["English 2", "English"]
+        assert (read_subtitles("/v/Harbour.mp4", id)? ?? "").contains("First")
+    }
+}

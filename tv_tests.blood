@@ -179,9 +179,19 @@ test "a broadcast becomes pieces that start with a key picture, and a channel is
         for n in 1..pieces.len() { assert pieces[n].start == pieces[n - 1].end && pieces[n].end == pieces[n].start + 36_000 }
         assert Live.tune(station, false).ready
         assert (Live.list(7) ?? "").contains("#EXT-X-MEDIA-SEQUENCE:0\n")
-        assert (Live.film(7, false) ?? "").starts_with("#EXTM3U")
+        assert (Live.film(7, ListWish {}) ?? "").starts_with("#EXTM3U")
         Live.stop(7, "the channel has a lock")
         assert Live.tune(station, false).trouble == "the channel has a lock"
         assert std.sys.Fs.list("/live")?.is_empty()
+    }
+}
+
+test "the tuner of a recording that is over is free" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, LiveIn("/live"), CopiesIn("/copies") } {
+        let _ = Live.tune(Station { id: 7, name: "Harbour One", address: "", source: 1, most: 1 }, true)
+        let other = Station { id: 8, name: "Long Beach", address: "", source: 1, most: 1 }
+        assert Live.tune(other, false).busy == ["Harbour One"]
+        Live.release(7)
+        assert Live.tune(other, false) == Tuning { ready: false }
     }
 }

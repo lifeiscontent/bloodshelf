@@ -41,8 +41,13 @@ priv struct Broadcast {
     bad: u64 = 0,
     trouble: str = "",
     info: Option<StreamInfo> = .None,
+    load: Option<Load> = .None,
     longest: i64 = 0,
 }
+
+/// A converted part. A player often asks for the same part two times, and two people can watch the same channel.
+priv struct MadePart { id: i64, lines: u64, n: u64, wall_ms: i64, bytes: Vec<u8> }
+priv const MOST_MADE: u64 = 16
 
 /// The answer to a person who wants a channel. It is ready when it has pictures. `busy` has the names of the channels
 /// that use all tuners.
@@ -52,6 +57,8 @@ pub struct Tuning { pub ready: bool, pub trouble: str = "", pub busy: Vec<str> =
 pub shareable service Live {
     /// Opens the channel, or tells how far it is. A recording can take the place of a person who watches.
     fn tune(station: Station, record: bool) -> Tuning
+    /// A recording of the channel is over, thus its tuner is free for a different channel.
+    fn release(id: i64)
     /// Gives a channel that has no connection to the caller.
     priv fn claim() -> Option<Station>
     priv fn goes_on(id: i64) -> bool
@@ -60,7 +67,7 @@ pub shareable service Live {
     priv fn put(id: i64, fresh: Fresh, cut: bool) fails { std.sys.IoError }
     priv fn stop(id: i64, trouble: str)
     /// The two kinds of list. The result is `None` when the channel has no pictures yet.
-    fn film(id: i64, only_usual: bool) -> Option<str>
+    fn film(id: i64, wish: ListWish) -> Option<str>
     fn list(id: i64) -> Option<str>
     fn part(id: i64, kind: StreamKind, name: str) -> Option<Vec<u8>> fails { BadMedia, std.sys.IoError }
     /// The pieces from the number `n` on.
@@ -86,7 +93,7 @@ priv fn live_reel(clock: Timeline, zero: i64) -> Reel needs { remux.Source } fai
 }
 
 /// What the lists tell about the channel, from one of its pieces.
-priv fn live_info(size: u64, seconds: f64) -> StreamInfo needs { remux.Source } fails { BadMedia, remux.Error } {
+priv fn live_info(size: u64, seconds: f64) -> (StreamInfo, Load) needs { remux.Source } fails { BadMedia, remux.Error } {
     let media = remux.open()?
     let picked = pick_tracks(media) catch { UnsupportedMedia { codec } => fail BadMedia { reason: "$codec pictures" }, BadMedia { reason } => fail BadMedia { reason: reason.clone() } }
     let t = media.tracks[picked[0]]
@@ -95,12 +102,12 @@ priv fn live_info(size: u64, seconds: f64) -> StreamInfo needs { remux.Source } 
         let own = media.tracks[sounds[n].id]
         if own.can_mux() { sounds[n].mime = remux.Muxer.new([remux.MuxTrack.of(own)], 0.0)?.mime() }
     }
-    StreamInfo {
+    (StreamInfo {
         mime: if plays_somewhere(t) { remux.Muxer.new([remux.MuxTrack.of(t)], 0.0)?.mime() } else { "" },
         bitrate: std.num.max((size.to_f64() * 8.0 / seconds.max(1.0)).to_u64(), 1),
         width: t.width.to_u64(), height: t.height.to_u64(), range: range_of(colour_of(t) ?? remux.Color {}), duration: 0.0,
         segments: [], sounds, qualities: qualities(t)?, pieces: [],
-    }
+    }, load_of(t, picture_rate(media, picked[0])?))
 }
 
 priv fn piece_seconds(p: AirPiece) -> (f64, f64) { ((p.start - p.zero).to_f64() / TICKS_A_SECOND.to_f64(), (p.end - p.start).to_f64() / TICKS_A_SECOND.to_f64()) }
@@ -218,6 +225,7 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
     let paces: std.sync.Shared<std.sync.Mutex<Paces>> = std.sync.Shared.new_mutex<Paces>(Paces {})
     let converters: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     let waiting: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let made: std.sync.Shared<std.sync.Mutex<Vec<MadePart>>> = std.sync.Shared.new_mutex<Vec<MadePart>>([])
 
     fn tune(station: Station, record: bool) -> Tuning {
         let now = now_ms()
@@ -253,6 +261,10 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
         })
     }
 
+    fn release(id: i64) {
+        std.sync.Shared.with_mutex(shared, { mut all => if place_of_channel(all, id) is .Some(n) { all[n].recorded_at = 0 } })
+    }
+
     fn goes_on(id: i64) -> bool {
         let now = now_ms()
         std.sync.Shared.with_mutex(shared, { mut all =>
@@ -280,7 +292,7 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
         std.sys.Fs.write(path, fresh.bytes.clone())?
         std.sys.Fs.write("$path.tail", fresh.tail.clone())?
         let known = std.sync.Shared.with_mutex(shared, { mut all => if place_of_channel(all, id) is .Some(b) { all[b].info.is_some() && all[b].look == fresh.look } else { true } })
-        let info: Option<StreamInfo> = .None
+        let info: Option<(StreamInfo, Load)> = .None
         let trouble = ""
         if !known {
             let bytes = fresh.bytes.clone()
@@ -303,7 +315,7 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
             }
             if all[b].pieces.is_empty() || cut || all[b].look != fresh.look { all[b].look_at = number }
             all[b].look = fresh.look.clone()
-            if move info is .Some(i) { all[b].info = .Some(move i) }
+            if move info is .Some((i, l)) { all[b].info = .Some(move i); all[b].load = .Some(l) }
             all[b].next = number + 1
             all[b].longest = std.num.max(all[b].longest, fresh.end - fresh.start)
             all[b].pieces.push(AirPiece {
@@ -325,16 +337,15 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
         })
     }
 
-    fn film(id: i64, only_usual: bool) -> Option<str> {
+    fn film(id: i64, wish: ListWish) -> Option<str> {
         let known = std.sync.Shared.with_mutex(paces, { mut p => p })
         std.sync.Shared.with_mutex(shared, { mut all =>
             let .Some(n) = place_of_channel(all, id) else { return .None }
             all[n].asked_at = now_ms()
             let .Some(i) = all[n].info else { return .None }
             let info = i.clone()
-            let load = Load { codec: .Avc, pixels: info.width * info.height, rate: 30.0, needed: info.mime.is_empty() }
-            info.qualities = useful_qualities(info.qualities, load, known)
-            .Some(film_list(info, [], ListWish { only_usual }))
+            if all[n].load is .Some(l) { info.qualities = useful_qualities(info.qualities, l, known) }
+            .Some(film_list(info, [], wish))
         })
     }
 
@@ -361,16 +372,27 @@ pub layer LiveIn(dir: str): Live needs { std.sys.Fs, std.sys.Clock, std.tasks.Ta
         let bytes: Vec<u8> = []
         let clock = p.clock
         // Converted sound needs some of the sound before it.
+        let lines: u64 = match kind { .Converted { lines } => if header { 0 } else { lines }, _ => 0 }
+        let same: Option<Vec<u8>> = std.sync.Shared.with_mutex(made, { mut all => if lines > 0 && all.find({ m => m.id == id && m.lines == lines && m.n == p.n && m.wall_ms == p.wall_ms }) is .Some(m) { Option.Some(m.bytes.clone()) } else { Option.None } })
+        if same is .Some(b) { return .Some(b.clone()) }
         if kind is .Aac { .. } && before is .Some(b) {
             bytes.push_bytes(std.sys.Fs.read(b.path)?)
             clock = b.clock
         }
         bytes.push_bytes(std.sys.Fs.read(p.path)?)
         bytes.push_bytes(std.sys.Fs.read("${p.path}.tail")?)
-        try { provide { Held(move bytes) } { provide { Tuned(clock, p.zero) } { make_live_part(kind, header, p, paces, converters, waiting)? } } } catch {
+        let out = try { provide { Held(move bytes) } { provide { Tuned(clock, p.zero) } { make_live_part(kind, header, p, paces, converters, waiting)? } } } catch {
             BadMedia { reason } => fail BadMedia { reason: reason.clone() },
             e => fail bad(e),
         }
+        if lines > 0 && out is .Some(b) {
+            let new = MadePart { id, lines, n: p.n, wall_ms: p.wall_ms, bytes: b.clone() }
+            std.sync.Shared.with_mutex(made, { mut all =>
+                if all.len() >= MOST_MADE { let _: Option<MadePart> = try all.remove(0) }
+                all.push(move new)
+            })
+        }
+        out
     }
 
     fn after(id: i64, n: u64) -> Vec<AirPiece> {

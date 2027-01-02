@@ -81,7 +81,8 @@ vtt() { printf 'WEBVTT\n\n00:00:01.%s --> 00:00:02.%s\n%s, a zebra.\n' "$1" "$2"
 zulu=$(id_of Zulu)
 [ "$(get "/media/$zulu/subtitles/t2")" = "$(vtt 023 523 '<i>Look</i>')" ]
 [ "$(get "/media/$zulu/subtitles/t3")" = "$(vtt 023 523 Look)" ]
-[ "$(get "/media/$id/subtitles/f0")" = "$(vtt 000 500 '<i>Look</i>')" ]
+words=$(get "/api/items/$id/subtitles" | sed -n 's/.*"id":"\(f[0-9]*\)".*/\1/p')
+[ "$(get "/media/$id/subtitles/$words")" = "$(vtt 000 500 '<i>Look</i>')" ]
 get "/api/items/$id/subtitles" | grep -q '"language":"fr"'
 echo "ok: the subtitles of a track and of a file are correct"
 

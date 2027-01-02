@@ -19,6 +19,8 @@ pub struct SoundTrack {
     pub id: u64,
     pub language: str,
     pub title: str,
+    /// The name for the menu of a player. See `languages.blood`.
+    pub name: str = "",
     pub codec: str,
     pub channels: u64,
     /// The type of the sound as the file has it. It is empty when MP4 cannot hold it.
@@ -109,6 +111,8 @@ priv fn describe_sounds(media: remux.Media, first: Option<u64>) -> Vec<SoundTrac
         if first == .Some(t.index) { best.push(sound) } else { others.push(sound) }
     }
     best.append_move(move others)
+    let names = track_names([(t.language.clone(), t.title.clone()) for t in best], "Sound")
+    for n in 0..best.len() { best[n].name = names[n].clone() }
     best
 }
 

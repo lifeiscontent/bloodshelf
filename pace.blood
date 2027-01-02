@@ -9,21 +9,23 @@ pub struct Pace { pub decode: f64, pub encode: f64 }
 
 /// The groups of codecs that need different time.
 @derive(Copy, Eq, Show)
-pub enum PaceKind { Avc, Hevc, Old, Av1 }
+pub enum PaceKind { Avc, Woven, Hevc, Old, Av1 }
 
 priv fn pace_kind(t: remux.Track) -> PaceKind {
-    match picture_codec(t) { .Some(.Hevc) => .Hevc, .Some(.Av1) => .Av1, .Some(.Avc) => .Avc, _ => .Old }
+    match picture_codec(t) { .Some(.Hevc) => .Hevc, .Some(.Av1) => .Av1, .Some(.Avc) => if is_woven(t) { .Woven } else { .Avc }, _ => .Old }
 }
 
 /// What the server knows. It knows nothing before the first piece.
 @derive(Copy)
-pub struct Paces { avc: Option<Pace> = .None, hevc: Option<Pace> = .None, old: Option<Pace> = .None, av1: Option<Pace> = .None }
+pub struct Paces { avc: Option<Pace> = .None, woven: Option<Pace> = .None, hevc: Option<Pace> = .None, old: Option<Pace> = .None, av1: Option<Pace> = .None }
 
 /// The part of the time that the server may use. The rest is for the network, and for a part of the film
 /// that is more difficult.
 priv const BUSY: f64 = 0.8
 /// The HEVC decoder uses less of the processor cores. This is for a server that knows only H.264.
 priv const HEVC_COST: f64 = 1.8
+/// Interlaced H.264 pictures need one processor core for each film, and the others need all of them.
+priv const WOVEN_COST: f64 = 8.0
 /// The packets that tell the picture rate.
 priv const RATE_PACKETS: u64 = 48
 priv const USUAL_RATE: f64 = 24.0
@@ -39,6 +41,7 @@ priv fn mixed(old: Option<Pace>, new: Pace) -> Pace {
 pub fn Paces.learn(mut p: Paces, kind: PaceKind, new: Pace) {
     match kind {
         .Avc => p.avc = .Some(mixed(p.avc, new)),
+        .Woven => p.woven = .Some(mixed(p.woven, new)),
         .Hevc => p.hevc = .Some(mixed(p.hevc, new)),
         .Old => p.old = .Some(mixed(p.old, new)),
         .Av1 => p.av1 = .Some(mixed(p.av1, new)),
@@ -47,9 +50,11 @@ pub fn Paces.learn(mut p: Paces, kind: PaceKind, new: Pace) {
 
 /// The speed for a film. The result is `None` when the server knows nothing.
 pub fn Paces.of(p: Paces, kind: PaceKind) -> Option<Pace> {
-    let own = match kind { .Avc => p.avc, .Hevc => p.hevc, .Old => p.old, .Av1 => p.av1 }
+    let own = match kind { .Avc => p.avc, .Woven => p.woven, .Hevc => p.hevc, .Old => p.old, .Av1 => p.av1 }
     if own.is_some() { return own }
     match kind {
+        // Each player can play them as they are, thus the server does not try to change them before it knows its speed.
+        .Woven => if p.avc is .Some(a) { .Some(Pace { decode: a.decode * WOVEN_COST, encode: a.encode }) } else { .Some(Pace { decode: 25.0, encode: 25.0 }) },
         .Hevc => p.avc.map({ move a => Pace { decode: a.decode * HEVC_COST, encode: a.encode } }),
         .Av1 => if p.hevc.is_some() { p.hevc } else { p.avc.map({ move a => Pace { decode: a.decode * HEVC_COST, encode: a.encode } }) },
         _ => if p.avc.is_some() { p.avc } else { p.hevc },

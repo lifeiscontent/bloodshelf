@@ -112,7 +112,7 @@ priv struct Knock { token: str, name: str, password: str, device: str }
 priv struct Change { id: i64, secret: str }
 
 @derive(std.Json)
-priv struct SoundTrack { id: i64, language: str, title: str, mime: str, converts: bool }
+priv struct SoundTrack { id: i64, language: str, name: str, mime: str, converts: bool }
 
 @derive(std.Json)
 priv struct Stream { mime: str, sounds: Vec<SoundTrack>, height: u64, qualities: Vec<Quality> }
@@ -122,7 +122,7 @@ priv struct Stream { mime: str, sounds: Vec<SoundTrack>, height: u64, qualities:
 pub struct Quality { pub lines: u64, pub width: u64, pub height: u64 }
 
 @derive(std.Json)
-priv struct SubtitleTrack { id: str, language: str, title: str, pictures: bool = false }
+priv struct SubtitleTrack { id: str, language: str, name: str, pictures: bool = false }
 
 /// One subtitle that is a picture. The place counts in the pixels of a screen of `screen_w` and `screen_h`.
 @derive(std.Json)
@@ -664,11 +664,11 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             // The list for the player leaves out a sound that the server cannot give.
             let sounds: Vec<Track> = []
             for t in stream.sounds {
-                if t.mime.len() > 0 || t.converts { sounds.push(Track { id: "", language: t.language.clone(), name: track_name(t.language, t.title, "Sound ${sounds.len() + 1}") }) }
+                if t.mime.len() > 0 || t.converts { sounds.push(Track { id: "", language: t.language.clone(), name: t.name.clone() }) }
             }
             let subtitles: Vec<Track> = []
             for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? {
-                subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: track_name(t.language, t.title, "Subtitles ${subtitles.len() + 1}"), pictures: t.pictures })
+                subtitles.push(Track { id: t.id.clone(), language: t.language.clone(), name: t.name.clone(), pictures: t.pictures })
             }
             // The player limits the size, thus only smaller sizes are a choice.
             let qualities: Vec<Quality> = [q for q in stream.qualities if q.height < stream.height]
