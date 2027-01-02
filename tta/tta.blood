@@ -1,0 +1,160 @@
+/// True Audio keeps about one second in each frame, and a frame decodes alone.
+namespace tta
+
+pub struct Error { pub reason: str }
+
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+@derive(Copy)
+pub struct Form { pub channels: u64, pub bits: u64, pub rate: u64 }
+
+@derive(Copy)
+pub struct Frame { pub at: u64, pub size: u64, pub count: u64 }
+
+pub struct Head { pub form: Form, pub samples: u64, pub frame: u64, pub frames: Vec<Frame> }
+
+priv fn load(d: [u8], at: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for n in 0..size { if at + n < d.len() { v = v | d[at + n].to_u64() << (n * 8) } }
+    v
+}
+
+/// The samples of a frame: 256 parts of 245 of a second.
+pub fn frame_of(rate: u64) -> u64 { rate * 256 / 245 }
+
+/// The number of bytes that `read_head` needs, from the first 22 bytes.
+pub fn head_size(d: [u8]) -> Option<u64> {
+    if d.len() < 22 || load(d, 0, 4) != 0x31415454 { return .None }
+    let frame = frame_of(load(d, 10, 4))
+    if frame == 0 { return .None }
+    .Some(26 + (load(d, 14, 4) + frame - 1) / frame * 4)
+}
+
+/// Reads the first 22 bytes of a file. An MKV file keeps them for the track. The second number is the samples of the file.
+pub fn read_form(d: [u8]) -> (Form, u64) fails { Error } {
+    if d.len() < 22 || load(d, 0, 4) != 0x31415454 { fail bad("it is not a True Audio file") }
+    let (kind, f) = (load(d, 4, 2), Form { channels: load(d, 6, 2), bits: load(d, 8, 2), rate: load(d, 10, 4) })
+    if kind == 2 { fail bad("the file has a password") }
+    if kind != 1 || f.channels == 0 || f.channels > 8 || f.bits != 8 && f.bits != 16 && f.bits != 24 || f.rate == 0 || f.rate > 1_000_000 { fail bad("the format is not known") }
+    (f, load(d, 14, 4))
+}
+
+/// Reads the head of a file with `size` bytes. A frame that is not complete in the file is not in the list.
+pub fn read_head(d: [u8], size: u64) -> Head fails { Error } {
+    let (f, samples) = read_form(d)?
+    let need = head_size(d) ?? 0
+    if need > d.len() { fail bad("the head is not complete") }
+    let (frame, at, frames): (u64, u64, Vec<Frame>) = (frame_of(f.rate), need, [])
+    for n in 0..(need - 26) / 4 {
+        let long = load(d, 22 + n * 4, 4)
+        if at + long > size { break }
+        frames.push(Frame { at, size: long, count: std.num.min(samples - n * frame, frame) })
+        at += long
+    }
+    Head { form: f, samples, frame, frames }
+}
+
+/// Bits from the least significant end.
+priv struct Bits { d: Vec<u8>, at: u64, store: u64, count: u64 }
+
+@inline
+fn Bits.fill(mut b: Bits) {
+    while b.count <= 48 {
+        if b.at < b.d.len() { b.store = b.store | b.d[b.at].to_u64() << b.count }
+        b.at += 1
+        b.count += 8
+    }
+}
+
+@inline
+fn Bits.read(mut b: Bits, size: u64) -> u64 {
+    if b.count < size { b.fill() }
+    let v = b.store & (1u64 << size) - 1
+    b.store = b.store >> size
+    b.count -= size
+    v
+}
+
+@inline
+fn Bits.ones(mut b: Bits) -> u64 {
+    let n: u64 = 0
+    loop {
+        if b.count == 0 { b.fill() }
+        let bit = b.store & 1
+        b.store = b.store >> 1
+        b.count -= 1
+        if bit == 0 { return n }
+        n += 1
+    }
+}
+
+@inline
+priv fn wrap(v: i64) -> i64 { ((v & 0xffff_ffff) ^ 0x8000_0000) - 0x8000_0000 }
+
+/// The size of the next number, from the sum of the numbers before.
+@derive(Copy)
+priv struct Size { k: u64 = 10, sum: u64 = 16384 }
+
+@inline
+fn Size.follow(mut s: Size, v: u64) {
+    s.sum = s.sum + v - (s.sum >> 4) & 0xffff_ffff
+    if s.k > 0 && s.sum < 1u64 << (s.k + 4) { s.k -= 1 } else if s.k < 27 && s.sum > 1u64 << (s.k + 5) { s.k += 1 }
+}
+
+priv struct Side { small: Size, large: Size, m: [i64; 8], dx: [i64; 8], dl: [i64; 8], left: i64, last: i64, shift: i64, slow: i64 }
+
+@inline
+fn Side.next(mut s: Side, mut b: Bits) -> i64 {
+    let (ones, v) = (b.ones(), 0u64)
+    if ones == 0 { v = b.read(s.small.k) } else {
+        v = (ones - 1 << s.large.k) + b.read(s.large.k) & 0xffff_ffff
+        s.large.follow(v)
+        v = v + (1u64 << s.small.k) & 0xffff_ffff
+    }
+    s.small.follow(v)
+    let e = if v & 1 == 1 { (v + 1 >> 1).to_i64() } else { -(v >> 1).to_i64() }
+    let (way, sum): (i64, i64) = (if s.left > 0 { 1 } else if s.left < 0 { -1 } else { 0 }, 1i64 << (s.shift - 1))
+    for n in 0..8u64 {
+        s.m[n] = wrap(s.m[n] + way * s.dx[n])
+        sum += s.dl[n] * s.m[n]
+    }
+    let o = wrap(e + (wrap(sum) >> s.shift))
+    for n in 0..4u64 { s.dx[n] = s.dx[n + 1]; s.dl[n] = s.dl[n + 1] }
+    let (a, c, d) = (s.dl[5], s.dl[6], s.dl[7])
+    s.dx[4] = if s.dl[4] < 0 { -1 } else { 1 }
+    s.dx[5] = if a < 0 { -2 } else { 2 }
+    s.dx[6] = if c < 0 { -2 } else { 2 }
+    s.dx[7] = if d < 0 { -4 } else { 4 }
+    s.dl[7] = o
+    s.dl[6] = wrap(o - d)
+    s.dl[5] = wrap(s.dl[6] - c)
+    s.dl[4] = wrap(s.dl[5] - a)
+    s.left = e
+    s.last = wrap(o + ((s.last << s.slow) - s.last >> s.slow))
+    s.last
+}
+
+/// Decodes the frame `d` with up to `count` samples for each channel. The channels are in turn, from -1 to 1.
+pub fn decode(f: Form, d: [u8], count: u64) -> Vec<f32> fails { Error } {
+    if d.len() < 4 || f.channels == 0 || f.channels > 8 || f.bits == 0 || f.bits > 24 { fail bad("the frame is too short") }
+    let end = d.len() - 4
+    if std.hash.crc32(d[0..end]).to_u64() != load(d, end, 4) { fail bad("the check of the frame is wrong") }
+    let b = Bits { d: d[0..end].to_vec(), at: 0, store: 0, count: 0 }
+    let sides: Vec<Side> = []
+    for _ in 0..f.channels {
+        sides.push(Side { small: Size {}, large: Size {}, m: [0; 8], dx: [0; 8], dl: [0; 8], left: 0, last: 0, shift: if f.bits == 16 { 9 } else { 10 }, slow: if f.bits == 8 { 4 } else { 5 } })
+    }
+    let out: Vec<f32> = Vec.with_capacity(std.num.min(count * f.channels, d.len() * 8))
+    let (now, most): ([i64; 8], u64) = ([0; 8], f.channels - 1)
+    let scale = 1.0 / (1u64 << (f.bits - 1)).to_f64()
+    for _ in 0..count {
+        for c in 0..f.channels { now[c] = sides[c].next(mut b) }
+        // The check is correct, thus the frame is only shorter than the file says.
+        if b.at * 8 - b.count > b.d.len() * 8 { break }
+        // The last channel has the middle of the last two. Each other one is a difference.
+        if most > 0 { now[most] = wrap(now[most] + now[most - 1] / 2) }
+        for c in 0..most { let n = most - 1 - c; now[n] = wrap(now[n + 1] - now[n]) }
+        for c in 0..f.channels { out.push((now[c].to_f64() * scale).to_f32()) }
+    }
+    out
+}

@@ -1,0 +1,51 @@
+namespace bloodshelf
+
+/// The same tone of 440 Hz with 400 samples. The WavPack file also has a tag.
+priv const WAVPACK_FILE: str = "d3Zwa9YBAAAQBAAAkAEAAAAAAACQAQAABRi8EJ9MFgtoAndhdgAhJ1JJRkZmAwAAV0FWRWZtdCAQAAAAAQABAEAfAACAPgAAAgAQAExJU1QaAAAASU5GT0lTRlQOAAAATGF2ZjYzLjE2LjEwMABkYXRhIAMAAEIDV1dHVkgAQwN3dmhtCwAEApD1+vQFA2cJ+giDCWUCAAAAACoAipwAAP//vl3+/31h///7/fr/31+EZP//fSv//6ty0LNcKVoAgjBwL0YcfaqAUnNXDyYMs2AT2q8NBBQQDQcSM4nQS5J+qAMJOr7NCB6S4yaRVkpzapPjcaQoIcVFBCZxMCr7gjhnhhXAGDFfA94CSvKGiDaGlW3ilozNgVb4wu7GAEqQnJNtLhOuU+oag0Goqy/W/hpGS17AuBiaYglbKraikowe1gfEQKju2pA1NVOyOrPVEQUKex17fDhZZvBJj05oQJhr/TIHyiBAND5mRZkCrt1c4hhWrn58hHDSJudO7TU6nbrqVVOwkHG7AKfJJqJnWF9AFAQz0gt7I6dC4JlVy8AmSqamtlhFMnVCsxsHbjLxF/AKU5TDItnAECy5CnmVjBGTB82ToSi38KzmuQ1CLoO4CU6g5pOm/C8CXdg0nUFQRVRBR0VY0AcAAEcAAAACAAAAAAAAoAAAAAAAAAAACAAAAAAAAABUaXRsZQBMb3cgVGlkZQMAAAAAAAAAVHJhY2sAMy85QVBFVEFHRVjQBwAARwAAAAIAAAAAAACAAAAAAAAAAAA="
+priv const TTA_FILE: str = "VFRBMQEAAQAQAEAfAACQAQAAj3tFEcwBAACV5B0cALhqVlvHV4qHWJp9J2j4TchJldPBQSJfdtfSX9YrvWaKtx9kBMQcDuvhOoQnZIgywCLt1WrRrsO9We5tkLyEGJeUUZniSR/KWBMcPVLzf92XbzmXqZlmdg3J6J7awZmoIQgXbsHiMH03sPN70N126NMfCIN0shKc6SQiH5LYULeJ9/U6dnOpelwCUajN/ByO95gHJJmUc+Fsu1u+rftaddUKO8BtnDM8g+EPLTs8nbC1tj2td7FbaUhGMjBNaRjTG1rsOaCnh6Kt9L2dnXRqumekABpErvknnhnOQDmjZ/cr3G+jhfhqDsKEZj7vUwws8kgYGS256e1ufLkdm9iBmWy0c5ztJDPxZ6OyzSY732HpFYxrwZgj+nwTDxiYMxGJ9ssus9g27byqgIg+YPBBcmeBSUCj8k49Kzf0ro8DdLoDjp1yuOgxOLSrbb3munvWSENgxkwYesT4Qewgri29W/YtanSlYGPOiJwwJzyETkfPt6Gvu7jF0oAxamj80JkRqMkn9pdXVzfkCiiVC8/k2CCPQuIQi+WmL7CIhVAGibiECBBRXIREiBlkmEcV1ECJsYY8JRH2oEgq9sCo89iShpoKsMU20pAF8oIIhkFQRVRBR0VY0AcAAD0AAAABAAAAAAAAoAAAAAAAAAAADQAAAAAAAABlbmNvZGVyAExhdmY2My4xNi4xMDBBUEVUQUdFWNAHAAA9AAAAAQAAAAAAAIAAAAAAAAAAAA=="
+/// A sound that is at one level for some time, with 24 bits, from the years when the encoder had other rules.
+priv const APE_FILE: str = "TUFDIJYPAAA0AAAAGAAAAAQAAAAsAAAAMAEAAAAAAAAAAAAAGak52l9bn2UySilT+JSCWugDAAAAIAEAgAAAAAEAAAAYAAEARKwAAHwAAABSSUZGpAEAAFdBVkVmbXQgEAAAAAEAAQBErAAAzAQCAAMAGABkYXRhgAEAAOcTrncAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgYV+AEBbaHrChL668kMMcp7Ns2FwyI09qdGPKDh1ySWfq+YbrOkecfvCsJxW1qI91BNHNh8OmRb9KgYq32p8e8vCienP1rVmSg9bXvnXTT5J4ujh4jGHbpHcyboi+JCquJdw5PJNFqMKGFtQYWIp1IPMWMr342bll3YNa/Q0m9XCdWKV10fKByPFHY3EMlwjoTj8vxwZ3oKUOV/g2j//obFyb9Ps25TQngUAoIlFWnJq2q9aFZeQ+UtLzXAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAA="
+
+/// The 16-bit samples of the left side.
+priv fn left_side(path: str, rate: u64, count: u64) -> Vec<i64> needs { Reels, std.sys.Fs } fails { BadMedia, remux.Error, std.sys.IoError } {
+    provide { Film(path) } {
+        let d = decode_sound(remux.open()?, 0, 0, rate, 0, count.to_i64())?
+        [le(d, n * 4, 2).to_u16().to_i16().to_i64() for n in 0..count]
+    }
+}
+
+test "songs of WavPack, Monkey's Audio and True Audio have their tags and their exact sound" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        for (name, file) in [("a.wv", WAVPACK_FILE), ("a.tta", TTA_FILE), ("a.ape", APE_FILE)] { std.sys.Fs.write("/v/$name", std.enc.base64_decode_vec(std.bytes.of_str(file), .Standard)?)? }
+        assert read_tags("/v/a.wv", .Wavpack)? == Tags { title: "Low Tide", track: 3, duration_ms: 50, codec: "wavpack" }
+        assert read_tags("/v/a.tta", .Tta)? == Tags { duration_ms: 50, codec: "tta" }
+        assert read_tags("/v/a.ape", .Ape)? == Tags { duration_ms: 2, codec: "ape" }
+        let (a, b) = (left_side("/v/a.wv", 8000, 400)?, left_side("/v/a.tta", 8000, 400)?)
+        assert a == b
+        for n in 0..400u64 { assert (a[n].to_f64() - 4095.0 * std.f64.sin(n.to_f64() * 440.0 * 2.0 * std.f64.PI / 8000.0)).abs() < 2.0 }
+        let c = left_side("/v/a.ape", 44_100, 128)?
+        assert c[0] == 0 && (c[64] - 5_000_000 / 256).abs() <= 1 && c[33] == c[64] && c[127] == 0
+    }
+}
+
+test "a damaged song of these kinds does not stop the server" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        for (name, text) in [("wv", WAVPACK_FILE), ("tta", TTA_FILE), ("ape", APE_FILE)] {
+            let file = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)?
+            for n in 0..file.len() / 5 {
+                let bad = file.clone()
+                bad[n * 5] = bad[n * 5] ^ [0xFFu8, 0x10, 0x81][n % 3]
+                if n % 4 == 3 { bad.truncate(n * 5) }
+                let path = "/v/$n.$name"
+                std.sys.Fs.write(path, bad)?
+                let .Some(kind) = song_kind(path) else { continue }
+                let _: Option<Tags> = try read_tags(path, kind)
+                let _: Option<Option<Vec<u8>>> = try song_part(path, .Segment { index: 0 })
+            }
+        }
+    }
+}

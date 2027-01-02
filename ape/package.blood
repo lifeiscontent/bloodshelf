@@ -1,0 +1,2 @@
+/// Decodes the sound of Monkey's Audio. It knows nothing about the server.
+Package { name: "ape", deps: [] }

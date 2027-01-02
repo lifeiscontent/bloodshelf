@@ -1,0 +1,191 @@
+/// The numbers of a WavPack block. Three averages for each side tell how long the next number probably is.
+namespace wavpack
+
+/// The logarithm with base 2, in parts of 256, of a number and half a part more.
+fn log2(v: i64) -> i64 {
+    let n = (v + (v >> 9)).to_u64()
+    let bits: u64 = 0
+    while bits < 40 && n >> bits > 0 { bits += 1 }
+    (bits << 8).to_i64() + LOG2[(if bits < 9 { n << (9 - bits) } else { n >> (bits - 9) }) & 255].to_i64()
+}
+
+/// The power of 2 for a number in parts of 256.
+fn power(v: i64) -> i64 {
+    if v < 0 { return -power(-v) }
+    let (m, high) = (EXP2[(v & 255).to_u64()].to_i64() | 256, v >> 8)
+    if high <= 9 { m >> (9 - high) } else { wrap(m << std.num.min(high - 9, 31)) }
+}
+
+/// Bits from the least significant end. Past the end come zeros, and `spent` tells it.
+struct Bits { d: Vec<u8>, at: u64, store: u64, count: u64, spent: bool }
+
+fn Bits.new(d: [u8]) -> Bits { Bits { d: d.to_vec(), at: 0, store: 0, count: 0, spent: false } }
+
+@inline
+fn Bits.fill(mut b: Bits) {
+    while b.count <= 48 {
+        if b.at < b.d.len() { b.store = b.store | b.d[b.at].to_u64() << b.count } else if b.at > b.d.len() + 16 { b.spent = true }
+        b.at += 1
+        b.count += 8
+    }
+}
+
+/// Reads up to 32 bits.
+@inline
+fn Bits.read(mut b: Bits, size: u64) -> u64 {
+    if b.count < size { b.fill() }
+    let v = b.store & ((1u64 << size) - 1)
+    b.store = b.store >> size
+    b.count -= size
+    v
+}
+
+/// Counts the ones before the next zero.
+@inline
+fn Bits.ones(mut b: Bits, most: u64) -> u64 {
+    let n: u64 = 0
+    while n < most {
+        if b.count == 0 { b.fill() }
+        let bit = b.store & 1
+        b.store = b.store >> 1
+        b.count -= 1
+        if bit == 0 { break }
+        n += 1
+    }
+    n
+}
+
+/// A number whose length comes first.
+fn Bits.long(mut b: Bits, most: u64) -> u64 {
+    let n = b.ones(most)
+    if n < 2 { n } else { 1u64 << (n - 1) | b.read(n - 1) }
+}
+
+/// Hybrid sound keeps only the high part of each number. The size of the lost part follows the level of the sound.
+struct Hybrid { follows: bool, balances: bool, level: [i64; 2], rate: [i64; 2], step: [i64; 2] }
+
+fn Hybrid.new(flags: u64, d: [u8]) -> Hybrid fails { Error } {
+    let x = Hybrid { follows: flags & 0x200 != 0, balances: flags & 0x400 != 0, level: [0, 0], rate: [0, 0], step: [0, 0] }
+    let sides: u64 = if flags & 0x4000_0004 != 0 { 1 } else { 2 }
+    let at: u64 = 0
+    if d.len() < sides * (if x.follows { 4 } else { 2 }) { fail bad("the block has no hybrid facts") }
+    if x.follows { for n in 0..sides { x.level[n] = power(load(d, at, 2).to_u16().to_i16().to_i64()); at += 2 } }
+    for n in 0..sides { x.rate[n] = (load(d, at, 2) << 16).to_i64(); at += 2 }
+    if d.len() >= at + sides * 2 { for n in 0..sides { x.step[n] = power(load(d, at, 2).to_u16().to_i16().to_i64()); at += 2 } }
+    x
+}
+
+/// The size of the lost part for the next sample of each side.
+fn Hybrid.limits(mut x: Hybrid, single: bool) -> (i64, i64) {
+    for n in 0..2u64 { x.rate[n] = (x.rate[n] + x.step[n]) & 0xffff_ffff }
+    let (r0, r1) = (x.rate[0] >> 16, x.rate[1] >> 16)
+    if !x.follows { return (power(r0), power(r1)) }
+    let (l0, l1) = (x.level[0] + 128 >> 8, x.level[1] + 128 >> 8)
+    if !single && x.balances {
+        let b = l1 - l0 + r1 + 1 >> 1
+        if b > r0 { r1 = r0 * 2; r0 = 0 } else if -b > r0 { r0 = r0 * 2; r1 = 0 } else { r1 = r0 + b; r0 = r0 - b }
+    }
+    (if l0 - r0 > -256 { power(l0 - r0 + 256) } else { 0 }, if l1 - r1 > -256 { power(l1 - r1 + 256) } else { 0 })
+}
+
+@inline
+fn Hybrid.follow(mut x: Hybrid, side: u64, v: i64) { if x.follows { x.level[side] += log2(v) - (x.level[side] + 128 >> 8) } }
+
+struct Words { b: Bits, m: [i64; 6], hybrid: Option<Hybrid> }
+
+fn Words.new(d: [u8], medians: [i64]) -> Words {
+    let m: [i64; 6] = [0; 6]
+    for n in 0..6u64 { m[n] = medians[n] & 0xffff_ffff }
+    Words { b: Bits.new(d), m, hybrid: .None }
+}
+
+@inline
+priv fn Words.up(mut x: Words, n: u64, size: i64) { x.m[n] += (x.m[n] + size) / size * 5 }
+
+@inline
+priv fn Words.down(mut x: Words, n: u64, size: i64) { x.m[n] -= (x.m[n] + size - 2) / size * 2 }
+
+/// Reads `count` numbers for each side. After the end of the data, the rest is zero.
+fn Words.read(mut x: Words, count: u64, single: bool) -> Vec<i64> {
+    let all = if single { count } else { count * 2 }
+    let out: Vec<i64> = Vec.with_capacity(all)
+    let (had_zero, had_one, zeros, after_zeros) = (false, false, 0u64, false)
+    let hybrid = std.mem.replace(mut x.hybrid, .None)
+    let (is_hybrid, h) = if hybrid is .Some(v) { (true, v.clone()) } else { (false, Hybrid { follows: false, balances: false, level: [0, 0], rate: [0, 0], step: [0, 0] }) }
+    let limits: (i64, i64) = (0, 0)
+    while out.len() < all {
+        let side = if single { 0u64 } else { out.len() & 1 }
+        if is_hybrid && side == 0 { limits = h.limits(single) }
+        if zeros > 0 { zeros -= 1; h.follow(side, 0); out.push(0); continue }
+        // Silence is a count of zeros.
+        if x.m[0] < 2 && (single || x.m[3] < 2) && !had_zero && !had_one && !after_zeros {
+            let n = x.b.long(33)
+            if n > 0 {
+                x.m = [0; 6]
+                zeros = n - 1
+                after_zeros = true
+                h.follow(side, 0)
+                out.push(0)
+                continue
+            }
+        }
+        after_zeros = false
+        let ones: u64 = 0
+        if had_zero { had_zero = false } else {
+            ones = x.b.ones(17)
+            if ones >= 16 {
+                // More ones than that are the end of the data.
+                let more = x.b.long(33)
+                if ones == 17 || x.b.spent { break }
+                ones = 16 + more
+            }
+            let carry: u64 = if had_one { 1 } else { 0 }
+            had_one = ones & 1 == 1
+            had_zero = !had_one
+            ones = (ones >> 1) + carry
+        }
+        let (m, low) = (side * 3, 0i64)
+        let size = (x.m[m] >> 4) + 1
+        if ones == 0 { x.down(m, 128) } else {
+            low = size
+            x.up(m, 128)
+            size = (x.m[m + 1] >> 4) + 1
+            if ones == 1 { x.down(m + 1, 64) } else {
+                low += size
+                x.up(m + 1, 64)
+                size = (x.m[m + 2] >> 4) + 1
+                if ones == 2 { x.down(m + 2, 32) } else {
+                    low += (ones - 2).to_i64() * size
+                    x.up(m + 2, 32)
+                }
+            }
+        }
+        if low > 0x7fff_ffff || size > 0x7fff_ffff { break }
+        let limit = if side == 0 { limits.0 } else { limits.1 }
+        if limit == 0 { low += x.b.below(size.to_u64()).to_i64() } else {
+            let high = low + size - 1
+            while high - low > limit {
+                let middle = high + low + 1 >> 1
+                if x.b.read(1) == 1 { low = middle } else { high = middle - 1 }
+            }
+            low = high + low + 1 >> 1
+        }
+        h.follow(side, low)
+        out.push(if x.b.read(1) == 1 { -low - 1 } else { low })
+        if x.b.spent { break }
+    }
+    while out.len() < all { out.push(0) }
+    out
+}
+
+/// Reads a number that is less than `size`. The small ones have one bit less.
+@inline
+fn Bits.below(mut b: Bits, size: u64) -> u64 {
+    let most = size - 1
+    if most == 0 { return 0 }
+    let bits: u64 = 1
+    while most >> bits > 0 { bits += 1 }
+    let short = (1u64 << bits) - most - 1
+    let v = b.read(bits - 1)
+    if v < short { v } else { v * 2 - short + b.read(1) }
+}

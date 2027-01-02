@@ -315,6 +315,13 @@ priv const REELS: [str; 17] = [".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", "
 priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
     let d = t.bytes(0, std.num.min(t.size, 16))?
     if d.len() < 16 { fail bad_reel("the file is too small") }
+    let past = past_id3(mut t)?
+    match if past + 4 <= t.size { four(t.bytes(past, 4)?, 0) } else { "" } {
+        "WVPK" => return index_wavpack(mut t, past)?,
+        "MAC." | "MACF" => return index_ape(mut t, past)?,
+        "TTA1" => return index_tta(mut t, past)?,
+        _ => {},
+    }
     if four(d, 0) == "OGGS" { return index_ogg(mut t)? }
     if le(d, 0, 4) == ASF_HEAD { return index_asf(mut t)? }
     if four(d, 0) == "RIFF" { return index_avi(mut t)? }

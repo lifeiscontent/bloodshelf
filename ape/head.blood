@@ -1,0 +1,91 @@
+/// The start of a Monkey's Audio file: the format of the sound and the place of each frame.
+namespace ape
+
+pub struct Error { pub reason: str }
+
+fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// How the sound is in the file. Versions are the number of the release times 1000, thus 3990 is 3.99.
+@derive(Copy)
+pub struct Form { pub version: u64, pub level: u64, pub flags: u64, pub bits: u64, pub channels: u64, pub rate: u64 }
+
+/// A frame decodes alone. It starts at a word of four bytes, and `skip` is the number of bits before its own data.
+@derive(Copy)
+pub struct Frame { pub at: u64, pub size: u64, pub skip: u64, pub count: u64 }
+
+pub struct Head { pub form: Form, pub samples: u64, pub frame: u64, pub frames: Vec<Frame> }
+
+fn load(d: [u8], at: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    for n in 0..size { if at + n < d.len() { v = v | d[at + n].to_u64() << (n * 8) } }
+    v
+}
+
+/// Where the parts of the head are.
+@derive(Copy)
+priv struct Places { form: Form, table: u64, entries: u64, data: u64, tail: u64, frame: u64, last: u64, frames: u64 }
+
+/// Files before 3.98 have a short head.
+priv fn old_places(d: [u8]) -> Places {
+    let (version, level, flags) = (load(d, 4, 2), load(d, 6, 2), load(d, 8, 2))
+    let frames = load(d, 24, 4)
+    let (at, entries) = (32u64, frames)
+    if flags & 4 != 0 { at += 4 }
+    if flags & 16 != 0 { entries = load(d, at, 4); at += 4 }
+    if flags & 32 == 0 { at += load(d, 16, 4) }
+    let frame: u64 = if version >= 3950 { 73728 * 4 } else if version >= 3900 || version >= 3800 && level == 4000 { 73728 } else { 9216 }
+    Places {
+        form: Form { version, level, flags, bits: if flags & 1 != 0 { 8 } else if flags & 8 != 0 { 24 } else { 16 }, channels: load(d, 10, 2), rate: load(d, 12, 4) },
+        table: at, entries, data: at + entries * (if version <= 3800 { 5 } else { 4 }), tail: load(d, 20, 4), frame, last: load(d, 28, 4), frames,
+    }
+}
+
+priv fn new_places(d: [u8]) -> Places {
+    let h = load(d, 8, 4)
+    let (table, size) = (h + load(d, 12, 4), load(d, 16, 4))
+    Places {
+        form: Form { version: load(d, 4, 2), level: load(d, h, 2), flags: load(d, h + 2, 2), bits: load(d, h + 16, 2), channels: load(d, h + 18, 2), rate: load(d, h + 20, 4) },
+        table, entries: size / 4, data: table + size + load(d, 20, 4), tail: load(d, 32, 4), frame: load(d, h + 4, 4), last: load(d, h + 8, 4), frames: load(d, h + 12, 4),
+    }
+}
+
+priv fn places(d: [u8]) -> Option<Places> {
+    if d.len() < 76 || load(d, 0, 3) != 0x43414D || d[3] != 0x20 && d[3] != 0x46 { return .None }
+    .Some(if load(d, 4, 2) >= 3980 { new_places(d) } else { old_places(d) })
+}
+
+/// The number of bytes that `read_head` needs, from the first 76 bytes.
+pub fn head_size(d: [u8]) -> Option<u64> {
+    let p = places(d)?
+    .Some(p.table + p.entries * 5)
+}
+
+/// Reads the head of a file with `size` bytes. A frame that is not complete in the file is not in the list.
+pub fn read_head(d: [u8], size: u64) -> Head fails { Error } {
+    let .Some(p) = places(d) else { fail bad("it is not a Monkey's Audio file") }
+    let f = p.form
+    if f.version < 3800 { fail bad("versions before 3.80 are not supported") }
+    if f.channels == 0 || f.channels > 8 || f.rate == 0 || p.frame == 0 || p.frame > 10_000_000 || p.last > p.frame || p.frames == 0 || p.frames > p.entries { fail bad("the head is damaged") }
+    if f.bits != 8 && f.bits != 16 && f.bits != 24 && f.bits != 32 { fail bad("the size of the samples is not supported") }
+    if p.table + p.entries * 4 > d.len() { fail bad("the head is not complete") }
+    let starts: Vec<u64> = Vec.with_capacity(p.frames + 1)
+    let (high, before) = (0u64, 0u64)
+    for n in 0..p.frames {
+        let v = load(d, p.table + n * 4, 4)
+        if v < before { high += 1u64 << 32 }
+        before = v
+        starts.push(high + v)
+    }
+    let first = starts[0]
+    let end = std.num.max(size - std.num.min(p.tail, size), first)
+    let frames: Vec<Frame> = Vec.with_capacity(p.frames)
+    for n in 0..p.frames {
+        // Version 3.80 starts a frame at any bit of a word.
+        let (from, bits) = if f.version > 3800 { (starts[n] - (starts[n] - first & 3), (starts[n] - first & 3) * 8) } else { (starts[n], load(d, p.table + p.entries * 4 + n, 1)) }
+        let to = if n + 1 < p.frames { std.num.min(starts[n + 1] + 7, size) } else { end + 3 }
+        to = std.num.min(to, size)
+        if to <= from + 8 { break }
+        frames.push(Frame { at: from, size: to - from, skip: bits, count: if n + 1 < p.frames { p.frame } else { p.last } })
+    }
+    Head { form: f, samples: (p.frames - 1) * p.frame + p.last, frame: p.frame, frames }
+}

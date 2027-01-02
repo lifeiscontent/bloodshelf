@@ -1,6 +1,6 @@
 /// The media server, and its apps.
 Workspace {
-    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "subpics", "client", "cast", "mac", "ios", "web", "web/wasm"]
+    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "wavpack", "ape", "tta", "subpics", "client", "cast", "mac", "ios", "web", "web/wasm"]
     toolchain: "0.0.30"
     grants: [
         // The AAC encoder uses only its types, but the package can also read files.

@@ -1,0 +1,263 @@
+/// Songs that lose nothing and that only some players know: WavPack, Monkey's Audio and True Audio.
+namespace bloodshelf
+
+/// The largest head of a file that the server reads. It is enough for some days of sound.
+priv const MAX_SONG_HEAD: u64 = 16_777_216
+
+priv fn ends_in(name: str, all: [str]) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    all.any({ e => n.ends_with(e) })
+}
+
+pub fn is_wavpack(name: str) -> bool { ends_in(name, [".wv"]) }
+pub fn is_ape(name: str) -> bool { ends_in(name, [".ape", ".mac"]) }
+pub fn is_tta(name: str) -> bool { ends_in(name, [".tta"]) }
+
+/// Where the file starts after an ID3 tag.
+priv fn past_id3(mut t: Tape) -> u64 needs { remux.Source } fails { BadMedia } {
+    if t.size < 10 { return 0 }
+    let d = t.bytes(0, 10)?
+    if d[0] != 'I' || d[1] != 'D' || d[2] != '3' { return 0 }
+    let end = 10 + load_soft_u32(d, 6) + (if d[5] & 16 != 0 { 10 } else { 0 })
+    if end < t.size { end } else { 0 }
+}
+
+/// A head has a list with the places of its frames, thus its size comes from its first bytes.
+priv fn whole_head(mut t: Tape, at: u64, first: u64, size: fn([u8]) -> Option<u64>) -> Vec<u8> needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(at, std.num.min(first, t.size - at))?
+    let .Some(all) = size(d) else { fail bad_reel("the head of the song is damaged") }
+    if all > MAX_SONG_HEAD { fail bad_reel("the head of the song is too large") }
+    t.bytes(at, std.num.min(all, t.size - at))?
+}
+
+priv fn read_ape(mut t: Tape, at: u64) -> ape.Head needs { remux.Source } fails { BadMedia } {
+    let d = whole_head(mut t, at, 76, { d => ape.head_size(d) })?
+    ape.read_head(d, t.size - at) catch { ape.Error { reason } => fail bad_reel(reason) }
+}
+
+priv fn read_tta(mut t: Tape, at: u64) -> (tta.Head, Vec<u8>) needs { remux.Source } fails { BadMedia } {
+    let d = whole_head(mut t, at, 22, { d => tta.head_size(d) })?
+    (tta.read_head(d, t.size - at) catch { tta.Error { reason } => fail bad_reel(reason) }, d[0..22].to_vec())
+}
+
+/// A frame of Monkey's Audio does not tell its length or its first bit. The box `pack` has these facts of all frames.
+priv fn index_ape(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let h = read_ape(mut t, base)?
+    let f = h.form
+    if h.frames.is_empty() { fail bad_reel("the file has no sound") }
+    let facts = words([f.version, f.level, f.flags, f.bits, f.channels, f.rate, h.frame, h.samples])
+    for x in h.frames { facts.push(x.skip.to_u8()) }
+    let clips: Vec<Clip> = [Clip { from: h.frames[n].at, size: h.frames[n].size, at: (n * h.frame).to_i64(), key: true } for n in 0..h.frames.len()]
+    [Strip { is_video: false, entry: sound_entry("ape ", f.channels, f.bits, f.rate, [mp4_box("pack", [facts])]), rate: f.rate.to_i64(), last: h.frames[h.frames.len() - 1].count.to_i64(), size: t.size - base, runs: [Run { from: 0, at: base }], clips }]
+}
+
+priv fn index_tta(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (h, facts) = read_tta(mut t, base)?
+    let f = h.form
+    if h.frames.is_empty() { fail bad_reel("the file has no sound") }
+    let clips: Vec<Clip> = [Clip { from: h.frames[n].at, size: h.frames[n].size, at: (n * h.frame).to_i64(), key: true } for n in 0..h.frames.len()]
+    [Strip { is_video: false, entry: sound_entry("tta1", f.channels, f.bits, f.rate, [mp4_box("pack", [facts])]), rate: f.rate.to_i64(), last: h.frames[h.frames.len() - 1].count.to_i64(), size: t.size - base, runs: [Run { from: 0, at: base }], clips }]
+}
+
+/// The head of the block at `at` or, after damaged bytes, of the next one. The first number is its place.
+priv fn wavpack_block(mut t: Tape, at: u64) -> Option<(u64, wavpack.Head)> needs { remux.Source } fails { BadMedia } {
+    for n in at..std.num.min(at + 1_048_576, t.size) {
+        if n + wavpack.HEAD_SIZE > t.size { return .None }
+        if t.window[t.reach(n, 1)?] != 'w' { continue }
+        if wavpack.read_head(t.bytes(n, wavpack.HEAD_SIZE)?) is .Some(h) { return if n + h.size > t.size { .None } else { .Some((n, h)) } }
+    }
+    .None
+}
+
+/// A piece of sound is one block, or some blocks when it has more than two channels.
+priv fn wavpack_piece(mut t: Tape, at: u64) -> Option<(u64, u64, wavpack.Head)> needs { remux.Source } fails { BadMedia } {
+    let .Some((from, first)) = wavpack_block(mut t, at)? else { return .None }
+    let (end, h) = (from + first.size, first)
+    while !h.is_last() {
+        let .Some((next, b)) = wavpack_block(mut t, end)? else { return .None }
+        if next != end || b.is_first() { break }
+        end += b.size
+        h = b
+    }
+    .Some((from, end, first))
+}
+
+priv fn wavpack_format(mut t: Tape, from: u64, end: u64) -> wavpack.Format needs { remux.Source } fails { BadMedia } {
+    let .Some(f) = wavpack.read_format(t.bytes(from, end - from)?) else { fail bad_reel("the head of the song is damaged") }
+    if f.rate == 0 || f.channels == 0 || f.channels > 255 { fail bad_reel("the head of the song is damaged") }
+    f
+}
+
+priv fn index_wavpack(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (clips, at, now): (Vec<Clip>, u64, i64) = ([], base, 0)
+    let format = wavpack.Format { rate: 0, channels: 0, mask: 0 }
+    let last: i64 = 0
+    while wavpack_piece(mut t, at)? is .Some((from, end, h)) {
+        if h.is_dsd() { fail bad_reel("the server does not know WavPack with the sound of an SACD") }
+        if format.rate == 0 { format = wavpack_format(mut t, from, end)? }
+        if h.samples > 0 { clips.push(Clip { from, size: end - from, at: now, key: true }); last = h.samples.to_i64(); now += last }
+        at = end
+        if clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
+    }
+    if clips.is_empty() { fail bad_reel("the file has no sound") }
+    [Strip { is_video: false, entry: sound_entry("wvpk", format.channels, 16, format.rate, []), rate: format.rate.to_i64(), last, size: t.size, runs: [Run { from: 0, at: 0 }], clips }]
+}
+
+/// The facts of a track with Monkey's Audio or True Audio.
+priv fn packed_facts(t: remux.Track) -> Vec<u8> {
+    let .Some(entry) = t.sample_entry else { return [] }
+    if entry.len() <= 36 { return [] }
+    let found: Option<Option<Mp4Box>> = try find_box(entry, 36, entry.len(), 0x7061636B)
+    if (found ?? .None) is .Some(b) { entry[b.body..b.end].to_vec() } else { [] }
+}
+
+/// What the decoder needs for each frame of Monkey's Audio.
+priv struct ApeFacts { form: ape.Form, frame: u64, samples: u64, skips: Vec<u8> }
+
+priv fn ape_facts(t: remux.Track) -> Option<ApeFacts> {
+    let d = packed_facts(t)
+    if t.codec_id != "ape " || d.len() <= 32 { return .None }
+    let n: [u64; 8] = [0; 8]
+    for k in 0..8u64 { n[k] = std.bytes.load_u32_be(d, k * 4).to_u64() }
+    if n[6] == 0 || n[5] == 0 { return .None }
+    .Some(ApeFacts { form: ape.Form { version: n[0], level: n[1], flags: n[2], bits: n[3], channels: n[4], rate: n[5] }, frame: n[6], samples: n[7], skips: d[32..].to_vec() })
+}
+
+@derive(Copy)
+priv struct TtaFacts { form: tta.Form, frame: u64, samples: u64 }
+
+priv fn tta_facts(t: remux.Track) -> Option<TtaFacts> {
+    // An MKV file does not have the head of the True Audio file, thus the length is not known.
+    if t.codec_id == "A_TTA1" {
+        let form = tta.Form { channels: t.channels.to_u64(), bits: if t.bit_depth == 0u16 { 16 } else { t.bit_depth.to_u64() }, rate: t.sample_rate.to_u64() }
+        return if form.channels == 0 || form.rate < 1000 { .None } else { .Some(TtaFacts { form, frame: tta.frame_of(form.rate), samples: u64.MAX }) }
+    }
+    if t.codec_id != "tta1" { return .None }
+    let read: Option<(tta.Form, u64)> = try tta.read_form(packed_facts(t))
+    let (form, samples) = read?
+    .Some(TtaFacts { form, frame: tta.frame_of(form.rate), samples })
+}
+
+/// The number of the frame that starts at the sample `since`.
+priv fn frame_number(since: i64, frame: u64) -> u64 { (std.num.max(since, 0).to_u64() + frame / 2) / frame }
+
+/// The samples of the frame `n`. Only the last one is shorter.
+priv fn frame_samples(n: u64, frame: u64, all: u64) -> u64 { std.num.min(all.saturating_sub(n * frame), frame) }
+
+/// An MKV file keeps the blocks of WavPack without the facts that the file has too. This makes the blocks again.
+priv fn whole_wavpack(t: remux.Track, d: [u8]) -> Vec<u8> {
+    if t.codec_id != "A_WAVPACK4" || d.len() < 12 { return d.to_vec() }
+    let version = if t.codec_private.len() >= 2 { le(t.codec_private, 0, 2) } else { 0x410 }
+    let (at, out): (u64, Vec<u8>) = (4, [])
+    while at + 8 <= d.len() {
+        let flags = le(d, at, 4)
+        let size = d.len() - at - 8
+        let body = at + 8
+        // Only a piece with more than one block tells the sizes.
+        if flags & 0x1800 != 0x1800 {
+            if at + 12 > d.len() { break }
+            size = le(d, at + 8, 4)
+            body += 4
+        }
+        if size > d.len() - body { break }
+        out.push_str("wvpk")
+        out.push_u32_le((size + 24).to_u32())
+        out.push_u16_le(version.to_u16())
+        out.push_bytes([0u8; 10])
+        out.push_bytes(d[0..4])
+        out.push_bytes(d[at..at + 8])
+        out.push_bytes(d[body..body + size])
+        at = body + size
+    }
+    out
+}
+
+/// Takes the texts at the end of a song, when the song has no better ones: a tag of APEv2, and a tag of ID3v1.
+priv fn tail_tags(mut t: Tape, mut out: Tags) needs { remux.Source } fails { BadMedia } {
+    let end = t.size
+    if end >= 128 {
+        let d = t.bytes(end - 128, 128)?
+        if d[0] == 'T' && d[1] == 'A' && d[2] == 'G' {
+            end -= 128
+            let old = Tags { title: old_text(d, 3, 30), artist: old_text(d, 33, 30), album: old_text(d, 63, 30), year: tag_year(old_text(d, 93, 4)), track: if d[125] == 0 { d[126].to_i64() } else { 0 } }
+            if d[127] < 192 { add_genres(mut old.genres, "(${d[127]})") }
+            fill_tags(mut out, old)
+        }
+    }
+    if end < 32 { return }
+    let foot = t.bytes(end - 32, 32)?
+    if std.text.from_utf8_lossy(foot[0..8]) != "APETAGEX" { return }
+    let (size, count) = (le(foot, 12, 4), le(foot, 16, 4))
+    if size < 32 || size > end || size > MAX_TAG { return }
+    let d = t.bytes(end - size, size - 32)?
+    let (at, new): (u64, Tags) = (0, Tags {})
+    for _ in 0..count {
+        if at + 9 > d.len() { break }
+        let (long, kind) = (le(d, at, 4), d[at + 4] >> 1 & 3)
+        at += 8
+        let from = at
+        while at < d.len() && d[at] != 0 { at += 1 }
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[from..at]))
+        at += 1
+        if at > d.len() || long > d.len() - at { break }
+        let value = d[at..at + long].to_vec()
+        at += long
+        if kind == 1 && name == "cover art (front)" {
+            // The name of the picture comes first.
+            if value.find_index({ b => b == 0 }) is .Some(mark) { new.cover = value[mark + 1..].to_vec() }
+        } else if kind == 0 {
+            // One text can have more than one name in it.
+            for text in std.text.from_utf8_lossy(value).split("\0") { take_comment(mut new, name, text.trim().clone()) }
+        }
+    }
+    let old = std.mem.replace(mut out, move new)
+    fill_tags(mut out, old)
+}
+
+priv fn old_text(d: [u8], at: u64, size: u64) -> str {
+    let end = at
+    while end < at + size && d[end] != 0 { end += 1 }
+    id3_text(0, d[at..end]).trim().clone()
+}
+
+/// Takes each fact that `t` does not have from `more`.
+priv fn fill_tags(mut t: Tags, more: Tags) {
+    if t.title.is_empty() { t.title = more.title.clone() }
+    if t.artist.is_empty() { t.artist = more.artist.clone() }
+    if t.album.is_empty() { t.album = more.album.clone() }
+    if t.album_artist.is_empty() { t.album_artist = more.album_artist.clone() }
+    if t.year.is_none() { t.year = more.year }
+    if t.disc == 0 { t.disc = more.disc }
+    if t.track == 0 { t.track = more.track }
+    if t.genres.is_empty() { t.genres = more.genres.clone() }
+    if t.cover.is_empty() { t.cover = more.cover.clone() }
+    if t.duration_ms == 0 { t.duration_ms = more.duration_ms }
+    if t.codec.is_empty() { t.codec = more.codec.clone() }
+}
+
+priv fn packed_tags(mut t: Tape, kind: SongKind) -> Tags needs { remux.Source } fails { BadMedia } {
+    let at = past_id3(mut t)?
+    let out = Tags {}
+    let (samples, rate): (u64, u64) = (0, 0)
+    match kind {
+        .Ape => { let h = read_ape(mut t, at)?; samples = h.samples; rate = h.form.rate; out.codec = "ape" },
+        .Tta => { let h = read_tta(mut t, at)?.0; samples = h.samples; rate = h.form.rate; out.codec = "tta" },
+        _ => {
+            let .Some((from, end, h)) = wavpack_piece(mut t, at)? else { fail bad_reel("the file has no sound") }
+            rate = wavpack_format(mut t, from, end)?.rate
+            samples = h.total
+            out.codec = "wavpack"
+            // A program that did not know the length writes the largest number.
+            if samples == 0 || samples >= 0xffff_ffff { samples = 0; at = from; while wavpack_piece(mut t, at)? is .Some((_, next, b)) { samples += b.samples; at = next } }
+        },
+    }
+    out.duration_ms = (samples.to_f64() * 1000.0 / rate.to_f64()).to_i64()
+    if at > 10 {
+        let d = t.bytes(0, 10)?
+        let size = load_soft_u32(d, 6)
+        if size <= MAX_TAG && d[0] == 'I' && d[3] >= 2 && d[3] <= 4 { fill_tags(mut out, read_id3(d[3], d[5], t.bytes(10, size)?)) }
+    }
+    // A song with damaged tags still plays.
+    let _: Option<()> = try tail_tags(mut t, mut out)
+    out
+}

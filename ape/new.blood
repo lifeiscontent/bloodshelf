@@ -1,0 +1,143 @@
+/// The prediction of files from 3.93.
+namespace ape
+
+/// The numbers that a filter reads before it moves its lists.
+const ROOM: u64 = 4096
+
+/// The low 16 bits.
+@inline
+fn short(v: i64) -> i16 { (((v & 0xffff) ^ 0x8000) - 0x8000).to_i16() }
+
+/// The sum of the products of two lists of one length, in 32 bits. The length is a multiple of 16.
+@inline
+@overflow(wrap)
+fn dot_of(a: [i16], b: [i16]) -> i64 {
+    let (x, y) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(0))
+    let n: u64 = 0
+    while n + 16 <= a.len() {
+        x = x + std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(a, n)) * std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(b, n))
+        y = y + std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(a, n + 8)) * std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(b, n + 8))
+        n += 16
+    }
+    std.simd.i32x8.reduce_add(x + y).to_i64()
+}
+
+/// Adds `by` to the factors when `way` is more than zero, and subtracts it when `way` is less.
+@inline
+@overflow(wrap)
+fn adapt(mut m: [i16], by: [i16], way: i64) {
+    if way == 0 { return }
+    let n: u64 = 0
+    while n + 8 <= m.len() {
+        let (a, b) = (std.simd.i16x8.load_slice(m, n), std.simd.i16x8.load_slice(by, n))
+        std.simd.i16x8.store_slice(if way > 0 { a + b } else { a - b }, mut m, n)
+        n += 8
+    }
+}
+
+/// A filter learns from the sign of what was left.
+struct Filter { order: u64, shift: i64, at: u64, sound: Vec<i16>, steps: Vec<i16>, m: Vec<i16>, wide: Vec<i64>, mean: i64, form: Kind }
+
+/// Files of 32 bits have factors of 32 bits. Some files of 24 bits need a sum that does not wrap.
+@derive(Copy)
+struct Kind { old: bool, wide: bool, interim: bool }
+
+fn Filter.new(order: u64, shift: i64, form: Kind) -> Filter {
+    Filter { order, shift, at: order, sound: Vec.filled(order + ROOM, 0), steps: Vec.filled(order + ROOM, 0), m: Vec.filled(if form.wide { 0 } else { order }, 0), wide: Vec.filled(if form.wide { order } else { 0 }, 0), mean: 0, form }
+}
+
+fn Filter.step(mut f: Filter, v: i64) -> i64 {
+    if f.at == f.order + ROOM {
+        for n in 0..f.order { f.sound[n] = f.sound[ROOM + n]; f.steps[n] = f.steps[ROOM + n] }
+        f.at = f.order
+    }
+    let (at, from) = (f.at, f.at - f.order)
+    let half = 1i64 << (f.shift - 1)
+    let out: i64 = 0
+    if f.form.wide {
+        let (sum, up): (i64, i64) = (0, if v > 0 { -1 } else if v < 0 { 1 } else { 0 })
+        for n in 0..f.order {
+            sum += wrap(f.sound[from + n].to_i64() * f.wide[n])
+            f.wide[n] = wrap(f.wide[n] + up * f.steps[from + n].to_i64())
+        }
+        out = v + (sum + half >> f.shift)
+    } else {
+        let sum = dot_of(f.sound[from..at], f.m)
+        adapt(mut f.m, f.steps[from..at], -v)
+        out = wrap(v + ((if f.form.interim { sum + half } else { wrap(sum + half) }) >> f.shift))
+    }
+    if f.form.old {
+        f.steps[at] = if out == 0 { 0 } else if out < 0 { 4 } else { -4 }
+        f.steps[at - 4] = f.steps[at - 4] >> 1
+        f.steps[at - 8] = f.steps[at - 8] >> 1
+    } else {
+        let size = out.abs()
+        let step: i16 = if size > f.mean * 3 { 32 } else if size > f.mean * 4 / 3 { 16 } else if size > 0 { 8 } else { 0 }
+        f.steps[at] = if out & 0x8000_0000 != 0 { step } else { -step }
+        f.mean += (size - f.mean) / 16
+        f.steps[at - 1] = f.steps[at - 1] >> 1
+        f.steps[at - 2] = f.steps[at - 2] >> 1
+        f.steps[at - 8] = f.steps[at - 8] >> 1
+    }
+    f.sound[at] = std.num.max(std.num.min(out, 32767), -32768).to_i16()
+    f.at += 1
+    out
+}
+
+fn filters(level: u64, form: Kind) -> Vec<Filter> fails { Error } {
+    match level {
+        1000 => [],
+        2000 => [Filter.new(16, 11, form)],
+        3000 => [Filter.new(64, 11, form)],
+        4000 => [Filter.new(32, 10, form), Filter.new(256, 13, form)],
+        5000 => [Filter.new(16, 11, form), Filter.new(256, 13, form), Filter.new(1280, 15, form)],
+        _ => fail bad("the level is not known"),
+    }
+}
+
+/// One side of the sound.
+struct Side { filters: Vec<Filter>, form: Kind, bits: u64, a: [i64; 4], b: [i64; 5], pa: [i64; 4], pb: [i64; 5], last: i64, other: i64, sum: i64 }
+
+fn Side.new(f: Form, form: Kind) -> Side fails { Error } {
+    Side { filters: filters(f.level, form)?, form, bits: f.bits, a: [360, 317, -109, 98], b: [0; 5], pa: [0; 4], pb: [0; 5], last: 0, other: 0, sum: 0 }
+}
+
+/// The sign that the filters use. It comes from the bit 31, also when a number has more bits.
+@inline
+fn towards(v: i64) -> i64 { if v == 0 { 0 } else if v & 0x8000_0000 != 0 { 1 } else { -1 } }
+
+/// The sound of files from 3.93 to 3.94.
+fn Side.first_kind(mut s: Side, given: i64) -> i64 {
+    let v = given
+    for n in 0..s.filters.len() { v = s.filters[n].step(v) }
+    let way = towards(v)
+    // `pa` has the last four sounds.
+    let p: [i64; 4] = [s.pa[0], s.pa[0] - s.pa[1], s.pa[1] - s.pa[2], s.pa[2] - s.pa[3]]
+    let now = wrap(v + (wrap(p[0] * s.a[0] + p[1] * s.a[1] + p[2] * s.a[2] + p[3] * s.a[3]) >> 9))
+    for n in 0..4u64 { s.a[n] += against(p[n]) * way }
+    s.pa = [now, s.pa[0], s.pa[1], s.pa[2]]
+    s.sum = wrap(now + (s.sum * 31 >> 5))
+    s.sum
+}
+
+/// The sound of files from 3.95. `other` is the sound of the other side.
+fn Side.second_kind(mut s: Side, given: i64, other: i64) -> i64 {
+    let v = given
+    for n in 0..s.filters.len() { v = s.filters[n].step(v) }
+    // The first of each list is a sound. The others are the differences of the sounds before.
+    let (pa, pb) = (s.last, other - (s.other * 31 >> 5))
+    s.other = other
+    s.pa = [pa, pa - s.pa[0], s.pa[1], s.pa[2]]
+    s.pb = [pb, pb - s.pb[0], s.pb[1], s.pb[2], s.pb[3]]
+    let (x, y): (i64, i64) = (0, 0)
+    for n in 0..4u64 { x += s.pa[n] * s.a[n] }
+    for n in 0..5u64 { y += s.pb[n] * s.b[n] }
+    let now = if s.form.wide || s.form.interim { v + (x + (y >> 1) >> 10) } else { v + (wrap(wrap(x) + (wrap(y) >> 1)) >> 10) }
+    if !s.form.wide { now = wrap(now) }
+    let way: i64 = if v < 0 { 1 } else if v > 0 { -1 } else { 0 }
+    for n in 0..4u64 { s.a[n] += towards(s.pa[n]) * way }
+    for n in 0..5u64 { s.b[n] += towards(s.pb[n]) * way }
+    s.sum = wrap(now + (s.sum * 31 >> 5))
+    s.last = now
+    s.sum
+}

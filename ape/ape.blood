@@ -1,0 +1,133 @@
+/// Decodes a frame of Monkey's Audio. The author's SDK has the rules.
+namespace ape
+
+/// Puts the numbers of a frame back to samples, one list for each channel.
+priv fn samples_of(f: Form, d: [u8], skip: u64, count: u64, interim: bool) -> (u64, Vec<Vec<i32>>) fails { Error } {
+    let x = Bits { d: d.to_vec(), at: skip }
+    let (crc, codes) = (0u64, 0u64)
+    // Older files can have another check.
+    if f.flags & 2 == 0 && f.version < 3930 {
+        crc = x.rice(30)?
+        if crc == 0 { codes = 3 }
+    } else {
+        crc = x.read(32)
+        if f.version > 3820 {
+            if crc >> 31 == 1 { codes = x.read(32) }
+            crc = crc & 0x7fff_ffff
+        }
+    }
+    let silent: Vec<i32> = []
+    let (one, two) = (f.channels == 1, f.channels == 2)
+    if two && codes & 3 == 3 || one && codes & 1 == 1 {
+        silent = Vec.filled(count, 0)
+        return (crc, if two { [silent.clone(), silent] } else { [silent] })
+    }
+    let same = two && codes & 4 != 0
+    let made: u64 = if same { 1 } else { f.channels }
+    let out: Vec<Vec<i32>> = []
+    if f.version < 3930 {
+        if f.version >= 3900 {
+            let r = Range.new(move x, f.version)
+            for _ in 0..made {
+                r.start()
+                let (s, v): (Size, Vec<i32>) = (Size {}, Vec.with_capacity(count))
+                for _ in 0..count { v.push(wrap(r.next(mut s)?).to_i32()) }
+                r.stop()
+                out.push(undo_old(v, f)?)
+            }
+        } else {
+            for _ in 0..made {
+                let v = if f.version < 3860 { x.first_kind(count)? } else { x.second_kind(count, f.version > 3880)? }
+                out.push(undo_old(v, f)?)
+            }
+        }
+    } else {
+        let form = Kind { old: f.version < 3980, wide: f.bits == 32 && f.version >= 3950, interim }
+        let (sides, sizes): (Vec<Side>, Vec<Size>) = ([], [])
+        for _ in 0..made { sides.push(Side.new(f, form)?); sizes.push(Size {}); out.push(Vec.with_capacity(count)) }
+        let r = Range.new(move x, f.version)
+        r.start()
+        let crosses = made == 2 && f.version >= 3950
+        let last: i64 = 0
+        for _ in 0..count {
+            if crosses {
+                let (b, a) = (r.next(mut sizes[1])?, r.next(mut sizes[0])?)
+                let y = sides[1].second_kind(b, last)
+                last = sides[0].second_kind(a, y)
+                out[0].push(last.to_i32())
+                out[1].push(y.to_i32())
+                continue
+            }
+            for n in 0..made {
+                let v = r.next(mut sizes[n])?
+                out[n].push((if f.version >= 3950 { sides[n].second_kind(v, 0) } else { sides[n].first_kind(v) }).to_i32())
+            }
+        }
+    }
+    if same { out.push(Vec.filled(count, 0)) }
+    (crc, move out)
+}
+
+/// The first channel of each pair that is in the file as a middle and a difference.
+priv fn pairs_of(f: Form) -> Vec<u64> {
+    if f.channels == 2 { return [0] }
+    if f.bits == 8 || f.bits == 32 { return [] }
+    match f.channels { 4 => [0, 2], 6 | 7 => [0, 4], 8 => [0, 4, 6], _ => [] }
+}
+
+/// The middle and the difference of two channels become the channels.
+priv fn split(mut v: Vec<Vec<i32>>, a: u64) {
+    for n in 0..v[a].len() {
+        let (x, y) = (v[a][n].to_i64(), v[a + 1][n].to_i64())
+        let first = wrap(x - y / 2)
+        v[a][n] = first.to_i32()
+        v[a + 1][n] = wrap(first + y).to_i32()
+    }
+}
+
+/// The check of the samples as they were in the WAV file.
+priv fn check_of(f: Form, v: [Vec<i32>]) -> u64 {
+    let size = f.bits / 8
+    let bytes: Vec<u8> = Vec.with_capacity(v[0].len() * v.len() * size)
+    for n in 0..v[0].len() {
+        for c in 0..v.len() {
+            let s = v[c][n].to_i64()
+            if f.bits == 8 && f.version > 3830 { s += 128 }
+            for k in 0..size { bytes.push((s >> (k * 8).to_i64() & 255).to_u8()) }
+        }
+    }
+    std.hash.crc32(bytes).to_u64()
+}
+
+/// Decodes the frame `d` with `count` samples for each channel. The channels are in turn, from -1 to 1.
+pub fn decode(f: Form, d: [u8], skip: u64, count: u64) -> Vec<f32> fails { Error } {
+    let out: Vec<Vec<i32>> = []
+    // For three years, files of 24 bits had other rules. Only the check of the frame tells it.
+    for interim in [false, true] {
+        let (crc, v) = samples_of(f, d, skip, count, interim)?
+        for a in pairs_of(f) { split(mut v, a) }
+        out = move v
+        // Some files keep the samples in another way. Then the check is for other bytes.
+        if f.flags & 0xE00 != 0 || f.flags & 2 == 0 && f.version < 3930 || f.bits == 32 { break }
+        let found = check_of(f, out)
+        if (if f.version > 3820 { found >> 1 } else { found }) == crc { break }
+        if f.bits != 24 || interim || f.version < 3950 { fail bad("the check of the frame is wrong") }
+    }
+    let sound: Vec<f32> = Vec.with_capacity(count * f.channels)
+    let (scale, half) = (1.0 / (1u64 << (f.bits - 1)).to_f64(), 1i64 << (f.bits - 1).to_i64())
+    for n in 0..count {
+        for c in 0..f.channels {
+            // Loud sounds can go past the top. The file keeps only the low bits.
+            let v = ((out[c][n].to_i64() & half * 2 - 1) ^ half) - half
+            sound.push(if f.flags & 0x1000 != 0 && f.bits == 32 { float_of(v) } else { (v.to_f64() * scale).to_f32() })
+        }
+    }
+    sound
+}
+
+/// The encoder turns a floating point number into a number that goes up when the sound goes up.
+priv fn float_of(v: i64) -> f32 {
+    let n = (v & 0xffff_ffff).to_u64()
+    if n >> 31 == 1 { n = ~n & 0x7fff_ffff | 0x8000_0000 }
+    std.f32.from_bits((n ^ 0x3C00_0000 & 0xffff_ffff).to_u32())
+}

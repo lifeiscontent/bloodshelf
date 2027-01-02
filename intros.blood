@@ -176,7 +176,7 @@ priv fn low_sound(media: remux.Media, track: u64, zero: i64, from: f64, to: f64)
     while packets.next(media)? is .Some(p) {
         let at = (t.time_base.convert(p.pts, NANOSECOND) - zero).to_f64() / 1_000_000_000.0 - from
         if at >= to - from { break }
-        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data)
+        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data, ((at + from) * core.to_f64()).to_i64())
         let .Some((next, sound)) = heard else { ear = open_ear(t, codec)?; continue }
         ear = move next
         // HE-AAC gives two samples for each sample of its core.

@@ -1,5 +1,5 @@
 /// Reads the tags of a song: its title, its album, its length and its cover. It knows MP3 (ID3v2), M4A, FLAC,
-/// WAV, AIFF, AAC, Ogg and WMA.
+/// WAV, AIFF, AAC, Ogg, WMA, WavPack, Monkey's Audio and True Audio.
 ///
 /// Files are untrusted: each load is bounds-checked, because a trap stops the server.
 namespace bloodshelf
@@ -25,7 +25,7 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
@@ -38,11 +38,14 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if n.ends_with(".aac") { return .Some(.Aac) }
     if is_ogg(n) { return .Some(.Ogg) }
     if is_wma(n) { return .Some(.Wma) }
+    if is_wavpack(n) { return .Some(.Wavpack) }
+    if is_ape(n) { return .Some(.Ape) }
+    if is_tta(n) { return .Some(.Tta) }
     .None
 }
 
 /// Tells if the server changes the song to AAC, because many players cannot play it.
-pub fn is_far_song(name: str) -> bool { is_ogg(name) || is_wma(name) }
+pub fn is_far_song(name: str) -> bool { is_ogg(name) || is_wma(name) || is_wavpack(name) || is_ape(name) || is_tta(name) }
 
 /// Reads the number at the start of a text such as `3/12` or `1997-05-21`.
 priv fn first_number(text: str) -> Option<i64> {
@@ -246,22 +249,27 @@ pub fn read_comments(data: [u8], mut t: Tags) fails { BadMedia } {
         let .Some(mark) = found else { continue }
         let text = line[mark + 1..line.len()].trim().clone()
         let name = std.text.ascii_lower_str(line[0..mark].clone())
-        match name {
-            "title" => t.title = text,
-            // A song can have two artists. Each one has its own line.
-            "artist" => t.artist = if t.artist.is_empty() { text } else { "${t.artist}, $text" },
-            "album" => t.album = text,
-            "albumartist" | "album artist" => t.album_artist = text,
-            "tracknumber" => t.track = first_number(text) ?? 0,
-            "discnumber" => t.disc = first_number(text) ?? 0,
-            "date" | "year" => t.year = tag_year(text),
-            "genre" => add_genres(mut t.genres, text),
-            "metadata_block_picture" => if t.cover.is_empty() {
-                let picture: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Lenient)
-                if picture is .Some(p) { t.cover = flac_picture(p) }
-            },
-            _ => {},
+        if name == "metadata_block_picture" && t.cover.is_empty() {
+            let picture: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Lenient)
+            if picture is .Some(p) { t.cover = flac_picture(p) }
         }
+        take_comment(mut t, name, text)
+    }
+}
+
+/// Takes one text of a tag. `name` has small letters.
+priv fn take_comment(mut t: Tags, name: str, text: str) {
+    match name {
+        "title" => t.title = text.clone(),
+        // A song can have two artists. Each one has its own line.
+        "artist" => t.artist = if t.artist.is_empty() { text.clone() } else { "${t.artist}, $text" },
+        "album" => t.album = text.clone(),
+        "albumartist" | "album artist" => t.album_artist = text.clone(),
+        "tracknumber" | "track" => t.track = first_number(text) ?? 0,
+        "discnumber" | "disc" => t.disc = first_number(text) ?? 0,
+        "date" | "year" => t.year = tag_year(text),
+        "genre" => add_genres(mut t.genres, text),
+        _ => {},
     }
 }
 
@@ -510,12 +518,16 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
     defer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.stat_fd(fd)?.len
     match kind {
-        .Mp3 => read_mp3(fd, size)?,
+        .Mp3 => {
+            let tags = read_mp3(fd, size)?
+            if tags.title.is_empty() { provide { remux.file.OnDisk(path) } { let _: Option<()> = try { let tape = Tape.open()?; tail_tags(mut tape, mut tags)? } } }
+            tags
+        },
         .M4a => read_m4a(fd, size)?,
         .Flac => read_flac(fd, size)?,
         _ => provide { remux.file.OnDisk(path) } {
             let tape = Tape.open()?
-            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, _ => ogg_tags(mut tape)? }
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, _ => ogg_tags(mut tape)? }
         },
     }
 }

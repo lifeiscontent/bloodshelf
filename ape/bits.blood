@@ -1,0 +1,202 @@
+/// The numbers of a frame. Files from 3.90 have a range code. Older files have Rice codes.
+namespace ape
+
+/// The bits of words with four bytes, from the top bit. Past the end come zeros.
+struct Bits { d: Vec<u8>, at: u64 }
+
+@inline
+fn Bits.byte(x: Bits, n: u64) -> u64 { if (n ^ 3) < x.d.len() { x.d[n ^ 3].to_u64() } else { 0 } }
+
+/// Reads up to 32 bits.
+fn Bits.read(mut x: Bits, size: u64) -> u64 {
+    let n = x.at >> 3
+    let v = x.byte(n) << 32 | x.byte(n + 1) << 24 | x.byte(n + 2) << 16 | x.byte(n + 3) << 8 | x.byte(n + 4)
+    let out = v >> (40 - (x.at & 7) - size) & ((1u64 << size) - 1)
+    x.at += size
+    out
+}
+
+/// Counts the zeros before the next one.
+fn Bits.zeros(mut x: Bits) -> u64 fails { Error } {
+    let from = x.at
+    let end = x.d.len() * 8 + 64
+    loop {
+        if x.at >= end { fail bad("the frame is too short") }
+        let left = x.byte(x.at >> 3) << (x.at & 7) & 255
+        if left == 0 { x.at = (x.at | 7) + 1; continue }
+        while left & 128 == 0 { left = left << 1; x.at += 1 }
+        x.at += 1
+        return x.at - from - 1
+    }
+}
+
+fn Bits.rice(mut x: Bits, k: u64) -> u64 fails { Error } {
+    let high = x.zeros()?
+    if high > 0xffff_ffff || k > 31 { fail bad("a number is too large") }
+    high << k & 0xffff_ffff | x.read(k)
+}
+
+@inline
+fn signed(v: u64) -> i64 { if v & 1 == 1 { (v >> 1).to_i64() + 1 } else { -(v >> 1).to_i64() } }
+
+/// The numbers of files before 3.86: the size follows the mean of the last 64 numbers.
+fn Bits.first_kind(mut x: Bits, count: u64) -> Vec<i32> fails { Error } {
+    let raw: Vec<u64> = Vec.with_capacity(count)
+    let (sum, k) = (0u64, 10u64)
+    for n in 0..count {
+        if n == 64 { k = size_of(sum >> 7) }
+        let v = x.rice(k)?
+        sum = sum + v & 0xffff_ffff
+        raw.push(v)
+        if n < 4 { continue }
+        if n == 4 { k = size_of(sum / 10) } else if n < 63 { k = size_of(sum / (n + 1) / 2) } else if n >= 64 {
+            sum = sum - raw[n - 64] & 0xffff_ffff
+            while k > 0 && sum < 1u64 << (k + 6) { k -= 1 }
+            while k < 24 && sum >= 1u64 << (k + 7) { k += 1 }
+        }
+    }
+    raw.map({ v => wrap(signed(v)).to_i32() })
+}
+
+/// The number of bits of a value.
+fn size_of(v: u64) -> u64 {
+    let n: u64 = 0
+    while v >> n > 0 { n += 1 }
+    n
+}
+
+/// The size of the next number, from the sum of the numbers before.
+@derive(Copy)
+struct Size { k: u64 = 10, sum: u64 = 16384 }
+
+@inline
+fn Size.follow(mut s: Size) {
+    if s.sum < (if s.k == 0 { 0 } else { 1u64 << (s.k + 4) }) { s.k -= 1 } else if s.k < 27 && s.sum >= 1u64 << (s.k + 5) { s.k += 1 }
+}
+
+/// The numbers of files from 3.86 to 3.89.
+fn Bits.second_kind(mut x: Bits, count: u64, jumps: bool) -> Vec<i32> fails { Error } {
+    let s = Size {}
+    let out: Vec<i32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let high = x.zeros()?
+        if jumps { s.k += high / 16 * 4; high = high % 16 }
+        if s.k > 31 { fail bad("a number is too large") }
+        let v = high << s.k & 0xffff_ffff | x.read(s.k)
+        s.sum = s.sum + v - (s.sum + 8 >> 4) & 0xffff_ffff
+        s.follow()
+        out.push(wrap(signed(v)).to_i32())
+    }
+    out
+}
+
+const TOP: u64 = 1 << 31
+const BOTTOM: u64 = TOP >> 8
+
+struct Range { x: Bits, at: u64, low: u64, range: u64, buffer: u64, version: u64, table: Vec<u8> }
+
+fn Range.new(move x: Bits, version: u64) -> Range {
+    let table: Vec<u8> = Vec.with_capacity(65536)
+    let part: u64 = 0
+    let totals = if version >= 3990 { TOTALS_NEW } else { TOTALS_OLD }
+    for n in 0..65536u64 {
+        if part < 63 && n >= totals[part + 1].to_u64() { part += 1 }
+        table.push(part.to_u8())
+    }
+    Range { x: move x, at: 0, low: 0, range: 0, buffer: 0, version, table: move table }
+}
+
+/// Starts at the next whole byte. The first byte has no meaning.
+fn Range.start(mut r: Range) {
+    r.at = (r.x.at + 7 >> 3) + 1
+    r.buffer = r.x.byte(r.at)
+    r.at += 1
+    r.low = r.buffer >> 1
+    r.range = 128
+}
+
+fn Range.stop(mut r: Range) {
+    while r.range <= BOTTOM { r.at += 1; r.range = r.range << 8 }
+    if r.version <= 3950 { r.at -= 2 }
+    r.x.at = r.at * 8
+}
+
+@inline
+fn Range.fill(mut r: Range) {
+    while r.range <= BOTTOM {
+        r.buffer = (r.buffer << 8 | r.x.byte(r.at)) & 0xffff_ffff
+        r.at += 1
+        r.low = (r.low << 8 | r.buffer >> 1 & 0xff) & 0xffff_ffff
+        r.range = r.range << 8
+    }
+}
+
+/// A number below `total`, each with the same chance.
+@inline
+fn Range.part(mut r: Range, total: u64) -> u64 fails { Error } {
+    r.fill()
+    r.range = r.range / total
+    if r.range == 0 { fail bad("a number is too large") }
+    let v = r.low / r.range
+    r.low = r.low % r.range
+    v
+}
+
+@inline
+fn Range.bits(mut r: Range, size: u64) -> u64 fails { Error } {
+    r.fill()
+    r.range = r.range >> size
+    if r.range == 0 { fail bad("a number is too large") }
+    let v = r.low / r.range
+    r.low = r.low % r.range
+    v
+}
+
+@inline
+priv fn Range.class(mut r: Range) -> u64 fails { Error } {
+    r.fill()
+    r.range = r.range >> 16
+    let n = r.low / r.range
+    if n >= 65536 { fail bad("the frame is damaged") }
+    let part = r.table[n].to_u64()
+    let totals = if r.version >= 3990 { TOTALS_NEW } else { TOTALS_OLD }
+    let from = totals[part].to_u64()
+    r.low -= r.range * from
+    r.range = r.range * (totals[part + 1].to_u64() - from)
+    part
+}
+
+@inline
+fn Range.next(mut r: Range, mut s: Size) -> i64 fails { Error } {
+    let v: u64 = 0
+    if r.version >= 3990 {
+        let pivot = std.num.max(s.sum / 32, 1)
+        let high = r.class()?
+        if high == 63 {
+            high = r.bits(16)? << 16 | r.bits(16)?
+            if high == 1 {
+                pivot = 32768
+                high = r.class()?
+                if high == 63 { high = r.bits(16)? << 16 | r.bits(16)? }
+            }
+        }
+        let low: u64 = 0
+        if pivot >= 65536 {
+            let shift = size_of(pivot) - 16
+            low = r.part((pivot >> shift) + 1)? << shift
+            low += r.part(1u64 << shift)?
+        } else { low = r.part(pivot)? }
+        v = low + high * pivot
+    } else {
+        let (high, k) = (r.class()?, if s.k < 1 { 0u64 } else { s.k - 1 })
+        if high == 63 { k = r.bits(5)?; high = 0 }
+        if k <= 16 || r.version < 3910 { v = r.bits(k)? } else { v = r.bits(16)?; v = v | r.bits(k - 16)? << 16 }
+        v += high << k
+    }
+    s.sum = s.sum + (v + 1) / 2 - (s.sum + 16 >> 5) & 0xffff_ffff
+    s.follow()
+    signed(v)
+}
+
+const TOTALS_OLD: [u32; 65] = [0, 14824, 28224, 39348, 47855, 53994, 58171, 60926, 62682, 63786, 64463, 64878, 65126, 65276, 65365, 65419, 65450, 65469, 65480, 65487, 65491, 65493, 65494, 65495, 65496, 65497, 65498, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 65506, 65507, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 65515, 65516, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 65525, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534, 65535, 65536]
+const TOTALS_NEW: [u32; 65] = [0, 19578, 36160, 48417, 56323, 60899, 63265, 64435, 64971, 65232, 65351, 65416, 65447, 65466, 65476, 65482, 65485, 65488, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 65497, 65498, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 65506, 65507, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 65515, 65516, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 65525, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534, 65535, 65536]

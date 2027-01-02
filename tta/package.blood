@@ -1,0 +1,2 @@
+/// Decodes the sound of True Audio. It knows nothing about the server.
+Package { name: "tta", deps: [] }
