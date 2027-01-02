@@ -232,7 +232,14 @@ fn Decoder.macroblocks(mut x: Decoder, h: OldHead, mut b: Bits) fails { Error } 
 /// What the start of a macroblock tells. `blocks` has a bit for each block that is not empty, the first block in the highest
 /// bit.
 @derive(Copy)
-struct Kind { is_whole: bool, blocks: u64, is_near: bool, moves: u64 }
+struct Kind { is_whole: bool, blocks: u64, is_near: bool, moves: u64, side: Side = .Near }
+
+/// How a complete block guesses its average: from the numbers of the blocks near it, or from the points to the left or above.
+/// `FirstTop` and `FirstLeft` are different for the first block of the macroblock.
+@derive(Copy, Eq)
+enum Side { Near, Left, FirstTop, FirstLeft, Top }
+
+priv fn side_of(mut b: Bits) -> Side { if !b.flag() { .Left } else if !b.flag() { .FirstTop } else if !b.flag() { .FirstLeft } else { .Top } }
 
 fn Decoder.kind(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) -> Kind fails { Error } {
     match x.version {
@@ -240,7 +247,10 @@ fn Decoder.kind(mut x: Decoder, h: OldHead, at: u64, y: u64, mut b: Bits) -> Kin
             if !h.is_whole {
                 let code = if x.version is .V8 { x.kinds_8[h.kinds].read(mut b)? } else { x.blocks_p.read(mut b)? }
                 let is_whole = code < 64
-                return Kind { is_whole, blocks: code & 63, is_near: is_whole && b.flag(), moves: 1 }
+                let is_near = is_whole && b.flag()
+                // Small films of WMV 7 with few bits guess from the points.
+                let side = if !is_whole || !(x.version is .V7) || x.rate > 128 || x.width * x.height >= 320 * 240 { Side.Near } else { side_of(mut b) }
+                return Kind { is_whole, blocks: code & 63, is_near, moves: 1, side }
             }
             let code = x.blocks_i.read(mut b)?
             // The blocks of light tell their bits as a difference from the blocks around them.
@@ -489,6 +499,16 @@ fn Decoder.whole_block(mut x: Decoder, h: OldHead, k: Kind, at: u64, y: u64, n: 
     let c = if column > 0 && line > 0 { x.near[p].told(here - wide - 1, usual) } else { usual }
     let from_top = (a - c).abs() < (c - t).abs() + (if x.is_new() { 0 } else { 1 })
     let guess = if x.version is .V1 { x.last[p] } else if from_top { t } else { a }
+    if k.side != .Near {
+        from_top = match n {
+            0 => k.side is .FirstTop | .Top,
+            1 => false,
+            2 => true,
+            3 => from_top,
+            _ => k.side is .FirstLeft | .Top,
+        }
+        guess = if (if from_top { line } else { column }) == 0 { usual } else { x.average_of_points(p, column, line, from_top, step) }
+    }
     let average = guess + x.difference(h, p == 0, mut b)?
     let block: [i64; 64] = [0; 64]
     if is_full {
@@ -513,6 +533,15 @@ fn Decoder.whole_block(mut x: Decoder, h: OldHead, k: Kind, at: u64, y: u64, n: 
     for i in 1..64u64 { block[i] = scaled(block[i], h.quality) }
     block[0] = std.num.clamp(average * step, -4096, 4095)
     x.put(at, y, n, block, false)
+}
+
+/// The average of the block to the left or above, from its points.
+fn Decoder.average_of_points(x: Decoder, p: u64, column: u64, line: u64, from_top: bool, step: i64) -> i64 {
+    let wide = x.now[p].wide
+    let first = if from_top { (line - 1) * 8 * wide + column * 8 } else { line * 8 * wide + (column - 1) * 8 }
+    let sum: i64 = 0
+    for j in 0..8u64 { for i in 0..8u64 { sum += x.now[p].d[first + j * wide + i].to_i64() } }
+    (sum + step * 4) / (step * 8)
 }
 
 /// The step of an average.
