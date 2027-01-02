@@ -51,6 +51,7 @@ pub struct Decoder {
     priv pages: Vec<u64>
     /// The start of a DVD picture that is not complete.
     priv held: Vec<u8>
+    /// The colours are there. TV has more pictures only after a packet where a decoder can start.
     priv has_colours: bool
 }
 

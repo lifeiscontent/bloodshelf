@@ -1,0 +1,85 @@
+namespace bloodshelf
+
+priv fn put_le(mut d: Vec<u8>, value: u64, size: u64) { for n in 0..size { d.push(if n < 8 { (value >> n * 8 & 255).to_u8() } else { 0 }) } }
+
+/// An event of a `.wtv` recording. Each one starts at a multiple of 8 bytes.
+priv fn wtv_event(kind: u64, track: u64, body: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = []
+    put_le(mut d, kind, 16)
+    put_le(mut d, body.len() + 32, 4)
+    put_le(mut d, track, 12)
+    d.push_bytes(body)
+    while d.len() % 8 > 0 { d.push(0) }
+    d
+}
+
+priv fn wtv_track(kind: str) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(12, 0u8)
+    d.push_str(kind)
+    d.push_bytes(Vec.filled(72, 0u8))
+    d
+}
+
+/// The time is in parts of 100 ns.
+priv fn wtv_time(at: u64) -> Vec<u8> { let d: Vec<u8> = Vec.filled(8, 0u8); put_le(mut d, at, 8); d }
+
+test "a .wtv recording has its tracks, its times and its language, also when its units are not in order" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        let line = wtv_event(WTV_TRACK, 1, wtv_track("vids"))
+        line.push_bytes(wtv_event(WTV_TRACK, 2, wtv_track("auds")))
+        let spoken: Vec<u8> = Vec.filled(12, 0u8)
+        spoken.push_str("fre")
+        line.push_bytes(wtv_event(WTV_LANGUAGE, 2, spoken))
+        // 12 packets of sound with 24 ms each. The first one starts at 50 seconds.
+        line.push_bytes(wtv_event(WTV_TIME, 2, wtv_time(500_000_000)))
+        for _ in 0..12 {
+            let frame: Vec<u8> = [0xFF, 0xFD, 0xA4, 0]
+            frame.push_bytes(Vec.filled(572, 7u8))
+            line.push_bytes(wtv_event(WTV_DATA, 2, frame))
+        }
+        // Three complete pictures of 64 by 48 points. The first one starts 0.1 seconds after the sound.
+        for n in 0..3u64 {
+            line.push_bytes(wtv_event(WTV_TIME, 1, wtv_time(501_000_000 + n * 400_000)))
+            line.push_bytes(wtv_event(WTV_DATA, 1, [0, 0, 1, 0xB3, 4, 0, 48, 0x13, 0xff, 0xff, 0xe0, 0, 0, 0, 1, 0xB8, 0, 8, 0, 0, 0, 0, 1, 0, 0, 8, 0xff, 0xf8, 0, 0, 1, 1, 9, 9, 9, 9]))
+        }
+        let file: Vec<u8> = []
+        put_le(mut file, WTV_HEAD, 48)
+        put_le(mut file, 72, 8)
+        put_le(mut file, 1, 4040)
+        // The directory has one file with small units. Its table is the unit 2, and its data is in the units 4 and 3.
+        put_le(mut file, 7, 16)
+        put_le(mut file, 64, 8)
+        put_le(mut file, line.len() | 1u64 << 63, 8)
+        put_le(mut file, 8, 8)
+        for c in std.bytes.of_str("timeline") { put_le(mut file, c.to_u64(), 2) }
+        put_le(mut file, 2, 4)
+        put_le(mut file, 1, 4)
+        file.push_bytes(Vec.filled(8192 - file.len(), 0u8))
+        put_le(mut file, 4, 4)
+        put_le(mut file, 3, 4)
+        file.push_bytes(Vec.filled(12_288 - file.len(), 0u8))
+        assert line.len() > 4096 && line.len() < 8192
+        file.push_bytes(line[4096..])
+        file.push_bytes(Vec.filled(16_384 - file.len(), 0u8))
+        file.push_bytes(line[0..4096])
+        std.sys.Fs.write("/v/a.wtv", file)?
+        provide { Film("/v/a.wtv") } {
+            assert [p.0 for p in film_packets(0)?] == [100i64, 140, 180]
+            let sound = film_packets(1)?
+            assert sound.len() == 12 && sound[0].0 == 0 && sound[11].0 == 264 && sound.all({ p => p.1.len() == 576 && p.1[0] == 0xFF })
+            assert remux.open()?.tracks[1].language == "fre"
+        }
+    }
+}
+
+test "an object of a .dvr-ms recording has its time after a part without a fixed size" {
+    let d: Vec<u8> = Vec.filled(8, 0u8)
+    put_le(mut d, 3, 2)
+    put_le(mut d, 0, 3)
+    put_le(mut d, 1, 8)
+    put_le(mut d, 4_530_754_297, 40)
+    assert asf_own_time(d, [(5, 0xffff), (ASF_TIMES, 48)]) == 4_530_754_297
+    assert asf_own_time(d, [(5, 0xffff), (6, 48)]) == UNTIMED && asf_own_time(d[0..20], [(5, 0xffff), (ASF_TIMES, 48)]) == UNTIMED
+}

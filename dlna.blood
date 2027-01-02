@@ -71,7 +71,7 @@ priv fn safe_text(text: str) -> str {
 
 priv fn video_type(path: str) -> str {
     let n = std.text.ascii_lower_str(path)
-    for (end, kind) in [(".mkv", "video/x-matroska"), (".webm", "video/webm"), (".avi", "video/x-msvideo"), (".ts", "video/mp2t"), (".m2ts", "video/mp2t"), (".mts", "video/mp2t"), (".mpg", "video/mpeg"), (".mpeg", "video/mpeg"), (".vob", "video/mpeg"), (".mov", "video/quicktime"), (".wmv", "video/x-ms-wmv"), (".asf", "video/x-ms-asf"), (".flv", "video/x-flv"), (".3gp", "video/3gpp"), (".ogv", "video/ogg"), (".ogm", "video/ogg")] {
+    for (end, kind) in [(".mkv", "video/x-matroska"), (".webm", "video/webm"), (".avi", "video/x-msvideo"), (".ts", "video/mp2t"), (".m2ts", "video/mp2t"), (".mts", "video/mp2t"), (".mpg", "video/mpeg"), (".mpeg", "video/mpeg"), (".vob", "video/mpeg"), (".mov", "video/quicktime"), (".wmv", "video/x-ms-wmv"), (".asf", "video/x-ms-asf"), (".flv", "video/x-flv"), (".3gp", "video/3gpp"), (".wtv", "video/x-ms-wtv"), (".dvr-ms", "video/x-ms-dvr"), (".ogv", "video/ogg"), (".ogm", "video/ogg")] {
         if n.ends_with(end) { return kind.clone() }
     }
     "video/mp4"

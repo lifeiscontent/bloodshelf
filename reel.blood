@@ -317,7 +317,7 @@ pub fn needs_reel(name: str) -> bool {
     REELS.any({ end => n.ends_with(end) })
 }
 
-priv const REELS: [str; 21] = [".ogv", ".ogm", ".dv", ".dif", ".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
+priv const REELS: [str; 23] = [".dvr-ms", ".wtv", ".ogv", ".ogm", ".dv", ".dif", ".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
 
 /// The first bytes tell the format. The ending of the name is often wrong.
 priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
@@ -338,6 +338,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
     if amr_start(t.bytes(past, std.num.min(t.size - past, 16))?).is_some() { return index_amr(mut t, past)? }
     if four(d, 0) == "OGGS" { return index_ogg(mut t)? }
     if le(d, 0, 4) == ASF_HEAD { return index_asf(mut t)? }
+    if le(d, 0, 4) == WTV_HEAD { return index_wtv(mut t)? }
     if (four(d, 0) == "RIFF" || four(d, 0) == "RF64") && four(d, 8) == "WAVE" { return index_wave(mut t)? }
     if four(d, 0) == "RIFF" { return index_avi(mut t)? }
     if d[0] == 'F' && d[1] == 'L' && d[2] == 'V' { return index_flv(mut t)? }

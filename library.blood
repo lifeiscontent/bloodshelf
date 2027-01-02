@@ -201,7 +201,7 @@ priv fn classify(name: str) -> FileClass {
 }
 
 /// Films that the server cannot open. The owner sees them in the list of problems.
-priv const UNKNOWN_FILMS: [str; 5] = [".rm", ".rmvb", ".wtv", ".dvr-ms", ".iso"]
+priv const UNKNOWN_FILMS: [str; 3] = [".rm", ".rmvb", ".iso"]
 
 priv fn stem(name: str) -> str {
     let end = name.len()

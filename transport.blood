@@ -440,7 +440,7 @@ fn Flow.read(f: Flow, from: u64, len: u64) -> Vec<u8> needs { remux.Source } fai
     if f.pack == 0 {
         // Parts that are near each other come with one read.
         let last = n
-        while last + 1 < f.marks.len() && f.marks[last + 1].from < from + len && f.marks[last + 1].at < m.at + TAPE_WINDOW { last += 1 }
+        while last + 1 < f.marks.len() && f.marks[last + 1].from < from + len && f.marks[last + 1].at > f.marks[last].at && f.marks[last + 1].at < m.at + TAPE_WINDOW { last += 1 }
         let end = if last + 1 < f.marks.len() { f.marks[last + 1].from } else { f.size }
         let to = std.num.min(end, from + len)
         let start = if last == n { m.at + from - m.from } else { m.at }

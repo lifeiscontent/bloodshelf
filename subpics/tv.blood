@@ -30,11 +30,11 @@ fn Decoder.take_tv(mut t: Decoder, d: [u8]) -> Vec<Change> {
         if t.pages.len() == 2 && !t.pages.contains(be(d, body - 4, 2)) { continue }
         match kind {
             0x10 => if size >= 2 {
-                if own[1] >> 2 & 3 != 0 { t.tables = []; t.regions = [] }
+                if own[1] >> 2 & 3 != 0 { t.tables = []; t.regions = []; t.has_colours = true }
                 page = .Some((body, size))
             },
             0x11 => if size >= 10 { t.read_region(own) },
-            0x12 => if size >= 2 { t.read_colours(own) },
+            0x12 => if size >= 2 { t.read_colours(own); t.has_colours = true },
             0x13 => if size >= 3 { t.read_object(own) },
             0x14 => if size >= 5 {
                 t.screen_w = std.num.clamp(be(own, 1, 2) + 1, 1, MAX_SIDE)
@@ -44,6 +44,8 @@ fn Decoder.take_tv(mut t: Decoder, d: [u8]) -> Vec<Change> {
         }
     }
     let .Some((from, size)) = page else { return [] }
+    // A recording can start in the middle. Until the colours come, the words have wrong ones. Clause 5.1.1.
+    if !t.has_colours { return [] }
     let own = d[from..from + size]
     let out: Vec<Change> = [Change { after_ms: 0, picture: t.draw_page(own) }]
     // The page goes away after this time, if nothing else comes.

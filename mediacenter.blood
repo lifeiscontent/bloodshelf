@@ -1,0 +1,221 @@
+/// Reads the TV recordings of Windows Media Center: `.dvr-ms` and `.wtv`. The pictures, the sounds and the subtitles in them are
+/// those of a broadcast, thus `Stream` makes their packets.
+///
+/// A `.dvr-ms` file has the form of ASF: see `asf.blood`. A `.wtv` file is a small disk with directories. Its file `timeline`
+/// has the recording as a row of events.
+namespace bloodshelf
+
+/// The first four bytes of a `.wtv` file, and of the names of its events.
+priv const WTV_HEAD: u64 = 0x2000_D8B7
+priv const WTV_TRACK: u64 = 0xC2D2_C3A2
+priv const WTV_DATA: u64 = 0xC2D2_C395
+priv const WTV_TIME: u64 = 0x1BE6_055B
+priv const WTV_LANGUAGE: u64 = 0xE292_666D
+priv const WTV_WORDS: u64 = 0x5DCE_C048
+/// The first four bytes of the kinds of a track.
+priv const WTV_PICTURES: u64 = 0x7364_6976
+priv const WTV_SOUND: u64 = 0x7364_7561
+priv const WTV_DVB: u64 = 0x34FF_CBC3
+/// The units of the disk. A large file has the large ones.
+priv const WTV_SMALL: u64 = 4096
+priv const WTV_LARGE: u64 = 262_144
+/// How much of each sound tells its codec, and how far the server looks for it.
+priv const SOUND_SAMPLE: u64 = 65_536
+priv const SAMPLE_REACH: u64 = 33_554_432
+/// The time of a piece that has no time.
+priv const UNTIMED: i64 = -1
+
+/// Finds the codec of a sound from its bytes. The files often tell a wrong one.
+priv fn sound_kind_of(d: [u8]) -> Option<FrameKind> {
+    let (best, most): (Option<FrameKind>, u64) = (.None, 0)
+    for kind in [FrameKind.Mpeg, .Ac3, .Adts] {
+        let c = Cutter { kind }
+        c.take(d, .None)
+        let size: u64 = 0
+        for p in c.clips { size += p.size }
+        if size > most { best = .Some(kind); most = size }
+    }
+    best
+}
+
+/// The times in the files count parts of 100 ns.
+priv fn recorded_time(t: i64) -> Option<i64> { if t < 0 { .None } else { .Some(t / 100_000 * 900 + t % 100_000 * 9 / 1000) } }
+
+fn Stream.take_recorded(mut s: Stream, d: [u8], place: u64, time: i64) {
+    // A recording can start in the middle of a piece. Before the first time, nothing tells when the track starts.
+    if s.maker is .Nothing || s.flow.size == 0 && time < 0 { return }
+    s.flow.marks.push(Run { from: s.flow.size, at: place })
+    s.take(d, recorded_time(time))
+}
+
+/// The time in the data that comes with each object of a recording. `extras` tells the sizes of its parts.
+priv fn asf_own_time(d: [u8], extras: [(u64, u64)]) -> i64 {
+    let at: u64 = 8
+    for e in extras {
+        let size = e.1
+        if size == 0xffff { size = le(d, at, 2); at += 2 }
+        if at + size > d.len() { return UNTIMED }
+        if e.0 == ASF_TIMES && size >= 16 { return le(d, at + 8, 8).to_i64() }
+        at += size
+    }
+    UNTIMED
+}
+
+/// Makes the tracks of a `.dvr-ms` file.
+priv fn index_dvr(mut t: Tape, mut a: Asf) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let streams: Vec<Stream> = [Stream { flow: Flow { pid: s.number }, maker: if s.is_video { .Pictures } else { .Sound } } for s in a.streams]
+    let samples: Vec<Vec<u8>> = [Vec.new<u8>() for _ in a.streams]
+    for is_sample in [true, false] {
+        let at = a.from
+        while at + a.packet <= a.to {
+            let from = t.reach(at, a.packet)?
+            read_asf_packet(t.window[from..from + a.packet], at, mut a)
+            at += a.packet
+            for n in 0..a.streams.len() {
+                let object: u64 = 0
+                for k in 0..a.streams[n].pieces.len() {
+                    let (place, size) = a.streams[n].pieces[k]
+                    let time = UNTIMED
+                    while object < a.streams[n].objects.len() && a.streams[n].objects[object].first <= k {
+                        if a.streams[n].objects[object].first == k { time = a.streams[n].objects[object].time }
+                        object += 1
+                    }
+                    let d = t.window[place - t.base..place - t.base + size]
+                    if is_sample { samples[n].push_bytes(d) } else { streams[n].take_recorded(d, place, time) }
+                }
+                a.streams[n].pieces.clear()
+                a.streams[n].objects.clear()
+            }
+            if is_sample && (at > a.from + SAMPLE_REACH || !samples.any({ s => s.len() < SOUND_SAMPLE })) { break }
+        }
+        if !is_sample { break }
+        for n in 0..streams.len() {
+            a.streams[n].open = .None
+            if streams[n].maker is .Sound { set_sound(mut streams[n], samples[n]) }
+        }
+    }
+    finish_streams(move streams)
+}
+
+priv fn set_sound(mut s: Stream, sample: [u8]) {
+    if sound_kind_of(sample) is .Some(kind) { s.cutter.kind = kind } else { s.maker = .Nothing }
+}
+
+/// A file on the small disk: where its units are in the `.wtv` file.
+priv struct WtvFile { size: u64, unit: u64, places: Vec<u64> }
+
+/// Finds `timeline` in the root directory.
+priv fn open_wtv(mut t: Tape) -> WtvFile needs { remux.Source } fails { BadMedia } {
+    let head = t.bytes(0, 64)?
+    let (size, root) = (le(head, 48, 4), le(head, 56, 4) * WTV_SMALL)
+    if size > 1_048_576 || root + size > t.size { fail bad_reel("the directory is damaged") }
+    let d = t.bytes(root, size)?
+    let at: u64 = 0
+    while at + 40 <= d.len() {
+        // The name of the kind, the size of the row, the size of the file, and the letters of its name.
+        let (row, told, letters) = (le(d, at + 16, 2), le(d, at + 24, 8), le(d, at + 32, 4))
+        let name = at + 40
+        if row < 48 || letters > 512 || name + letters * 2 + 8 > d.len() { break }
+        let after = name + letters * 2
+        if wide_text(d[name..after]) != "timeline" { at += row; continue }
+        let (first, depth) = (le(d, after, 4), le(d, after + 4, 4))
+        if depth > 2 { break }
+        // A unit can have a table with the numbers of other units.
+        let places: Vec<u64> = [first]
+        for _ in 0..depth {
+            let next: Vec<u64> = []
+            for p in places {
+                let table = t.bytes(p * WTV_SMALL, WTV_SMALL)?
+                for n in 0..WTV_SMALL / 4 { let v = le(table, n * 4, 4); if v > 0 { next.push(v) } }
+            }
+            places = move next
+        }
+        // The highest bit tells that the units are small. The next ones are only notes.
+        return WtvFile { size: told & 0xff_ffff_ffff_ffff, unit: if told >> 63 == 1 { WTV_SMALL } else { WTV_LARGE }, places: [p * WTV_SMALL for p in places] }
+    }
+    fail bad_reel("the file has no recording")
+}
+
+/// The place in the `.wtv` file, and how many bytes follow there without a break.
+fn WtvFile.place(f: WtvFile, at: u64) -> Option<(u64, u64)> {
+    if at >= f.size || at / f.unit >= f.places.len() { return .None }
+    .Some((f.places[at / f.unit] + at % f.unit, std.num.min(f.unit - at % f.unit, f.size - at)))
+}
+
+/// Reads up to `size` bytes. The result is shorter at the end of the recording.
+fn WtvFile.read(f: WtvFile, mut t: Tape, from: u64, size: u64) -> Vec<u8> needs { remux.Source } fails { BadMedia } {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    while out.len() < size {
+        let .Some((place, room)) = f.place(from + out.len()) else { break }
+        let len = std.num.min(room, size - out.len())
+        if place + len > t.size { break }
+        out.push_bytes(t.bytes(place, len)?)
+    }
+    out
+}
+
+/// A track of the recording. `time` is for its next piece.
+priv struct WtvTrack { id: u64, stream: Stream, time: i64 = -1, sample: Vec<u8> = [] }
+
+/// Makes the stream for the description of a track.
+priv fn wtv_stream(id: u64, d: [u8]) -> Stream {
+    let s = Stream { flow: Flow { pid: id }, maker: .Nothing }
+    if d.len() < 76 { return s }
+    // The kind, the kind of its data, and a description. When these are not the real ones, those come after it.
+    let (kind, data) = (le(d, 12, 4), le(d, 28, 4))
+    let real = 76 + le(d, 72, 4)
+    if real + 4 <= d.len() && data == 0xBD28 { data = le(d, real, 4) }
+    if kind == WTV_PICTURES {
+        s.maker = .Pictures
+        if std.text.ascii_upper_str(four(d, if real + 4 <= d.len() { real } else { 28 })) == "H264" { s.units = Units.new(.Avc) }
+    } else if kind == WTV_SOUND { s.maker = .Sound } else if data == WTV_DVB { s.maker = .Words }
+    s
+}
+
+/// Makes the tracks of a `.wtv` file.
+priv fn index_wtv(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let f = open_wtv(mut t)?
+    let tracks: Vec<WtvTrack> = []
+    for is_sample in [true, false] {
+        let at: u64 = 0
+        while true {
+            let head = f.read(mut t, at, 32)?
+            if head.len() < 32 { break }
+            let (kind, whole, id) = (le(head, 0, 4), le(head, 16, 4), le(head, 20, 4) & 0x7fff)
+            if whole < 32 { break }
+            let (body, size) = (at + 32, whole - 32)
+            at += (whole + 7) / 8 * 8
+            let known = tracks.find_index({ r => r.id == id })
+            if kind == WTV_TRACK {
+                if is_sample && known.is_none() && tracks.len() < MAX_FLOWS && size <= 65_536 { tracks.push(WtvTrack { id, stream: wtv_stream(id, f.read(mut t, body, size)?) }) }
+                continue
+            }
+            let .Some(n) = known else { continue }
+            if tracks[n].stream.maker is .Nothing { continue }
+            if kind == WTV_TIME { tracks[n].time = le(f.read(mut t, body, 16)?, 8, 8).to_i64(); continue }
+            if is_sample && size >= 15 && size < 4096 {
+                if kind == WTV_LANGUAGE { let d = f.read(mut t, body, 15)?; tracks[n].stream.language = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[12..15])) }
+                // The row of a broadcast that describes the subtitles.
+                if kind == WTV_WORDS && tracks[n].stream.maker is .Words { tracks[n].stream = stream_of(6, id, f.read(mut t, body + 8, size - 8)?, false) }
+            }
+            if kind != WTV_DATA { continue }
+            if is_sample {
+                if tracks[n].stream.maker is .Sound && tracks[n].sample.len() < SOUND_SAMPLE { tracks[n].sample.push_bytes(f.read(mut t, body, std.num.min(size, SOUND_SAMPLE))?) }
+                if at > SAMPLE_REACH { break }
+                continue
+            }
+            let done: u64 = 0
+            while done < size {
+                let .Some((place, room)) = f.place(body + done) else { break }
+                let len = std.num.min(room, size - done)
+                if place + len > t.size { break }
+                let from = t.reach(place, len)?
+                tracks[n].stream.take_recorded(t.window[from..from + len], place, tracks[n].time)
+                tracks[n].time = UNTIMED
+                done += len
+            }
+        }
+        if is_sample { for n in 0..tracks.len() { tracks[n].time = UNTIMED; if tracks[n].stream.maker is .Sound { let d = std.mem.take(mut tracks[n].sample); set_sound(mut tracks[n].stream, d) } } }
+    }
+    finish_streams([r.stream for r in move tracks])
+}
