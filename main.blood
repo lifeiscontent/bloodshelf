@@ -96,7 +96,7 @@ priv fn learn_pace() -> bool needs { sql.Db, Segments } fails { sql.Error } {
 /// Finds new, different and removed files while the server runs. It looks at the directory again
 /// and again, because network drives do not report their changes. It asks TMDB when the library
 /// changes, and each hour for what TMDB did not answer before.
-priv fn keep_library(directory: str, token: str) needs { Reels, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db, Segments, Shelf } {
+priv fn keep_library(directory: str, given: str) needs { Reels, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client, sql.Db, Segments, Shelf } {
     let changed = true
     let learned = false
     let round: u64 = 0
@@ -104,6 +104,7 @@ priv fn keep_library(directory: str, token: str) needs { Reels, std.sys.Fs, std.
         if round < FIRST_SCANS || round % SCANS_IN_AN_HOUR == 0 || changed && !learned {
             learned = learn_pace() catch { e => { say("error: cannot find a film to measure the speed: ${std.text.show(e)}"); false } }
         }
+        let token = tmdb_key(given)
         if (changed || round % SCANS_IN_AN_HOUR == 0) && token.len() > 0 {
             fill_from_tmdb(token) catch { e => say("error: cannot keep the answers of TMDB: ${std.text.show(e)}") }
         }

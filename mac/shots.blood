@@ -23,6 +23,8 @@
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
 /// With `SHOTS_CAST`, it plays on the first TV of the list. Use this only with a stand-in for a TV.
+/// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
+/// only with a stand-in for OpenSubtitles.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
 
@@ -415,6 +417,27 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/program-follows.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/program-guide.png", msg: .Some(.TvPart { part: .Recordings }) },
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/program-recordings.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_FIND") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.People) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/keys-off.png", msg: .Some(.Ask { ask: .WordsKey }) },
+                bloodshelf_mac.Step { seconds: 1.0, text: "wrong", enter: true },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/key-wrong.png", msg: .Some(.One { text: "right" }) },
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/keys-on.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/find-details.png", msg: .Some(.Ask { ask: .Words { id: film ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/find-languages.png", msg: .Some(.WordsIn { language: "en" }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/find-found.png", msg: .Some(.GetWords { n: 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/find-got.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/find-show.png", msg: .Some(.Ask { ask: .Words { id: show ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/find-episode.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 0.2, msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/find-player.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_ACTOR") is .Some(actor) {
             // Goes to a different shelf, to a wall, to a film, to the wall of an actor, and back.

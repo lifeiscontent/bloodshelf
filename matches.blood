@@ -20,19 +20,24 @@ pub service Matches {
     fn find(w: Work, name: str) -> Vec<Match> fails { NoAnswer }
     /// Gives `w` the details of the TMDB work `id`. With the id 0, `w` has no details.
     fn choose(w: Work, id: i64) fails { NoAnswer, sql.Error }
+    /// Tells if the server has a token for TMDB.
+    fn ready() -> bool
 }
 
 priv fn first_year(date: str) -> str { if date.len() >= 4 { date[0..4].clone() } else { "" } }
 
 priv fn no_answer(e: http.ClientError) -> NoAnswer { NoAnswer { reason: e.describe() } }
 
-pub layer TmdbMatches(token: str): Matches needs { http.Client, sql.Db, std.sys.Stdio } {
+pub layer TmdbMatches(given: str): Matches needs { http.Client, sql.Db, std.sys.Stdio } {
+    fn ready() -> bool { tmdb_key(given).len() > 0 }
+
     fn find(w: Work, name: str) -> Vec<Match> fails { NoAnswer } {
-        if token.is_empty() { fail NoAnswer { reason: "the server has no TMDB_TOKEN" } }
+        let token = tmdb_key(given)
+        if token.is_empty() { fail NoAnswer { reason: "the server has no token for TMDB. The owner can add it on the page You." } }
         // The year in the name of the file can be the reason for the wrong work.
         let wanted = Work { path: "", title: name.clone(), year: .None, is_show: w.is_show }
         let answer = try { http.Client.execute(request(search_url(wanted)).with_bearer(token)?)?.filter_status_ok()?.json<MatchAnswer>()? } catch {
-            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "TMDB_TOKEN is not a correct token" },
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "the token for TMDB is not correct" },
             e => fail no_answer(e),
         }
         [Match {
@@ -41,13 +46,14 @@ pub layer TmdbMatches(token: str): Matches needs { http.Client, sql.Db, std.sys.
     }
 
     fn choose(w: Work, id: i64) fails { NoAnswer, sql.Error } {
-        if token.is_empty() { fail NoAnswer { reason: "the server has no TMDB_TOKEN" } }
+        let token = tmdb_key(given)
+        if token.is_empty() { fail NoAnswer { reason: "the server has no token for TMDB. The owner can add it on the page You." } }
         // Get all parts first. If TMDB does not answer, the catalogue does not change.
         let (facts, poster, backdrop) = try {
             let f = if id == 0 { no_facts() } else { get_facts(w, id, token)? }
             (f.clone(), get_picture(TMDB_IMAGES, f.poster_path)?, get_picture(TMDB_BACKDROPS, f.backdrop_path)?)
         } catch {
-            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "TMDB_TOKEN is not a correct token" },
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "the token for TMDB is not correct" },
             e => fail no_answer(e),
         }
         let key = work_key(w)

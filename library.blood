@@ -160,6 +160,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 20, name: "tv", up: TV.clone() },
         sql.Migration { version: 21, name: "intros", up: INTROS.clone() },
         sql.Migration { version: 22, name: "notes", up: NOTES.clone() },
+        sql.Migration { version: 23, name: "keys", up: OTHER_KEYS.clone() },
     ]
 }
 

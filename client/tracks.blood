@@ -2,14 +2,20 @@
 namespace bloodshelf_client
 
 /// The languages by their codes of two and three letters.
-priv const LANGUAGES: [(str, str, str); 26] = [
+priv const LANGUAGES: [(str, str, str); 52] = [
     ("en", "eng", "English"), ("es", "spa", "Spanish"), ("fr", "fra", "French"), ("fr", "fre", "French"),
     ("de", "deu", "German"), ("de", "ger", "German"), ("it", "ita", "Italian"), ("pt", "por", "Portuguese"),
     ("nl", "nld", "Dutch"), ("nl", "dut", "Dutch"), ("ja", "jpn", "Japanese"), ("ko", "kor", "Korean"),
     ("zh", "zho", "Chinese"), ("zh", "chi", "Chinese"), ("ru", "rus", "Russian"), ("pl", "pol", "Polish"),
     ("sv", "swe", "Swedish"), ("no", "nor", "Norwegian"), ("da", "dan", "Danish"), ("fi", "fin", "Finnish"),
     ("tr", "tur", "Turkish"), ("ar", "ara", "Arabic"), ("he", "heb", "Hebrew"), ("hi", "hin", "Hindi"),
-    ("el", "ell", "Greek"), ("cs", "ces", "Czech"),
+    ("el", "ell", "Greek"), ("cs", "ces", "Czech"), ("el", "gre", "Greek"), ("cs", "cze", "Czech"),
+    ("sq", "sqi", "Albanian"), ("bn", "ben", "Bengali"), ("bs", "bos", "Bosnian"), ("bg", "bul", "Bulgarian"),
+    ("ca", "cat", "Catalan"), ("hr", "hrv", "Croatian"), ("et", "est", "Estonian"), ("hu", "hun", "Hungarian"),
+    ("id", "ind", "Indonesian"), ("ms", "msa", "Malay"), ("ms", "may", "Malay"), ("fa", "fas", "Persian"),
+    ("fa", "per", "Persian"), ("ro", "ron", "Romanian"), ("ro", "rum", "Romanian"), ("sr", "srp", "Serbian"),
+    ("sk", "slk", "Slovak"), ("sk", "slo", "Slovak"), ("sl", "slv", "Slovenian"), ("ta", "tam", "Tamil"),
+    ("th", "tha", "Thai"), ("uk", "ukr", "Ukrainian"), ("vi", "vie", "Vietnamese"), ("sq", "alb", "Albanian"),
 ]
 
 /// The name for the menu. `other` is the name when the file tells nothing about the track.

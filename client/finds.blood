@@ -1,0 +1,170 @@
+/// Finds subtitles for a video, and keeps the keys for the services that the server asks.
+namespace bloodshelf_client
+
+/// The languages that OpenSubtitles has the most subtitles in, in the order of their names.
+priv const SPOKEN: [(str, str); 43] = [
+    ("sq", "Albanian"), ("ar", "Arabic"), ("bn", "Bengali"), ("bs", "Bosnian"), ("bg", "Bulgarian"), ("ca", "Catalan"), ("zh-cn", "Chinese"),
+    ("zh-tw", "Chinese (Taiwan)"), ("hr", "Croatian"), ("cs", "Czech"), ("da", "Danish"), ("nl", "Dutch"), ("en", "English"), ("et", "Estonian"),
+    ("fi", "Finnish"), ("fr", "French"), ("de", "German"), ("el", "Greek"), ("he", "Hebrew"), ("hi", "Hindi"), ("hu", "Hungarian"),
+    ("id", "Indonesian"), ("it", "Italian"), ("ja", "Japanese"), ("ko", "Korean"), ("ms", "Malay"), ("no", "Norwegian"), ("fa", "Persian"),
+    ("pl", "Polish"), ("pt-pt", "Portuguese"), ("pt-br", "Portuguese (Brazil)"), ("ro", "Romanian"), ("ru", "Russian"), ("sr", "Serbian"), ("sk", "Slovak"),
+    ("sl", "Slovenian"), ("es", "Spanish"), ("sv", "Swedish"), ("ta", "Tamil"), ("th", "Thai"), ("tr", "Turkish"), ("uk", "Ukrainian"),
+    ("vi", "Vietnamese"),
+]
+
+priv fn spoken_name(code: str) -> str {
+    for l in SPOKEN { if l.0 == code { return l.1.clone() } }
+    code.clone()
+}
+
+/// Subtitles at OpenSubtitles. `exact` is true when a person made them for this same file, `sounds` when they also tell
+/// what a person hears, and `machine` when no person translated them.
+@derive(std.Json, Eq, Show)
+pub struct FoundWords { pub id: i64, pub name: str, pub language: str, pub downloads: i64, pub exact: bool, pub sounds: bool, pub machine: bool }
+
+@derive(std.Json)
+priv struct WantedWords { id: i64, sounds: bool }
+
+@derive(std.Json)
+priv struct GotWords { left: i64 }
+
+/// The page that finds subtitles. `taken` has the numbers of those that the person got.
+pub struct Finds { pub id: i64 = 0, pub language: str = "", pub found: Vec<FoundWords> = [], pub taken: Vec<i64> = [], pub note: str = "", pub busy: bool = false, pub choose: bool = false }
+
+/// The keys that the server has. Only the owner gets them, and never the keys themselves.
+@derive(std.Json, Eq, Show)
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "" }
+
+/// An absent part does not change, and an empty part removes the key.
+@derive(std.Json, Eq, Show)
+pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None }
+
+priv fn ask_words(to: Server, id: i64, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.get("${to.address}/api/items/$id/words/$language"))?
+    if res.status != 200 { return .FoundWords { id, language: language.clone(), found: [], note: problem_of(res) } }
+    let found = res.json<Vec<FoundWords>>()?
+    let note = if found.is_empty() { "OpenSubtitles has none in this language." } else { "" }
+    .FoundWords { id, language: language.clone(), found, note }
+}
+
+priv fn take_words(to: Server, id: i64, w: FoundWords, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.post("${to.address}/api/items/$id/words/$language").with_json_body(std.json.encode(WantedWords { id: w.id, sounds: w.sounds })))?
+    if res.status != 200 { return .GotWords { id, file: 0, note: problem_of(res) } }
+    let left = res.json<GotWords>()?.left
+    .GotWords { id, file: w.id, note: if left < 0 { "Added. You find them in the player." } else { "Added. You find them in the player. The server can get $left more today." } }
+}
+
+/// Starts the page for the video `id`. Without a language from before, the person chooses one first.
+priv fn open_finds(mut s: State, id: i64) {
+    let language = if s.finds.language.len() > 0 { s.finds.language.clone() } else if SPOKEN.any({ l => l.0 == s.words_language }) { s.words_language.clone() } else { "" }
+    s.finds = Finds { id, language, choose: language.is_empty() }
+    if !s.finds.choose { look_for_words(mut s) }
+}
+
+priv fn look_for_words(mut s: State) {
+    s.finds.choose = false
+    s.finds.busy = true
+    s.finds.found = []
+    s.finds.note = ""
+    s.orders.push(.FindWords)
+}
+
+priv fn take_found(mut s: State, id: i64, language: str, move found: Vec<FoundWords>, note: str) {
+    // The person can choose a different language while the server asks.
+    if s.finds.id != id || s.finds.language != language { return }
+    s.finds.busy = false
+    s.finds.found = move found
+    s.finds.note = note.clone()
+}
+
+priv fn take_got(mut s: State, id: i64, file: i64, note: str) {
+    if s.finds.id != id { return }
+    s.finds.busy = false
+    s.finds.note = note.clone()
+    if file != 0 { s.finds.taken.push(file) }
+}
+
+priv fn downloads_text(n: i64) -> str { if n >= 1_000_000 { "${n / 1_000_000} million downloads" } else if n >= 1000 { "${n / 1000},${"${1000 + n % 1000}"[1..4]} downloads" } else if n == 1 { "1 download" } else { "$n downloads" } }
+
+priv fn facts_of_words(w: FoundWords) -> str {
+    let out: Vec<str> = []
+    if w.exact { out.push("Made for this file") }
+    if w.sounds { out.push("with sounds") }
+    if w.machine { out.push("translated by a machine") }
+    out.push(downloads_text(w.downloads))
+    std.text.join(out, ", ")
+}
+
+/// The part of the page `Form` with the languages, or with the subtitles in one language.
+priv fn draw_finds(mut v: ui.View<Msg>, s: State, size: ui.Size, wide: f32) {
+    let f = s.finds
+    let most = std.f32.max(std.f32.min(size.h - 380.0, 400.0), 150.0)
+    if f.choose {
+        label(mut v, "language-label", "Language")
+        v.scroll("languages", ui.Box { w: .Fill, h: .Fixed { pt: most } }) { mut v =>
+            for n in 0..(SPOKEN.len() + 1) / 2 {
+                v.row_ix(n, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 } }) { mut v =>
+                    for side in 0..2u64 {
+                        // The names go down, and not to the side.
+                        let at = side * ((SPOKEN.len() + 1) / 2) + n
+                        if at >= SPOKEN.len() { continue }
+                        let (code, name) = SPOKEN[at]
+                        v.row_at("language", at, ui.Box { w: .Fixed { pt: wide / 2.0 }, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 8.0 }) }) { mut v =>
+                            v.on_click(.WordsIn { language: code.clone() })
+                            v.describe_label(name)
+                            write(mut v, "name", name, face(MEDIUM, 15.0), if code == f.language { PINK } else { INK })
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let some: Vec<Button> = [Button { text: spoken_name(f.language), msg: .WordsLanguages }]
+    // A phone has no place for this button beside each episode, thus the page goes to the others.
+    if find_show(s.home, f.id) is .Some(show) && show.episodes.find_index({ e => e.id == f.id }) is .Some(at) {
+        if at > 0 { some.push(Button { text: "Episode ${show.episodes[at - 1].episode ?? 0}", msg: .WordsFor { id: show.episodes[at - 1].id } }) }
+        if at + 1 < show.episodes.len() { some.push(Button { text: "Episode ${show.episodes[at + 1].episode ?? 0}", msg: .WordsFor { id: show.episodes[at + 1].id } }) }
+    }
+    v.spacer("above", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
+    buttons(mut v, "some", some, wide)
+    if f.note.len() > 0 { prose(mut v, "note", f.note, 14.5, INK) }
+    if f.found.is_empty() {
+        if f.busy { v.row("wait", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center }) { mut v => write(mut v, "text", "Looking for subtitles...", face(MEDIUM, 15.0), QUIET) } }
+        return
+    }
+    let high = 58.0f32
+    v.scroll("found", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(f.found.len().to_f32() * high, most) } }) { mut v =>
+        for n in 0..f.found.len() {
+            let w = f.found[n]
+            let has = f.taken.contains(w.id)
+            let st = v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0, opacity: if f.busy { 0.5 } else { 1.0 } })
+            v.row_at("words", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+                v.on_click(.GetWords { n })
+                v.describe_label("${if has { "Added" } else { "Add" }} ${w.name}, ${facts_of_words(w)}")
+                v.col("about", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    write(mut v, "name", shorten(w.name.replace(".", " ").replace("_", " "), (wide / 9.0).to_u64()), face(MEDIUM, 15.0), INK)
+                    write(mut v, "facts", facts_of_words(w), face(REGULAR, 13.0), if w.exact { PINK } else { QUIET })
+                }
+                icon(mut v, if has { "checkmark.circle.fill" } else { "plus" }, if has { 18.0 } else { 14.0 }, if has { PINK } else { QUIET })
+            }
+        }
+    }
+}
+
+/// The services that the server asks on the Internet, for the account page of the owner.
+priv fn key_rows(s: State) -> Vec<Row> {
+    let k = s.account.keys
+    let out = [
+        Row {
+            name: "TMDB", facts: if k.tmdb { "On. It gives posters, descriptions and actors." } else { "Off. It gives posters, descriptions and actors. You need a free account there." },
+            all: [Button { text: if k.tmdb { "Change token" } else { "Add token" }, msg: .Ask { ask: .TmdbKey } }],
+        },
+        Row {
+            name: "OpenSubtitles", facts: if !k.subtitles { "Off. It gives subtitles in many languages. You need a free account there." } else if k.user.is_empty() { "On, without an account. It gives only a few subtitles in a day." } else { "On, with the account ${k.user}." },
+            all: [Button { text: if k.subtitles { "Change key" } else { "Add key" }, msg: .Ask { ask: .WordsKey } }],
+        },
+    ]
+    if k.subtitles { out[1].all.push(if k.user.is_empty() { Button { text: "Add account", msg: .Ask { ask: .WordsUser } } } else { Button { text: "Remove account", msg: .NoWordsUser } }) }
+    out
+}

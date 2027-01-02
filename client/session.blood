@@ -103,7 +103,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Denied { note } => {
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } {
                 // A wrong secret goes away. A name stays, thus the person can correct it.
-                let one = if s.pages[s.pages.len() - 1] is .Form { ask: .Add | .Keep { .. } | .NameList { .. } } { s.form.one.clone() } else { "" }
+                let one = if s.pages[s.pages.len() - 1] is .Form { ask: .Add | .Keep { .. } | .NameList { .. } | .TmdbKey | .WordsKey | .WordsUser } { s.form.one.clone() } else { "" }
                 s.form = Form { one, note: move note }
                 s.orders.push(.Focus)
             } else {
@@ -116,6 +116,9 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.invites = move invites
         },
         .Removed { list } => { s.account.removed = move list },
+        .Keys { keys } => { s.account.keys = move keys },
+        .FoundWords { id, language, found, note } => take_found(mut s, id, language, move found, note),
+        .GotWords { id, file, note } => take_got(mut s, id, file, note),
         .Limits { id, limits } => {
             // The person can leave the page while the server answers.
             if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account {
@@ -159,6 +162,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.account.code_for = if find_person(s, id) is .Some(p) { "This code gives ${p.name} a new password." } else if guest { "This code adds a guest, who sees only themselves." } else { "This code adds a person to your home." }
                 s.pages.push(.Form { ask: .Invited })
             }
+            if deed is .Keys { .. } { l.ask(.Keys); return false }
             l.ask(.People)
             l.ask(.Devices)
         },
@@ -417,7 +421,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         .Account => {
             l.ask(.People)
             if s.account.state == "in" { l.ask(.Devices) }
-            if s.account.role == "owner" { l.ask(.Removed) }
+            if s.account.role == "owner" { l.ask(.Removed); l.ask(.Keys) }
             .Nothing
         },
         .Submit => {
@@ -485,6 +489,14 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
         },
         .Matches => {
             l.ask(.Matches { id: s.fixing.id, name: s.fixing.asked.clone() })
+            .Nothing
+        },
+        .FindWords => {
+            l.ask(.FindWords { id: s.finds.id, language: s.finds.language.clone() })
+            .Nothing
+        },
+        .GetWords { n } => {
+            if n < s.finds.found.len() { l.ask(.GetWords { id: s.finds.id, words: s.finds.found[n].clone(), language: s.finds.language.clone() }) }
             .Nothing
         },
         .Choose { work } => {

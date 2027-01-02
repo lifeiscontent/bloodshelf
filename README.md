@@ -59,7 +59,7 @@ Bloodshelf reads names such as `Alien.1979.mp4`, `The.Wire.S01E02.mkv` and `The 
 
 For photos, each directory is an album. The date comes from the camera, or from the name or the time of the file. Pictures beside a film are its artwork, unless a camera made them. A video from a phone or a camera is a home video, and so is a video in a directory such as `Home videos`. It appears between the photos of its day. If the server is wrong, the owner can move the video with "Home video" or "Not a home video" on its page.
 
-To get more artwork and descriptions from TMDB, set the variable `TMDB_TOKEN` to an API read access token. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
+To get more artwork and descriptions from TMDB, open You in the app, then “Other services”, and give an API read access token. The variable `TMDB_TOKEN` does the same. TMDB also gives the age that a film is for. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Live TV
 
@@ -90,6 +90,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It shows photos by month or by album, in full size, and as a slideshow: JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP, and the RAW files of most cameras. For a RAW file, it shows the picture that the camera put in the file. The original stays as it is.
 - It plays live TV with a guide of up to two weeks. You can pause a channel and go back up to 90 minutes. Two people who watch one channel use one tuner.
 - It records a program, or each new episode of a series. It does not record an episode again that it has.
+- The apps find subtitles at OpenSubtitles.com in 43 languages. Those that a person made for the same file come first. The server puts them next to the video. The owner gives a free key from OpenSubtitles in “Other services”. OpenSubtitles receives the title, the year and a number that the server makes from the file. The web app cannot do this yet.
 - It shows subtitles, and lets you choose the language of the sound. The apps also show subtitles that are pictures: those of Blu-ray discs, DVDs and TV, in the video file or next to it (`.sup`, `.idx` with `.sub`).
 - It finds new and removed files while it runs.
 - The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.

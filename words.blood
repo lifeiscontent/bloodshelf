@@ -1,0 +1,304 @@
+/// Finds subtitles at OpenSubtitles, and puts them next to the video. Each other player then also finds them.
+/// The owner gives the key of their account there. OpenSubtitles receives the title and a number that it makes from
+/// the size, the start and the end of the file.
+namespace bloodshelf
+
+priv const SUBTITLES_API: str = "https://api.opensubtitles.com/api/v1"
+/// OpenSubtitles refuses a request without the name of the app.
+priv const APP_NAME: str = "Bloodshelf v0.1.0"
+priv const FIND_WORDS_ROUTE: u32 = 121
+priv const GET_WORDS_ROUTE: u32 = 122
+priv const KEYS_ROUTE: u32 = 123
+priv const NEW_KEYS_ROUTE: u32 = 124
+/// The most answers that a person sees.
+priv const MOST_FOUND: u64 = 20
+/// OpenSubtitles gives a sign-in for one day.
+priv const SIGN_IN_SECONDS: i64 = 72_000
+/// The number of a file is from this many bytes at its start and at its end.
+priv const HASH_BYTES: u64 = 65_536
+
+/// The keys for other services, which only the owner can change. The server does not show them again.
+priv const OTHER_KEYS: str = "CREATE TABLE keys(name TEXT PRIMARY KEY, value TEXT NOT NULL, made_at INTEGER NOT NULL)"
+
+@derive(std.Json)
+priv struct WordsFile { file_id: i64, file_name: Option<str> }
+
+@derive(std.Json)
+priv struct WordsFacts {
+    language: Option<str>,
+    release: Option<str>,
+    download_count: Option<i64>,
+    hearing_impaired: Option<bool>,
+    from_trusted: Option<bool>,
+    ai_translated: Option<bool>,
+    machine_translated: Option<bool>,
+    moviehash_match: Option<bool>,
+    files: Vec<WordsFile>,
+}
+
+@derive(std.Json)
+priv struct WordsHit { attributes: WordsFacts }
+
+@derive(std.Json)
+priv struct WordsAnswer { data: Vec<WordsHit> }
+
+@derive(std.Json)
+priv struct WordsLink { link: str, remaining: Option<i64> }
+
+@derive(std.Json)
+priv struct WordsWish { file_id: i64, sub_format: str }
+
+@derive(std.Json)
+priv struct WordsUser { username: str, password: str }
+
+@derive(std.Json)
+priv struct WordsPass { token: str }
+
+@derive(std.Json)
+priv struct WordsTrouble { message: Option<str> }
+
+/// Subtitles that the person can get. `exact` is true when a person made them for this same file.
+@derive(std.Json, Eq, Show)
+pub struct FoundWords { id: i64, name: str, language: str, downloads: i64, exact: bool, sounds: bool, machine: bool }
+
+/// `left` is the number of subtitles that the server can still get today, or -1.
+@derive(std.Json, Eq, Show)
+priv struct GotWords { left: i64 }
+
+@derive(std.Json)
+priv struct WantedWords { id: i64, sounds: bool }
+
+/// Tells which keys the server has.
+@derive(std.Json, Eq, Show)
+priv struct KeysNow { tmdb: bool, subtitles: bool, user: str }
+
+/// An absent part does not change. An empty part removes the key.
+@derive(std.Json)
+priv struct NewKeys { tmdb: Option<str>, subtitles: Option<str>, user: Option<str>, password: Option<str> }
+
+priv fn stored_key(name: str) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT value FROM keys WHERE name = $name".scalar_opt<str>()? ?? "" }
+
+priv fn store_key(name: str, value: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = if value.is_empty() { sql"DELETE FROM keys WHERE name = $name".exec()? } else { sql"INSERT OR REPLACE INTO keys(name, value, made_at) VALUES($name, $value, ${now_seconds()})".exec()? }
+}
+
+/// The key for TMDB. The one that the person gave when they started the server comes first.
+priv fn tmdb_key(given: str) -> str needs { sql.Db } {
+    if given.len() > 0 { return given.clone() }
+    let own: Option<str> = try stored_key("tmdb")
+    own ?? ""
+}
+
+/// The number of a video at OpenSubtitles: its size plus all words of 8 bytes at its start and at its end.
+priv fn movie_hash(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close(fd) ?? ()
+        let size = std.sys.Fs.stat(path)?.len
+        if size < HASH_BYTES * 2 { return .None }
+        let sum = size
+        for from in [0u64, size - HASH_BYTES] {
+            let d = std.sys.Fs.read_exact_at(fd, from, HASH_BYTES)?
+            for n in 0..HASH_BYTES / 8 { sum = sum.wrapping_add(le(d, n * 8 + 4, 4) << 32 | le(d, n * 8, 4)) }
+        }
+        let out = ""
+        for n in 0..16u64 { out.push("0123456789abcdef"[(sum >> (60 - n * 4) & 15)..(sum >> (60 - n * 4) & 15) + 1]) }
+        .Some(out)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// A code such as `en` or `pt-br`.
+priv fn is_language(code: str) -> bool {
+    let parts = code.split("-")
+    parts.len() <= 2 && parts.all({ p => p.len() == 2 && std.bytes.of_str(p).all({ b => b >= 'a' && b <= 'z' }) })
+}
+
+@derive(sql.Row)
+priv struct Spoken { title: str, year: Option<i64>, season: Option<i64>, episode: Option<i64> }
+
+/// The address of a search. OpenSubtitles wants the parts in the order of the alphabet.
+priv fn words_url(i: Spoken, tmdb: i64, hash: Option<str>, language: str) -> str {
+    let parts: Vec<str> = []
+    if i.season.is_some() && i.episode is .Some(e) { parts.push("episode_number=$e") }
+    parts.push("languages=$language")
+    if hash is .Some(h) { parts.push("moviehash=$h") }
+    let show = i.season.is_some()
+    if tmdb > 0 && show { parts.push("parent_tmdb_id=$tmdb") }
+    if tmdb <= 0 {
+        let name = "query="
+        std.url.encode_component(mut name, std.text.ascii_lower_str(i.title))
+        parts.push(move name)
+    }
+    if i.season is .Some(n) { parts.push("season_number=$n") }
+    if tmdb > 0 && !show { parts.push("tmdb_id=$tmdb") }
+    if tmdb <= 0 && !show && i.year is .Some(y) { parts.push("year=$y") }
+    "$SUBTITLES_API/subtitles?${std.text.join(parts, "&")}"
+}
+
+priv fn words_request(move r: http.ClientRequest, key: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    r.with_timeout(http.ClientTimeout { total_ms: 15_000 }).with_header("Api-Key", key)?.with_header("User-Agent", APP_NAME)?.with_header("Accept", "application/json")?
+}
+
+priv const REFUSED: str = "OpenSubtitles does not accept the key or the account. The owner can correct it on the page You."
+
+/// What the person reads when OpenSubtitles refuses. `refused` is for a wrong key or a wrong account.
+priv fn words_problem(res: http.ClientResponse, refused: str) -> NoAnswer {
+    let told: Option<WordsTrouble> = try res.json<WordsTrouble>()
+    let said = if told is .Some(t) { t.message.clone() ?? "" } else { "" }
+    NoAnswer { reason: match res.status {
+        401 | 403 => refused,
+        406 => if said.is_empty() { "OpenSubtitles gives no more subtitles today." } else { "OpenSubtitles: $said" },
+        429 => "OpenSubtitles has too many requests now. Try again in a minute.",
+        n => "OpenSubtitles does not answer correctly ($n). Try again later.",
+    } }
+}
+
+priv fn silent_words(e: http.ClientError) -> NoAnswer { NoAnswer { reason: "OpenSubtitles did not answer: ${e.describe()}." } }
+
+priv fn ask_words(move r: http.ClientRequest, key: str, refused: str = REFUSED) -> http.ClientResponse needs { http.Client } fails { NoAnswer } {
+    let res = try { http.Client.execute(words_request(move r, key)?)? } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "The key for OpenSubtitles has a character that is not correct." },
+        e => fail silent_words(e),
+    }
+    if res.status >= 300 { fail words_problem(res, refused) }
+    res
+}
+
+priv fn words_key() -> str needs { sql.Db } fails { NoAnswer, sql.Error } {
+    let key = stored_key("opensubtitles")?
+    if key.is_empty() { fail NoAnswer { reason: "The server has no key for OpenSubtitles. The owner can add it on the page You." } }
+    key
+}
+
+/// Finds subtitles for the video `id`. Those for the same file come first, and those that a machine translated last.
+pub fn find_words(id: i64, path: str, language: str) -> Vec<FoundWords> needs { http.Client, sql.Db, std.sys.Fs } fails { NoAnswer, sql.Error } {
+    let key = words_key()?
+    let rows = sql"SELECT title, year, season, episode FROM items WHERE id = $id".query_as<Spoken>()?
+    if rows.is_empty() { return [] }
+    let tmdb = sql"SELECT tmdb_id FROM shows WHERE work = ${work_key(Work { path: "", title: rows[0].title.clone(), year: rows[0].year, is_show: rows[0].season.is_some() })}".scalar_opt<i64>()? ?? 0
+    let res = ask_words(http.ClientRequest.get(words_url(rows[0], tmdb, movie_hash(path), language)), key)?
+    let answer = res.json<WordsAnswer>() catch { e => fail silent_words(e) }
+    let all: Vec<(i64, FoundWords)> = []
+    for h in answer.data {
+        let a = h.attributes
+        // Subtitles in two parts are for a film on two discs.
+        if a.files.len() != 1 { continue }
+        let w = FoundWords {
+            id: a.files[0].file_id, name: a.release.clone() ?? (a.files[0].file_name.clone() ?? ""), language: a.language.clone() ?? language, downloads: a.download_count ?? 0,
+            exact: a.moviehash_match ?? false, sounds: a.hearing_impaired ?? false, machine: (a.ai_translated ?? false) || (a.machine_translated ?? false),
+        }
+        let order = (if w.exact { 4i64 } else { 0 }) + (if w.machine { 0i64 } else { 2 }) + (if a.from_trusted ?? false { 1i64 } else { 0 })
+        all.push((-(order * 1_000_000_000 + std.num.min(w.downloads, 999_999_999)), w))
+    }
+    all.sort_by_key({ x => x.0 })
+    [all[n].1.clone() for n in 0..std.num.min(all.len(), MOST_FOUND)]
+}
+
+/// Signs in with the account of the owner, which can get more subtitles in a day than a key alone.
+priv fn words_pass(key: str) -> str needs { http.Client, sql.Db, std.sys.Clock } fails { NoAnswer, sql.Error } {
+    let user = stored_key("opensubtitles_user")?
+    if user.is_empty() { return "" }
+    let old = sql"SELECT value FROM keys WHERE name = 'opensubtitles_pass' AND made_at > ${now_seconds() - SIGN_IN_SECONDS}".scalar_opt<str>()? ?? ""
+    if old.len() > 0 { return old }
+    let pass = sign_in_for_words(key, user, stored_key("opensubtitles_password")?)?
+    store_key("opensubtitles_pass", pass)?
+    pass
+}
+
+priv fn sign_in_for_words(key: str, user: str, password: str) -> str needs { http.Client } fails { NoAnswer } {
+    let res = ask_words(http.ClientRequest.post("$SUBTITLES_API/login").with_json_body(std.json.encode(WordsUser { username: user.clone(), password: password.clone() })), key, "OpenSubtitles does not accept this name and this password.")?
+    (res.json<WordsPass>() catch { e => fail silent_words(e) }).token.clone()
+}
+
+/// A free name next to the video, such as `Harbour.en.srt`.
+priv fn words_name(names: Vec<str>, video: str, language: str, sounds: bool) -> str {
+    let parts = language.split("-")
+    let base = "${stem(video)}.${parts[0]}${if parts.len() > 1 { ".${std.text.ascii_upper_str(parts[1])}" } else { "" }}${if sounds { ".sdh" } else { "" }}"
+    let n: u64 = 1
+    loop {
+        let name = if n == 1 { "$base.srt" } else { "$base.$n.srt" }
+        if !names.any({ x => std.text.ascii_lower_str(x) == std.text.ascii_lower_str(name) }) { return name }
+        n += 1
+    }
+}
+
+/// Gets the subtitles `file`, and puts them next to the video at `path`.
+priv fn get_words(path: str, language: str, want: WantedWords) -> GotWords needs { http.Client, sql.Db, std.sys.Fs, std.sys.Clock } fails { NoAnswer, sql.Error, std.sys.IoError } {
+    let key = words_key()?
+    let ask = http.ClientRequest.post("$SUBTITLES_API/download").with_json_body(std.json.encode(WordsWish { file_id: want.id, sub_format: "srt" }))
+    let pass = words_pass(key)?
+    if pass.len() > 0 { ask = ask.with_bearer(pass) catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "OpenSubtitles gave a sign-in that is not correct." } } }
+    let res = ask_words(move ask, key)?
+    let told = res.json<WordsLink>() catch { e => fail silent_words(e) }
+    // The server can be in a home network. An address from the Internet must not lead it to a device there.
+    let host = told.link.split("/")
+    if host.len() < 4 || host[0] != "https:" || !(host[2] == "opensubtitles.com" || host[2].ends_with(".opensubtitles.com")) { fail NoAnswer { reason: "OpenSubtitles gave an address that is not correct." } }
+    let file = http.Client.execute(request(told.link).with_max_response_bytes(MAX_SRT_BYTES)) catch { e => fail silent_words(e) }
+    if file.status >= 300 { fail words_problem(file, REFUSED) }
+    let text = decode_text(file.body)
+    if parse_words("a.srt", text).is_empty() { fail NoAnswer { reason: "These subtitles are damaged. Choose different ones." } }
+    let name = words_name(names_beside(path)?, std.path.file_name(path) ?? "", language, want.sounds)
+    std.sys.Fs.write(beside(path, name), std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail NoAnswer { reason: "The server cannot write in the folder of this video." } }
+    GotWords { left: told.remaining ?? -1 }
+}
+
+/// Tells the person why another service gave nothing.
+priv fn tell_trouble(n: NoAnswer) -> http.Response { http.Response.error_json(502, "no_answer", n.reason) }
+
+priv fn answer_words(req: http.Request, v: Visitor) -> http.Response needs { http.Client, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    if v.role == "guest" { return http.Response.error_json(403, "guest", "A guest cannot add subtitles.") }
+    let .Some(id) = item_id(req) else { return not_found() }
+    let .Some(path) = item_path(id, v.person)? else { return not_found() }
+    let language = req.param(1) ?? ""
+    if !is_language(language) { return not_found() }
+    if req.route_id() == FIND_WORDS_ROUTE {
+        let found = find_words(id, path, language) catch { NoAnswer { reason } => return tell_trouble(NoAnswer { reason }), e => fail e }
+        return http.Response.json(200, found)
+    }
+    let want = std.json.decode_bytes<WantedWords>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+    let got = get_words(path, language, want) catch { NoAnswer { reason } => return tell_trouble(NoAnswer { reason }), e => fail e }
+    http.Response.json(200, got)
+}
+
+/// Asks each service if its new key is correct, and then keeps it.
+priv fn keep_keys(new: NewKeys) needs { http.Client, sql.Db, std.sys.Clock } fails { NoAnswer, sql.Error } {
+    if new.tmdb is .Some(t) {
+        if t.len() > 0 {
+            let res = try { http.Client.execute(request("$TMDB_API/authentication").with_bearer(t)?)? } catch {
+                http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail NoAnswer { reason: "This is not a token of TMDB." },
+                e => fail NoAnswer { reason: "TMDB did not answer: ${e.describe()}." },
+            }
+            if res.status >= 300 { fail NoAnswer { reason: "TMDB does not accept this token. Use the “API Read Access Token”, which is the long one." } }
+        }
+        store_key("tmdb", t)?
+    }
+    if new.subtitles is .Some(k) {
+        if k.len() > 0 { let _ = ask_words(http.ClientRequest.get("$SUBTITLES_API/infos/formats"), k, "OpenSubtitles does not accept this key.")? }
+        store_key("opensubtitles", k)?
+    }
+    if new.user is .Some(u) {
+        let password = new.password.clone() ?? ""
+        let pass = if u.is_empty() { "" } else { sign_in_for_words(words_key()?, u, password)? }
+        store_key("opensubtitles_user", u)?
+        store_key("opensubtitles_password", if u.is_empty() { "" } else { password })?
+        store_key("opensubtitles_pass", pass)?
+    }
+}
+
+priv fn answer_keys(req: http.Request, v: Visitor) -> http.Response needs { http.Client, sql.Db, std.sys.Clock, Shelf, Matches } fails { sql.Error } {
+    if v.role != "owner" { return only_owner() }
+    if req.route_id() == NEW_KEYS_ROUTE {
+        let new = std.json.decode_bytes<NewKeys>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        keep_keys(new) catch { NoAnswer { reason } => return tell_trouble(NoAnswer { reason }), e => fail e }
+        // The server then asks TMDB about the library immediately.
+        if new.tmdb is .Some(t) && t.len() > 0 { Shelf.put() }
+    }
+    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")? })
+}
+
+priv fn add_words_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/items/{id}/words/{language}", FIND_WORDS_ROUTE)?
+    b.add(.Post, "/api/items/{id}/words/{language}", GET_WORDS_ROUTE)?
+    b.add(.Get, "/api/keys", KEYS_ROUTE)?
+    b.add(.Put, "/api/keys", NEW_KEYS_ROUTE)?
+}

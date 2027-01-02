@@ -247,6 +247,10 @@ pub enum Ask {
     Cues { id: i64, track: str, pictures: bool }
     /// Finds the works that the item `id` can be.
     Matches { id: i64, name: str }
+    /// Finds subtitles, and puts some of them next to the video.
+    FindWords { id: i64, language: str }
+    GetWords { id: i64, words: FoundWords, language: str }
+    Keys
     /// Gives the item `id` the details of the work `work`. The work 0 has no details.
     Choose { id: i64, work: i64 }
     /// Sends the next pieces of a file. Without `from`, it asks the server where to start.
@@ -316,6 +320,10 @@ pub enum Answer {
     Marks { id: i64, marks: Marks }
     /// `note` tells why there is no list.
     Matches { id: i64, name: str, found: Vec<Match>, note: str }
+    FoundWords { id: i64, language: str, found: Vec<FoundWords>, note: str }
+    /// `file` is 0 when the server did not get the subtitles.
+    GotWords { id: i64, file: i64, note: str }
+    Keys { keys: Keys }
     /// `note` is empty when the item has its new details.
     Chose { id: i64, note: str }
     Viewings { list: Vec<OpenViewing> }
@@ -414,6 +422,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Record { program, channel, minutes, .. } => http.ClientRequest.post("$at/api/tv/recordings").with_json_body(std.json.encode(NewRecording { program, channel, minutes })),
         .NoRecord { id, .. } => http.ClientRequest.delete("$at/api/tv/recordings/$id"),
         .Follow { program, everywhere, only_new, .. } => http.ClientRequest.post("$at/api/tv/rules").with_json_body(std.json.encode(NewRule { program, everywhere, only_new })),
+        .Keys { new } => http.ClientRequest.put("$at/api/keys").with_json_body(std.json.encode(new)),
         .NoFollow { id, .. } => http.ClientRequest.delete("$at/api/tv/rules/$id"),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
     }
@@ -671,6 +680,9 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             let note = if found.is_empty() { "TMDB has no such title. Try a shorter one." } else { "" }
             .Some(.Matches { id, name: name.clone(), found, note })
         },
+        .FindWords { id, language } => .Some(ask_words(to, id, language)?),
+        .GetWords { id, words, language } => .Some(take_words(to, id, words, language)?),
+        .Keys => .Some(.Keys { keys: get(to, "/api/keys")?.json<Keys>()? }),
         .Choose { id, work } => {
             let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/match").with_json_body(std.json.encode(Chosen { id: work })))?
             .Some(.Chose { id, note: if res.status < 300 { "" } else { problem_of(res) } })
@@ -799,7 +811,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }

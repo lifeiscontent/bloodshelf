@@ -102,6 +102,13 @@ pub enum Msg {
     Fix { id: i64 }
     FixName { text: str }
     FindMatches
+    /// Shows the languages of the subtitles, and then looks in one of them.
+    WordsLanguages
+    WordsIn { language: str }
+    WordsFor { id: i64 }
+    /// Adds the subtitles number `n` of the list.
+    GetWords { n: u64 }
+    NoWordsUser
     /// The work 0 is none of them.
     Choose { work: i64 }
     /// Watches the item `id` with other people. `viewing` is the one to join, or 0 for a new one.
@@ -175,7 +182,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -360,6 +367,7 @@ pub struct State {
     /// The largest quality that the person wants. 0 is no limit.
     pub lines: u64 = 0,
     pub fixing: Fixing = Fixing {},
+    pub finds: Finds = Finds {},
     /// The albums, and the text that the person looks for in them.
     pub music: Vec<Record> = [],
     pub music_text: str = "",
@@ -928,6 +936,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Ask { ask } => {
             if ask is .Age { id } && find_item(s.home, id) is .Some(i) { s.account.limits = Limits { age: i.age } }
             open_form(mut s, ask)
+            if ask is .Words { id } { open_finds(mut s, id) }
             if ask is .Fetch { id, .. } { s.wish.sounds.clear(); s.orders.push(.Wish { id }) }
         },
         .Do { order } => s.orders.push(order),
@@ -1047,6 +1056,20 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         },
         .FixName { text } => { s.fixing.text = text.clone() },
         .FindMatches => find_matches(mut s),
+        .WordsLanguages => { s.finds.choose = true; s.finds.note = "" },
+        .WordsIn { language } => { s.finds.language = language.clone(); look_for_words(mut s) },
+        .WordsFor { id } => { turn_form(mut s, .Words { id }); open_finds(mut s, id) },
+        .GetWords { n } => {
+            if !s.finds.busy && n < s.finds.found.len() && !s.finds.taken.contains(s.finds.found[n].id) {
+                s.finds.busy = true
+                s.finds.note = "Getting the subtitles..."
+                s.orders.push(.GetWords { n })
+            }
+        },
+        .NoWordsUser => {
+            s.deeds.push(.Keys { new: NewKeys { user: .Some("") } })
+            s.orders.push(.Deeds)
+        },
         .Choose { work } => {
             if !s.fixing.busy {
                 s.fixing.busy = true

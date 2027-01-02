@@ -1,0 +1,60 @@
+namespace bloodshelf
+
+test "a search at OpenSubtitles has its parts in the order of the alphabet" {
+    let film = Spoken { title: "Low Tide", year: .Some(2001), season: .None, episode: .None }
+    let part = Spoken { title: "Low Tide", year: .None, season: .Some(1), episode: .Some(3) }
+    assert words_url(film, 0, .Some("00ff"), "en") == "$SUBTITLES_API/subtitles?languages=en&moviehash=00ff&query=low%20tide&year=2001"
+    assert words_url(part, 7, .None, "pt-br") == "$SUBTITLES_API/subtitles?episode_number=3&languages=pt-br&parent_tmdb_id=7&season_number=1"
+}
+
+test "the number of a file is its size plus the words at its start and its end" {
+    provide { std.sys.MemFs } {
+        let data: Vec<u8> = Vec.filled(200_000, 0)
+        data[0] = 1
+        data[200_000 - 1] = 0x10
+        std.sys.Fs.write("/a.mp4", data)?
+        assert movie_hash("/a.mp4") == .Some("1000000000030d41")
+        std.sys.Fs.write("/b.mp4", [1, 2, 3])?
+        assert movie_hash("/b.mp4") is .None
+    }
+}
+
+test "a person finds subtitles and puts them next to the film" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches(""), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Low Tide (2001).mp4", tiny_mp4(10))?
+        let _ = scan("/v")?
+        let id = list_items(1)?[0].id
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+
+        // Without a key, the person reads what to do.
+        assert s.call(ask(.Get, "/api/items/$id/words/en", ada, "")).status == 502
+
+        http.ClientStubCtrl.on_get("/api/v1/infos/formats", 200, "{}")
+        http.ClientStubCtrl.on(.Post, .Exact { path: "/api/v1/login" }, 200, "{\"token\":\"pass\"}")
+        assert s.call(ask(.Put, "/api/keys", ada, "{\"subtitles\":\"key\"}")).status == 200
+        assert std.text.from_utf8_lossy(s.call(ask(.Put, "/api/keys", ada, "{\"user\":\"ada\",\"password\":\"word\"}")).body).contains("\"user\":\"ada\"")
+
+        http.ClientStubCtrl.on_get("/api/v1/subtitles", 200, "{\"data\":[{\"attributes\":{\"release\":\"Machine\",\"download_count\":900,\"ai_translated\":true,\"files\":[{\"file_id\":1}]}},{\"attributes\":{\"release\":\"Many\",\"download_count\":90,\"files\":[{\"file_id\":2}]}},{\"attributes\":{\"release\":\"Same\",\"language\":\"en\",\"download_count\":2,\"moviehash_match\":true,\"files\":[{\"file_id\":3}]}}]}")
+        let found = find_words(id, "/v/Low Tide (2001).mp4", "en")?
+        assert [w.name.clone() for w in found] == ["Same", "Many", "Machine"]
+
+        http.ClientStubCtrl.on(.Post, .Exact { path: "/api/v1/download" }, 200, "{\"link\":\"https://dl.opensubtitles.com/a.srt\",\"remaining\":19}")
+        http.ClientStubCtrl.on_get("/a.srt", 200, "1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+        for _ in 0..2 { assert std.text.from_utf8_lossy(s.call(ask(.Post, "/api/items/$id/words/en", ada, "{\"id\":3,\"sounds\":false}")).body) == "{\"left\":19}" }
+        assert [t.language.clone() for t in list_subtitles("/v/Low Tide (2001).mp4")?] == ["en", "en"]
+        assert names_beside("/v/Low Tide (2001).mp4")?.contains("Low Tide (2001).en.srt")
+        // Only OpenSubtitles gets the key, and not the host of the files.
+        for r in http.ClientStubCtrl.requests() { assert r.headers.contains("Api-Key") == r.url.contains("/api/v1/") }
+
+        // An address in the home network is not correct.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Exact { path: "/api/v1/download" }, 200, "{\"link\":\"http://192.168.1.1/a.srt\"}")
+        assert s.call(ask(.Post, "/api/items/$id/words/en", ada, "{\"id\":3,\"sounds\":false}")).status == 502
+    }
+}

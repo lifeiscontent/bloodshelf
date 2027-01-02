@@ -50,12 +50,12 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
         if phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Fill, high, .Play { id: play.id, fresh: false }) }
         v.row("row", ui.Box { gap: 8.0 }) { mut v =>
             if !phone { button_as(mut v, "play", "play.fill", play_word(play), .Main, .Hug, high, .Play { id: play.id, fresh: false }) }
-            if play.resume_ms > 0 { button_as(mut v, "again", "", "Start over", .Other, if phone { .Fill } else { .Hug }, high, .Play { id: play.id, fresh: true }) }
+            // A phone has no space for the words of these buttons.
+            if play.resume_ms > 0 { if phone { icon_button(mut v, "again", "Start over", "arrow.counterclockwise", high, VEIL, .Play { id: play.id, fresh: true }) } else { button_as(mut v, "again", "", "Start over", .Other, .Hug, high, .Play { id: play.id, fresh: true }) } }
             if s.account.role != "guest" && !s.away {
                 let (word, viewing) = match viewing_of(s, i.id) { .Some(w) => (join_word(w), w.id), .None => ("Watch together", 0i64) }
-                // A phone has no space for the words of two buttons.
                 if phone && play.resume_ms > 0 { icon_button(mut v, "together", word, "person.2.fill", high, if viewing != 0 { PINK } else { VEIL }, .Watch { id: play.id, viewing }) }
-                else { button_as(mut v, "together", "person.2.fill", word, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing }) }
+                else { button_as(mut v, "together", "person.2.fill", if phone && viewing == 0 { "Together" } else { word }, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing }) }
             }
             let show = i.season.is_some()
             if can_download(s) || download_of(s, i.id).is_some() || show {
@@ -64,6 +64,7 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
             }
             if s.away { return }
             if can_cast(s) { let cast: Msg = .Ask { ask: .Cast { id: play.id } }; if phone { icon_button(mut v, "cast", "Play on a TV", "tv", high, VEIL, move cast) } else { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, move cast) } }
+            if s.account.role != "guest" && !play.home { let words: Msg = .Ask { ask: .Words { id: play.id } }; if phone { icon_button(mut v, "words", "Find subtitles", "captions.bubble", high, VEIL, move words) } else { button_as(mut v, "words", "captions.bubble", "Find subtitles", .Other, .Hug, high, move words) } }
             let keep: Msg = .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } }
             if phone { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
         }
@@ -183,6 +184,7 @@ priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32, phone: bool) {
         }
         if can_download(s) || download_of(s, e.id).is_some() { small_icon(mut v, "download", "${download_word(s, e, false)}, episode ${e.episode ?? 0}", download_symbol(s, e.id), download_msg(s, e.id, false)) }
         if s.away { return }
+        if !phone && s.account.role != "guest" { small_icon(mut v, "words", "Find subtitles for episode ${e.episode ?? 0}", "captions.bubble", .Ask { ask: .Words { id: e.id } }) }
         small_icon(mut v, "keep", "Add episode ${e.episode ?? 0} to a playlist", "plus", .Ask { ask: .Keep { what: .Video { id: e.id } } })
     }
 }

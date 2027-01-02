@@ -131,7 +131,7 @@ priv fn ask_tmdb(w: Wanted, token: str) -> Told needs { http.Client } fails { ht
 
 priv fn reply_of(w: Wanted, token: str) -> Reply needs { http.Client } {
     try { Reply.Told { told: ask_tmdb(w, token)? } } catch {
-        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => .Failed { text: "TMDB_TOKEN is not a correct token", refused: true },
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => .Failed { text: "the token for TMDB is not correct", refused: true },
         e => .Failed { text: e.describe(), refused: e.status() == .Some(401) },
     }
 }

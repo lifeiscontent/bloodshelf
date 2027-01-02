@@ -45,6 +45,12 @@ pub enum Question {
     Unfetch { id: i64, show: bool }
     /// Chooses a TV for the video `id`.
     Cast { id: i64 }
+    /// Finds subtitles for the video `id`.
+    Words { id: i64 }
+    /// Asks the owner for the keys of other services.
+    TmdbKey
+    WordsKey
+    WordsUser
 }
 
 /// `part` is the number of the choice on the page that removes a show. On the page that follows a show, 1 is for all
@@ -67,6 +73,7 @@ pub struct Account {
     pub removed: Vec<Removed> = [],
     /// The limits that the owner changes now.
     pub limits: Limits = Limits {},
+    pub keys: Keys = Keys {},
     /// The new device that the person signs in now.
     pub new: NewDevice = NewDevice {},
     /// The result of the last change.
@@ -119,6 +126,7 @@ pub enum Deed {
     NoRecord { id: i64, now: bool }
     Follow { program: i64, everywhere: bool, only_new: bool, title: str }
     NoFollow { id: i64, title: str }
+    Keys { new: NewKeys }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -130,6 +138,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Cast { id } => if find_item(s.home, id) is .Some(i) { name_of(i) } else { "" },
         .Age { id } | .Discard { id } | .Fetch { id, .. } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
+        .Words { id } => if find_item(s.home, id) is .Some(i) { download_name(i) } else { "" },
         .Unfetch { id, show } => if find_item(s.home, id) is .Some(i) { if show { i.title.clone() } else { download_name(i) } } else { "" },
         .Keep { what } => name_of_kept(s, what),
         .Follow { id } => if find_program(s, id) is .Some(p) { p.title.clone() } else { "" },
@@ -137,6 +146,10 @@ priv fn asks_of(s: State, q: Question) -> Asks {
     }
     match q {
         .Keep { .. } => Asks { title: "Add $name", lead: "", button: "Make playlist", labels: ["New playlist"], hidden: false },
+        .Words { .. } => Asks { title: "Subtitles for $name", lead: "From OpenSubtitles.com. The server puts them next to the video, for everybody.", button: "", labels: [], hidden: false },
+        .TmdbKey => Asks { title: "Token for TMDB", lead: "Make a free account at themoviedb.org. Then open Settings, API, and copy the “API Read Access Token”.", button: "Save", labels: ["Token"], hidden: false },
+        .WordsKey => Asks { title: "Key for OpenSubtitles", lead: "Make a free account at opensubtitles.com. Then open “API consumers” in your profile, make a consumer, and copy its key.", button: "Save", labels: ["Key"], hidden: false },
+        .WordsUser => Asks { title: "Your OpenSubtitles account", lead: "With your account, the server can get more subtitles in a day.", button: "Save", labels: ["Name", "Password"], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
         .Cast { .. } => Asks { title: "Play on a TV", lead: "$name plays on the TV, and this device is the remote control.", button: "", labels: [], hidden: false },
@@ -174,7 +187,10 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } => .None,
+        .Unlock { .. } | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } => .None,
+        .TmdbKey => .Some(.Keys { new: NewKeys { tmdb: .Some(one.trim().clone()) } }),
+        .WordsKey => .Some(.Keys { new: NewKeys { subtitles: .Some(one.trim().clone()) } }),
+        .WordsUser => .Some(.Keys { new: NewKeys { user: .Some(one.trim().clone()), password: .Some(s.form.two.clone()) } }),
         .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
         .NameList { id } => .Some(.NameList { id, name: one }),
         .DropList { id } => .Some(.DropList { id }),
@@ -266,6 +282,7 @@ pub fn note_of(d: Deed) -> str {
         .NoRecord { now, .. } => if now { "The recording stops." } else { "" },
         .Follow { title, .. } => "Recording the series $title.",
         .NoFollow { title, .. } => "$title is not recorded any more.",
+        .Keys { new } => if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
         .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
 }
@@ -289,7 +306,7 @@ priv fn turn_form(mut s: State, ask: Question) {
 priv fn submit(mut s: State) {
     if s.pages.is_empty() || s.form.busy { return }
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
-    if ask is .Cast { .. } { return }
+    if ask is .Cast { .. } | .Words { .. } { return }
     if ask is .Fetch { id, show } { s.pages.truncate(s.pages.len() - 1); add_downloads(mut s, id, show); return }
     if ask is .Unfetch { id, show } {
         s.pages.truncate(s.pages.len() - 1)
@@ -347,12 +364,13 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             }
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Fetch { id, show } { draw_wish(mut v, s, id, show, wide - inside * 2.0) }
+            if ask is .Words { .. } { draw_finds(mut v, s, size, wide - inside * 2.0) }
             if ask is .Cast { id } { draw_receivers(mut v, s, id) }
             if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }
             for n in 0..a.labels.len() {
                 let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
                 label(mut v, name, a.labels[n])
-                if a.hidden { secret_field(mut v, key, a.labels[n], text, if n == 0 { .One } else { .Two }, .Submit) } else { text_field(mut v, key, a.labels[n], text, n == 1) }
+                if a.hidden || ask == .WordsUser && n == 1 { secret_field(mut v, key, a.labels[n], text, if n == 0 { .One } else { .Two }, .Submit) } else { text_field(mut v, key, a.labels[n], text, n == 1) }
             }
             if s.form.note.len() > 0 { notice(mut v, s.form.note) }
             if ask == .Invited {
@@ -363,7 +381,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                     button(mut v, "done", a.button, .Main, .Back)
                     return
                 }
-                button(mut v, "stop", "Cancel", .Other, .Back)
+                button(mut v, "stop", if ask is .Words { .. } { "Done" } else { "Cancel" }, .Other, .Back)
                 if a.button.is_empty() { return }
                 button(mut v, "go", if s.form.busy { "Wait" } else { a.button }, .Main, .Submit)
             }
@@ -611,6 +629,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 buttons(mut v, "more-devices", [Button { text: "Add a device", msg: .Ask { ask: .AddDevice } }], wide)
             }
             if is_owner(s) && (signed || s.account.state == "open") { tv_settings(mut v, s, wide, phone) }
+            if s.account.role == "owner" { panel(mut v, "Other services", key_rows(s), wide, phone) }
             if s.account.role == "owner" && s.account.removed.len() > 0 {
                 let removed = s.account.removed
                 panel(mut v, "Removed", [Row { name: name_of_removed(removed[n]), facts: facts_of_removed(removed[n]), all: [Button { text: "Put back", msg: .Do { order: .PutBack { n } } }, Button { text: "Delete now", msg: .Ask { ask: .Drop { n } } }] } for n in 0..removed.len()], wide, phone)
