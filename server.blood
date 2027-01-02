@@ -131,7 +131,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
                 },
             }) else { return http.Response.no_content() }
             let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
-            http.Response.bytes(200, move picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=3600")
+            picture_answer(req, move picture, kind)
         },
         14 | 15 | 16 | 25 | SURROUND_ROUTE => {
             let .Some(id) = item_id(req) else { return not_found() }
@@ -326,4 +326,15 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
             },
         }
     }
+}
+
+/// Gives a picture that can change, such as a poster after "Wrong title?". The browser shows the one that it has at once,
+/// and asks for a new one at the same time. `ETag` prevents that the same picture comes again.
+priv fn picture_answer(req: http.Request, move picture: Vec<u8>, kind: str) -> http.Response {
+    let sum: u64 = 2_166_136_261
+    for b in picture { sum = ((sum ^ b.to_u64()) * 16_777_619) & 0xffff_ffff }
+    let mark = "\"${picture.len()}-$sum\""
+    let same = req.header("if-none-match") == .Some(mark.clone())
+    let res = if same { http.Response.empty(304) } else { http.Response.bytes(200, move picture).with_header("Content-Type", kind) }
+    res.with_header("ETag", mark).with_header("Cache-Control", "private, max-age=0, stale-while-revalidate=604800")
 }

@@ -150,10 +150,11 @@ pub fn draw_facts(facts: [str], mut v: web.View<Msg>) {
 pub fn draw_title(name: str, mut v: web.View<Msg>) { v.h1(class: if name.len() > 18 { "long" } else { "" }) { v => v.text(name) } }
 
 pub fn draw_seen(mut v: web.View<Msg>, seen: i64) {
-    if seen > 0 && seen < 100 { v.span(class: "seen", decorative: true) { v => v.attr("style", "--seen: $seen%") } }
+    if seen >= 100 { v.span(class: "done", decorative: true) { v => draw_icon(mut v, CHECK) } }
+    else if seen > 0 { v.span(class: "seen", decorative: true) { v => v.attr("style", "--seen: $seen%") } }
 }
 
-priv fn label_of(w: Work) -> str { if w.seen > 0 { "${w.name}, ${w.seen}% watched" } else { w.name.clone() } }
+priv fn label_of(w: Work) -> str { if w.seen >= 100 { "${w.name}, watched" } else if w.seen > 0 { "${w.name}, ${w.seen}% watched" } else { w.name.clone() } }
 
 priv fn draw_picture_of(mut v: web.View<Msg>, id: i64) {
     v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/media/$id/card") }

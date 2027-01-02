@@ -85,6 +85,8 @@ h2 { font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
 .spine[aria-current]::after { background: none; }
 .spine:focus-visible { outline-offset: -2px; }
 .seen { position: absolute; z-index: 1; inset: auto 0 0; height: .1875rem; background: #0009; }
+.done { position: absolute; z-index: 1; right: .5rem; bottom: .5rem; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #0b0a0cd9; color: var(--ink); }
+.done svg { width: .8125rem; height: .8125rem; }
 .seen::before { content: ""; display: block; width: var(--seen); height: 100%; background: var(--pink); }
 
 .wall { padding: 1rem var(--side) 4rem; }
@@ -277,8 +279,18 @@ main:has(+ .strip) .stage { height: max(100dvh - 5rem, 33rem); }
 .four img { position: static; min-height: 0; }
 .lists { margin-bottom: 2rem; }
 .lists h2 { margin-bottom: .75rem; }
-.lists .row { margin: 0 calc(var(--side) * -1); }
-.lists .card .name, .lists .card .facts { max-width: 8.5rem; }
+.short { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: .75rem; margin: 0; padding: 0; list-style: none; }
+.brief { display: flex; align-items: center; gap: .875rem; padding: .5rem; border-radius: .75rem; background: var(--veil); transition: background .15s; }
+.brief:hover { background: var(--veil2); }
+.brief .poster { flex: none; width: 2.75rem; margin: 0; border-radius: .375rem; }
+.brief .name, .brief .facts { display: block; }
+/* A menu opens below its button. A browser that cannot do this puts it in the middle. */
+.more { width: 2.5rem; padding: 0; anchor-name: --more; }
+.menu { padding: .375rem; border: 0; border-radius: .875rem; background: var(--lift2); color: var(--ink); box-shadow: 0 16px 48px #000a, inset 0 0 0 1px var(--line); }
+.menu:popover-open { display: grid; min-width: 12rem; animation: rise .2s var(--s); }
+.menu > * { padding: .625rem .75rem; border-radius: .5rem; font-weight: 500; text-align: left; }
+.menu > :hover { background: var(--veil); }
+@supports (anchor-name: --more) { .menu { position-anchor: --more; inset: auto; top: calc(anchor(bottom) + .375rem); left: anchor(left); margin: 0; position-try-fallbacks: flip-block, flip-inline; } }
 .films .lid .poster { width: clamp(9rem, 16vw, 13rem); aspect-ratio: 2 / 3; }
 .songs li { display: flex; align-items: center; gap: .25rem; }
 .songs li > .song, .songs li > .episode { flex: 1; min-width: 0; }
@@ -363,7 +375,7 @@ main:has(+ .strip) .stage { height: max(100dvh - 5rem, 33rem); }
   .words h1 { font-size: 3.375rem; }
   .words h1.long { font-size: 2.625rem; }
   .stage .plot { -webkit-line-clamp: 2; min-height: 3em; }
-  .words .actions > * { height: 3rem; }
+  .words .actions > :not(.menu) { height: 3rem; }
   .words .actions .solid { flex: 1; }
   .tabs { padding-top: 1.25rem; }
   .shelf { --tall: 10.25rem; }
@@ -390,7 +402,7 @@ main:has(+ .strip) .stage { height: max(100dvh - 5rem, 33rem); }
   .about-air { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .lid { display: grid; gap: 1.25rem; }
   .lid .poster { width: 64vw; margin: 0; }
-  .lid .actions > * { height: 3rem; }
+  .lid .actions > :not(.menu) { height: 3rem; }
   .lid .solid { flex: 1; }
   .song { min-height: 3.25rem; }
   .song .who { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

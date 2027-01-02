@@ -232,7 +232,7 @@ priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { Ree
         COVER_ROUTE => {
             let .Some(picture) = song_cover(path)? else { return http.Response.no_content() }
             let .Some(kind) = image_type(picture) else { return http.Response.no_content() }
-            http.Response.bytes(200, move picture).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=3600")
+            picture_answer(req, move picture, kind)
         },
         _ => {
             let _ = sql"INSERT INTO heard(person, song, heard_at, times) VALUES(${v.person}, $id, unixepoch(), 1) ON CONFLICT(person, song) DO UPDATE SET heard_at = excluded.heard_at, times = times + 1".exec()?

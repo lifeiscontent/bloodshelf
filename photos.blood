@@ -205,7 +205,7 @@ priv fn answer_photos(req: http.Request, v: Visitor) -> http.Response needs { Fi
         }
     }
     if picture.is_empty() { return http.Response.no_content() }
-    http.Response.bytes(200, move picture).with_header("Content-Type", "image/jpeg").with_header("Cache-Control", "private, max-age=86400")
+    picture_answer(req, move picture, "image/jpeg")
 }
 
 priv fn add_photo_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

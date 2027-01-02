@@ -490,6 +490,19 @@ pub fn place_of(i: Item) -> str {
 }
 
 /// The short facts next to each other under a title.
+/// The facts of a show: its year, its size, its genres and its age.
+pub fn facts_of_show(x: Series) -> Vec<str> {
+    let first = x.episodes[0].clone()
+    let parts: Vec<str> = []
+    if first.year is .Some(y) { parts.push("$y") }
+    parts.push(show_work(x).facts.clone())
+    let genres = genres_of(first)
+    if genres.len() > 2 { genres.truncate(2) }
+    if genres.len() > 0 { parts.push(std.text.join(genres, ", ")) }
+    if first.age >= 0 { parts.push("${first.age}+") }
+    parts
+}
+
 pub fn facts_of(i: Item) -> Vec<str> {
     let parts: Vec<str> = []
     if i.season.is_some() { parts.push(place_of(i)) }
@@ -509,7 +522,7 @@ pub fn facts_of(i: Item) -> Vec<str> {
 
 /// How much of the video the person watched, from 0 to 100.
 pub fn seen_of(i: Item) -> i64 {
-    if i.duration_ms <= 0 { 0 } else { std.num.clamp((i.position_ms * 100 + i.duration_ms / 2) / i.duration_ms, 0, 100) }
+    if i.finished { 100 } else if i.duration_ms <= 0 { 0 } else { std.num.clamp((i.position_ms * 100 + i.duration_ms / 2) / i.duration_ms, 0, 100) }
 }
 
 /// Some works that help the person to decide.

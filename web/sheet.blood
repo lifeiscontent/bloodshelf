@@ -10,15 +10,24 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
         draw_scene(mut v, 0, i.id, false)
         v.div(class: "words") { v =>
             draw_title(if show.is_some() { i.title } else { name_of(i) }, mut v)
-            draw_facts(if show is .Some(x) { let one: Vec<str> = [show_work(x).facts]; one } else { facts_of(i) }, mut v)
+            draw_facts(if show is .Some(x) { facts_of_show(x) } else { facts_of(i) }, mut v)
             if about.len() > 0 { v.p(class: "plot") { v => v.text(about) } }
             v.div(class: "actions") { v =>
                 draw_play(at, mut v)
                 v.button("keep", "Add to playlist", .Open(.Keep { name: i.title.clone(), kind: "video", parts: if show is .Some(x) { [e.id for e in x.episodes] } else { [i.id] } }), class: "plain")
-                if show.is_none() && s.me.role != "guest" { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) }), class: "plain") }
-                if s.me.role == "owner" { v.link(address_of(.Fix(i.id)), class: "plain") { v => v.text("Wrong title?") }
-                    v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }), class: "plain")
-                    v.button("remove", "Remove", .Open(.Discard { name: i.title.clone(), parts: parts_of(i, show) }), class: "plain") }
+                let finds = show.is_none() && s.me.role != "guest"
+                if finds && s.me.role != "owner" { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) }), class: "plain") }
+                if s.me.role == "owner" {
+                    // The browser opens and closes this menu, also with the keyboard.
+                    v.el("button", class: "plain more", label: "More") { v => v.attr("type", "button"); v.attr("popovertarget", "more"); draw_icon(mut v, DOTS) }
+                    v.div(class: "menu") { v =>
+                        v.attr("id", "more"); v.attr("popover", "")
+                        if finds { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) })) }
+                        v.link(address_of(.Fix(i.id))) { v => v.text("Wrong title?") }
+                        v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }))
+                        v.button("remove", "Remove", .Open(.Discard { name: i.title.clone(), parts: parts_of(i, show) }))
+                    }
+                }
             }
         }
     }
@@ -85,7 +94,7 @@ priv fn draw_episodes(x: Series, mut v: web.View<Msg>) {
                 for e in x.episodes {
                     if (e.season ?? 0) != n { continue }
                     let key = "e${e.id}"; v.li(key: key) { v =>
-                        let label = "Play ${name_of(e)}"; v.link(address_of(.Watch(e.id)), class: "episode", label: label) { v =>
+                        let label = if e.finished { "Play ${name_of(e)}, watched" } else { "Play ${name_of(e)}" }; v.link(address_of(.Watch(e.id)), class: "episode", label: label) { v =>
                             v.span(class: "still") { v =>
                                 v.el("img") { v => v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("src", "/media/${e.id}/still") }
                                 draw_seen(mut v, seen_of(e))
