@@ -22,7 +22,7 @@ test "a phone tells that it made the video, and when" {
 
 test "home videos go between the photos, and the owner can move them" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?

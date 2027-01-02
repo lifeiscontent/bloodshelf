@@ -83,7 +83,7 @@ priv fn draw_empty(mut v: ui.View<Msg>, s: State, size: ui.Size) {
 priv fn send_file(to: Server, path: str, name: str, size: u64, from: Option<u64>) -> Sent needs { http.Client, Files, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     let now = Sent { path: path.clone() }
     if from is .Some(at) { now.at = at } else {
-        let res = send(to, http.ClientRequest.post("${to.address}/api/uploads").with_json_body(std.json.encode(NewFile { name: name.clone(), size })))?
+        let res = send(to, http.ClientRequest.post("${to.at()}/api/uploads").with_json_body(std.json.encode(NewFile { name: name.clone(), size })))?
         if res.status != 200 { now.note = problem_of(res); return now }
         now.at = res.json<Progress>()?.at
     }
@@ -92,7 +92,7 @@ priv fn send_file(to: Server, path: str, name: str, size: u64, from: Option<u64>
         let piece = Files.part(path, now.at, std.num.min(PIECE, size - now.at))
         if piece.is_empty() { now.note = "The app cannot read this file."; return now }
         let address = ""
-        std.url.push_with_query(mut address, "${to.address}/api/uploads/$size/${now.at}", "name", name)
+        std.url.push_with_query(mut address, "${to.at()}/api/uploads/$size/${now.at}", "name", name)
         let res = send(to, http.ClientRequest.put(address).with_bytes_body(move piece))?
         if res.status != 200 { now.note = problem_of(res); return now }
         let p = res.json<Progress>()?

@@ -1,0 +1,359 @@
+/// Carries the connections of an app to a server in a different home.
+///
+/// Each server has a key pair, and its public key is its address. The two sides find each other at a meeting place,
+/// which is a small server on the internet. Then they connect directly, and through the meeting place when that is not
+/// possible. All bytes are encrypted from one side to the other, thus the meeting place cannot read them.
+///
+/// The app opens a port on its own device. Each TCP connection to this port becomes one stream, and the server connects
+/// that stream to its own port. Thus the app and its player use the server as if it were on this device.
+namespace bloodshelf_away
+
+/// The meeting place when the owner of the server did not choose a different one.
+pub const MEETING_PLACE: str = "wss://p2p.anoma.ly/ws"
+priv const PROTOCOL: str = "bloodshelf/1"
+priv const LISTENER: u64 = 1000
+/// The most bytes in one message.
+priv const PIECE: u64 = 65_000
+/// A wire takes no more from the stream while this many bytes wait for the TCP connection.
+priv const MOST_WAITING: u64 = 1_048_576
+priv const MILLISECOND: u64 = 1_000_000
+/// An app that connects waits this long for the server.
+priv const PATIENCE: u64 = 20_000 * MILLISECOND
+/// A side that says nothing for this long is gone. Then the app connects again.
+priv const SILENCE_MS: u64 = 9_000
+priv const ASK_EVERY_MS: u64 = 2_000
+priv const STEWARD_EVERY: u64 = 500 * MILLISECOND
+priv const RETRY_EVERY: u64 = 1_000 * MILLISECOND
+/// The pieces that one wire moves before the next wire gets its turn.
+priv const TURN: u64 = 16
+priv const ABORTED: u16 = 1
+
+/// One TCP connection, and the stream that carries it.
+priv struct Wire {
+    fd: std.os.Fd
+    /// It is absent while the app waits for the server.
+    stream: Option<p2p_endpoint.Stream>
+    since: u64
+    token: u64
+    /// Bytes for the stream, and how many of them it has.
+    up: std.bytes.Bytes
+    up_at: u64 = 0
+    /// Bytes for the TCP connection, and how many of them it has.
+    down: std.bytes.Bytes
+    down_at: u64 = 0
+    /// No more bytes come from the TCP connection, or from the stream.
+    up_over: bool = false
+    down_over: bool = false
+    shut: bool = false
+    dead: bool = false
+    reads: bool = true
+    writes: bool = false
+}
+
+/// The public key for a secret one, as 64 letters and digits.
+pub fn address_of(seed: [u8; 32]) -> str needs { crypto.Crypto } { p2p_core.mc_hex_encode(p2p_core.mc_ed25519_peer_id(p2p_core.mc_ed25519_public(seed))) }
+
+/// A short name for the server with this public key. It tells an app that it found its own server, and it does not tell a
+/// stranger the key.
+pub fn mark_of(key: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("bloodshelf $key")))[0..16].clone() }
+
+pub fn new_seed() -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    p2p_endpoint.me_rand_bytes_32() catch { _ => fail Error { reason: "the system gives no random numbers" } }
+}
+
+/// Reads 64 letters and digits. The result is `None` for all other text.
+pub fn key_of(text: str) -> Option<[u8; 32]> {
+    if text.len() != 64 { return .None }
+    let out = [0u8; 32]
+    for n in 0..64u64 {
+        let c = text.byte(n)
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        out[n / 2] = out[n / 2] * 16 + v
+    }
+    .Some(out)
+}
+
+/// The connection cannot start.
+pub struct Error { pub reason: str }
+
+/// The program that uses a connection. Both sides ask it two times each second.
+pub service Steward {
+    /// True ends the connection.
+    fn stops() -> bool
+    /// Tells if the meeting place knows this server, or if this app is connected to its server.
+    fn report(ready: bool)
+}
+
+/// What both sides need.
+pub struct Meeting {
+    /// The secret key of this side.
+    pub seed: [u8; 32]
+    pub place: str
+    /// The certificates that this side trusts, as PEM. `None` uses those of the system.
+    pub roots: Option<Vec<u8>> = .None
+    /// False uses only the meeting place. A test uses it.
+    pub direct: bool = true
+}
+
+/// A thread can call it, and this is not so for all of `std.os.Libc`.
+pub shareable extern service Sockets { fn set(fd: i32, level: i32, option: i32, mut value: i32, length: u32) -> i32 = "setsockopt" }
+
+/// Asks the system for large buffers, because a fast connection over a long distance has many bytes on the way. A system
+/// that does not permit the first size can permit a smaller one.
+priv fn make_room(ep: p2p_endpoint.Endpoint) needs { Sockets } {
+    for option in [std.os.SO_RCVBUF, std.os.SO_SNDBUF] {
+        for megabytes in [8i32, 4, 2, 1] {
+            let size = megabytes * 1_048_576
+            let first = if ep.udp4 is .Some(u) && u.fd is .Some(fd) { Sockets.set(fd.borrow().raw_fd(), std.os.SOL_SOCKET, option, mut size, 4) } else { 0 }
+            size = megabytes * 1_048_576
+            let second = if ep.udp6 is .Some(u) && u.fd is .Some(fd) { Sockets.set(fd.borrow().raw_fd(), std.os.SOL_SOCKET, option, mut size, 4) } else { 0 }
+            if first == 0 && second == 0 { break }
+        }
+    }
+}
+
+priv fn settings_of(m: Meeting) -> p2p_endpoint.EndpointConfig {
+    let c = p2p_endpoint.me_config(m.seed)
+    c.relay_urls = [m.place.clone()]
+    c.udp = m.direct
+    c.conn.idle_timeout_ms = SILENCE_MS
+    c.conn.path.probe_interval_ms = ASK_EVERY_MS
+    if m.place.starts_with("ws://") { c.stun = .Disabled }
+    if m.roots is .Some(r) { c.tls_roots_pem = .Some(r.clone()) }
+    c
+}
+
+/// Lets apps in a different home use the server at `port` of this computer. It works until the steward stops it.
+pub fn serve(m: Meeting, port: u16) needs { Steward, Sockets, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, tls.Tls } fails { Error } {
+    let ep = match p2p_endpoint.me_bind(settings_of(m)) { .Ok(e) => move e, .Err(e) => fail Error { reason: std.text.show(e) } }
+    make_room(ep)
+    let wires: Vec<Wire> = Vec.new_linear<Wire>()
+    let guests: Vec<p2p_core.ConnId> = []
+    let next: u64 = LISTENER + 1
+    let busy = false
+    let ask_at: u64 = 0
+    loop {
+        if std.sys.Clock.now() >= ask_at {
+            if Steward.stops() { break }
+            Steward.report(p2p_endpoint.me_relay_authed(ep))
+            ask_at = std.sys.Clock.now() + STEWARD_EVERY
+        }
+        let _ = p2p_endpoint.me_step(mut ep, if busy { 0 } else { 250 })
+        while p2p_endpoint.me_try_accept(mut ep) is .Some(c) { guests.push(c.id) }
+        guests.retain({ id => !p2p_endpoint.me_conn_is_closed(ep, id) })
+        for id in guests {
+            while p2p_endpoint.me_try_accept_stream(mut ep, id) is .Some(s) {
+                let opened: Option<std.os.Fd> = try { connect_here(port)? }
+                match move opened {
+                    .Some(fd) => {
+                        add_wire(mut ep, mut wires, move fd, .Some(s), next)
+                        next += 1
+                    },
+                    .None => p2p_endpoint.me_reset_stream(mut ep, id, s.id, ABORTED),
+                }
+            }
+        }
+        busy = move_all(mut ep, mut wires)
+    }
+    close_wires(mut ep, move wires)
+    p2p_endpoint.me_close(move ep, .None, 100)
+}
+
+priv fn connect_here(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    let ok: Option<()> = try std.sys.Net.set_nonblocking(fd, true)
+    if ok.is_none() {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io(.Invalid, "")
+    }
+    move fd
+}
+
+/// Opens `port` on this device for the server with the public key `server`. It works until the steward stops it.
+pub fn reach(m: Meeting, server: [u8; 32], port: u16) needs { Steward, Sockets, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, tls.Tls } fails { Error } {
+    let door = open_door(port) catch { _ => fail Error { reason: "a different program uses port $port" } }
+    let ep = match p2p_endpoint.me_bind(settings_of(m)) {
+        .Ok(e) => move e,
+        .Err(e) => { std.sys.Net.close_quiet(move door); fail Error { reason: std.text.show(e) } },
+    }
+    make_room(ep)
+    let _: Option<()> = try std.sys.Poll.register_fd(mut ep.poller, door.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))
+    let wires: Vec<Wire> = Vec.new_linear<Wire>()
+    let way: Option<p2p_core.ConnId> = .None
+    let dial_at: u64 = 0
+    let next: u64 = LISTENER + 1
+    let busy = false
+    let ask_at: u64 = 0
+    loop {
+        if std.sys.Clock.now() >= ask_at {
+            if Steward.stops() { break }
+            Steward.report(way is .Some(id) && p2p_endpoint.me_conn_is_connected(ep, id))
+            ask_at = std.sys.Clock.now() + STEWARD_EVERY
+        }
+        let _ = p2p_endpoint.me_step(mut ep, if busy { 0 } else { 250 })
+        let now = std.sys.Clock.now()
+        // A phone that sleeps takes the port away. Thus the app opens it again.
+        let broken = false
+        loop {
+            let fd = try { std.sys.Net.accept_nonblocking(door)? } catch {
+                std.sys.IoError { kind, .. } => { broken = kind != .WouldBlock; break }
+            }
+            add_wire(mut ep, mut wires, move fd, .None, next)
+            next += 1
+        }
+        if broken {
+            let again: Option<std.os.Fd> = try { open_door(port)? }
+            if move again is .Some(fd) {
+                let _: Option<()> = try std.sys.Poll.deregister_fd(mut ep.poller, door.borrow())
+                std.sys.Net.close_quiet(std.mem.replace(mut door, move fd))
+                let _: Option<()> = try std.sys.Poll.register_fd(mut ep.poller, door.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))
+            }
+        }
+        // Both sides can dial at the same time, and then one of the two connections stays.
+        let live = p2p_endpoint.me_find_conn(ep, server)
+        way = if live is .Some(c) { .Some(c.id) } else { .None }
+        if way.is_none() && now >= dial_at && p2p_endpoint.me_relay_authed(ep) {
+            dial_at = now + RETRY_EVERY
+            let o = p2p_endpoint.me_dial_options()
+            o.protocol = PROTOCOL
+            let _ = p2p_endpoint.me_dial_start(mut ep, server, o)
+        }
+        if way is .Some(id) && p2p_endpoint.me_conn_is_connected(ep, id) {
+            for n in 0..wires.len_linear() {
+                if wires[n].stream.is_some() { continue }
+                if p2p_endpoint.me_open_stream(mut ep, id) is .Ok(s) { wires[n].stream = .Some(s) }
+            }
+        }
+        for n in 0..wires.len_linear() { if wires[n].stream.is_none() && now > wires[n].since + PATIENCE { wires[n].dead = true } }
+        busy = move_all(mut ep, mut wires)
+    }
+    close_wires(mut ep, move wires)
+    std.sys.Net.close_quiet(move door)
+    p2p_endpoint.me_close(move ep, .None, 100)
+}
+
+/// Only this device can use the port.
+priv fn open_door(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_addr: true })?
+    let ok: Option<()> = try std.sys.Net.set_nonblocking(fd, true)
+    if ok.is_none() {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io(.Invalid, "")
+    }
+    move fd
+}
+
+priv fn add_wire(mut ep: p2p_endpoint.Endpoint, mut wires: Vec<Wire>, move fd: std.os.Fd, stream: Option<p2p_endpoint.Stream>, token: u64) needs { std.sys.Poll, std.sys.Clock } {
+    let ok: Option<()> = try std.sys.Poll.register_fd(mut ep.poller, fd.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))
+    wires.push_linear(Wire { fd: move fd, stream, since: std.sys.Clock.now(), token, up: std.bytes.Bytes.new(), down: std.bytes.Bytes.new(), dead: ok.is_none() })
+}
+
+/// Moves bytes in all wires, and removes the wires that are over. The result is true when more bytes can move now.
+priv fn move_all(mut ep: p2p_endpoint.Endpoint, mut wires: Vec<Wire>) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, crypto.Crypto, dtls.Dtls, tls.Tls } {
+    let busy = false
+    let n: u64 = 0
+    while n < wires.len_linear() {
+        if !wires[n].dead && move_up(mut ep, mut wires[n]) { busy = true }
+        if !wires[n].dead && move_down(mut ep, mut wires[n]) { busy = true }
+        let over = wires[n].dead || wires[n].up_over && wires[n].down_over && wires[n].up.is_empty() && wires[n].shut
+        if !over {
+            watch(mut ep, mut wires[n])
+            n += 1
+            continue
+        }
+        let last = wires.len_linear() - 1
+        if n != last { std.slice.swap(mut wires, n, last) }
+        let gone: Option<Wire> = try wires.pop_linear()
+        if move gone is .Some(w) { close_wire(mut ep, move w) }
+    }
+    busy
+}
+
+priv fn close_wire(mut ep: p2p_endpoint.Endpoint, move w: Wire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, crypto.Crypto, dtls.Dtls, tls.Tls } {
+    let Wire { fd, stream, dead, .. } = move w
+    let _: Option<()> = try std.sys.Poll.deregister_fd(mut ep.poller, fd.borrow())
+    std.sys.Net.close_quiet(move fd)
+    if dead && stream is .Some(s) { p2p_endpoint.me_reset_stream(mut ep, s.conn, s.id, ABORTED) }
+}
+
+priv fn close_wires(mut ep: p2p_endpoint.Endpoint, move wires: Vec<Wire>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, crypto.Crypto, dtls.Dtls, tls.Tls } {
+    for w in move wires { close_wire(mut ep, move w) }
+}
+
+/// Tells the system which events this wire waits for.
+priv fn watch(mut ep: p2p_endpoint.Endpoint, mut w: Wire) needs { std.sys.Poll } {
+    let reads = w.up.is_empty() && !w.up_over && w.stream.is_some()
+    let writes = w.down.len() > w.down_at
+    if reads == w.reads && writes == w.writes { return }
+    w.reads = reads
+    w.writes = writes
+    let wants = std.sys.Interest.empty()
+    if reads { wants = wants.with(.Readable) }
+    if writes { wants = wants.with(.Writable) }
+    let ok: Option<()> = try {
+        // The system reports a connection that is over again and again, also without an interest.
+        std.sys.Poll.deregister_fd(mut ep.poller, w.fd.borrow())?
+        if reads || writes { std.sys.Poll.register_fd(mut ep.poller, w.fd.borrow(), std.sys.Token { raw: w.token }, wants)? }
+    }
+    if ok.is_none() { w.dead = true }
+}
+
+/// From the TCP connection to the stream. The result is true when more bytes can move now.
+priv fn move_up(mut ep: p2p_endpoint.Endpoint, mut w: Wire) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, crypto.Crypto, dtls.Dtls, tls.Tls } {
+    let .Some(s) = w.stream else { return false }
+    for _ in 0..TURN {
+        if w.up.is_empty() {
+            if w.up_over { return false }
+            let got = try { std.sys.Net.recv_upto(w.fd, mut w.up, PIECE)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .WouldBlock { w.dead = true }
+                    return false
+                }
+            }
+            if got == 0 {
+                w.up_over = true
+                p2p_endpoint.me_close_stream(mut ep, s.conn, s.id)
+                return false
+            }
+        }
+        match p2p_endpoint.me_try_send(mut ep, s.conn, s.id, w.up.view_of()) {
+            .Sent => w.up.clear(),
+            .WouldBlock | .Full => return false,
+            .Closed | .InvalidFormat => { w.dead = true; return false },
+        }
+    }
+    true
+}
+
+/// From the stream to the TCP connection. The result is true when more bytes can move now.
+priv fn move_down(mut ep: p2p_endpoint.Endpoint, mut w: Wire) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, crypto.Crypto, dtls.Dtls, tls.Tls } {
+    let .Some(s) = w.stream else { return false }
+    let more = false
+    for n in 0..TURN {
+        if w.down_over || w.down.len() - w.down_at > MOST_WAITING { break }
+        match p2p_endpoint.me_try_recv(mut ep, s.conn, s.id) {
+            .Data { bytes } => {
+                if w.down_at == w.down.len() { w.down.clear(); w.down_at = 0 }
+                w.down.push_bytes(bytes)
+                more = n == TURN - 1
+            },
+            .Empty => break,
+            .Eof => { w.down_over = true },
+            .Reset { .. } | .Closed { .. } => { w.dead = true; return false },
+        }
+    }
+    while w.down_at < w.down.len() {
+        let sent = try { std.sys.Net.send_from(w.fd, w.down, w.down_at)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { w.dead = true }
+                return false
+            }
+        }
+        w.down_at += sent
+    }
+    if w.down_over && !w.shut {
+        w.shut = true
+        let _: Option<()> = try std.sys.Net.shutdown_write(w.fd)
+    }
+    more
+}

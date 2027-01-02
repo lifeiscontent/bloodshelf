@@ -47,6 +47,10 @@ pub enum Question {
     Cast { id: i64 }
     /// Finds subtitles for the video `id`.
     Words { id: i64 }
+    /// Tells the owner what it means to use the server from a different home.
+    Afar
+    /// Leaves this server for the one in an invitation.
+    Move
     /// Asks the owner for the keys of other services.
     TmdbKey
     WordsKey
@@ -70,10 +74,13 @@ pub struct Account {
     pub recovery: Vec<str> = [],
     pub devices: Vec<Device> = [],
     pub invites: Vec<OpenInvite> = [],
+    /// The invitation is on the clipboard.
+    pub copied: bool = false,
     pub removed: Vec<Removed> = [],
     /// The limits that the owner changes now.
     pub limits: Limits = Limits {},
     pub keys: Keys = Keys {},
+    pub afar: AfarNow = AfarNow {},
     /// The new device that the person signs in now.
     pub new: NewDevice = NewDevice {},
     /// The result of the last change.
@@ -127,6 +134,7 @@ pub enum Deed {
     Follow { program: i64, everywhere: bool, only_new: bool, title: str }
     NoFollow { id: i64, title: str }
     Keys { new: NewKeys }
+    Afar { on: bool }
 }
 
 priv struct Asks { title: str, lead: str, button: str, labels: Vec<str>, hidden: bool }
@@ -148,6 +156,8 @@ priv fn asks_of(s: State, q: Question) -> Asks {
     match q {
         .Keep { .. } => Asks { title: "Add $name", lead: "", button: "Make playlist", labels: ["New playlist"], hidden: false },
         .Words { .. } => Asks { title: "Subtitles for $name", lead: "From OpenSubtitles.com. The server puts them next to the video, for everybody.", button: "", labels: [], hidden: false },
+        .Afar => Asks { title: "Watch from a different home", lead: "Your devices then find this server over the internet, and you do not change your router. They meet it at p2p.anoma.ly, a free service that is not ours. It sees the internet addresses of your devices, but not what you watch: only your devices and your server can read that.", button: "Turn on", labels: [], hidden: false },
+        .Move => Asks { title: "Use a different server?", lead: "This invitation is for a different server. The app then leaves the server that it uses now, and you sign in again to come back.", button: "Use it", labels: [], hidden: false },
         .TmdbKey => Asks { title: "Token for TMDB", lead: "Make a free account at themoviedb.org. Then open Settings, API, and copy the “API Read Access Token”.", button: "Save", labels: ["Token"], hidden: false },
         .WordsKey => Asks { title: "Key for OpenSubtitles", lead: "Make a free account at opensubtitles.com. Then open “API consumers” in your profile, make a consumer, and copy its key.", button: "Save", labels: ["Key"], hidden: false },
         .WordsUser => Asks { title: "Your OpenSubtitles account", lead: "With your account, the server can get more subtitles in a day.", button: "Save", labels: ["Name", "Password"], hidden: false },
@@ -173,7 +183,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Age { .. } => Asks { title: "The age for $name", lead: "People with a lower limit do not see it.", button: "Save", labels: [], hidden: false },
         .Discard { .. } => Asks { title: "Remove $name?", lead: "It goes away for all people. You can put it back for 30 days: open You, then “Removed”. After that, the server deletes the files.", button: "Remove", labels: [], hidden: false },
         .Drop { .. } => Asks { title: "Delete $name?", lead: "The server deletes the files now. Nobody can put them back.", button: "Delete", labels: [], hidden: false },
-        .Invited => Asks { title: "Invitation", lead: "${s.account.code_for} They open Bloodshelf, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days.", button: "Done", labels: [], hidden: false },
+        .Invited => Asks { title: "Invitation", lead: if s.account.afar.on { "${s.account.code_for} Copy the invitation and send it. They open Bloodshelf and paste it in place of the address. It works one time, in the next 7 days." } else { "${s.account.code_for} They open Bloodshelf, give the address of this server, and choose \"I have an invitation\". The code works one time, in the next 7 days." }, button: "Done", labels: [], hidden: false },
         .Second => Asks { title: "Second step", lead: "A sign-in then needs your password and a code from an authenticator app on your phone. A stolen password is not sufficient.", button: "Continue", labels: ["Password"], hidden: true },
         .ConfirmSecond => Asks { title: "Scan this code", lead: "Use the authenticator app on your phone, or type the key there. Then give the code that the app shows.", button: "Turn on", labels: ["Code"], hidden: false },
         .NoSecond => Asks { title: "Turn off the second step", lead: "", button: "Turn off", labels: ["Password"], hidden: true },
@@ -189,7 +199,8 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } => .None,
+        .Unlock { .. } | .Move | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } => .None,
+        .Afar => .Some(.Afar { on: true }),
         .TmdbKey => .Some(.Keys { new: NewKeys { tmdb: .Some(one.trim().clone()) } }),
         .WordsKey => .Some(.Keys { new: NewKeys { subtitles: .Some(one.trim().clone()) } }),
         .WordsUser => .Some(.Keys { new: NewKeys { user: .Some(one.trim().clone()), password: .Some(s.form.two.clone()) } }),
@@ -284,6 +295,7 @@ pub fn note_of(d: Deed) -> str {
         .NoRecord { now, .. } => if now { "The recording stops." } else { "" },
         .Follow { title, .. } => "Recording the series $title.",
         .NoFollow { title, .. } => "$title is not recorded any more.",
+        .Afar { on } => if on { "Your devices can find this server from a different home now." } else { "Only devices in your home can use this server now." },
         .Keys { new } => if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
         .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
@@ -318,6 +330,7 @@ priv fn submit(mut s: State) {
         s.pages.retain({ p => match p { .Details { id } | .Show { id } => find_item(s.home, id).is_some(), _ => true } })
         return
     }
+    if ask == .Move { follow_link(mut s); return }
     let count = asks_of(s, ask).labels.len()
     // The Enter key in the first field goes to the second one.
     if ask != .AddTv && ((count > 0 && s.form.one.trim().is_empty()) || (count > 1 && s.form.two.is_empty())) {
@@ -379,6 +392,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                 v.row("code-place", ui.Box { w: .Fill, justify: .Center, pad: ui.Insets.xy(12.0, 16.0), style: v.style(ui.Style { bg: .Some(LIFT2), radius: 14.0 }) }) { mut v => write(mut v, "code", s.account.code, face(BOLD, 24.0), INK) }
             }
             v.row("actions", ui.Box { gap: 8.0, justify: .End, pad: insets(0.0, 14.0, 0.0, 0.0) }) { mut v =>
+                if ask == .Invited && s.account.afar.on { button(mut v, "copy", if s.account.copied { "Copied" } else { "Copy invitation" }, .Other, .CopyInvitation) }
                 if ask == .Invited || ask == .Recovery {
                     button(mut v, "done", a.button, .Main, .Back)
                     return
@@ -631,6 +645,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 buttons(mut v, "more-devices", [Button { text: "Add a device", msg: .Ask { ask: .AddDevice } }], wide)
             }
             if is_owner(s) && (signed || s.account.state == "open") { tv_settings(mut v, s, wide, phone) }
+            if s.account.role == "owner" && signed { panel(mut v, "Away from home", [afar_row(s.account.afar)], wide, phone) }
             if s.account.role == "owner" { panel(mut v, "Other services", key_rows(s), wide, phone) }
             if s.account.role == "owner" && s.account.removed.len() > 0 {
                 let removed = s.account.removed

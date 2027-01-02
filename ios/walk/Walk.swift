@@ -677,6 +677,44 @@ final class Walk: XCTestCase {
         picture("private")
     }
 
+    /// A person in a different home opens the link of an invitation, which is in the variable `LINK`. The phone reaches the
+    /// server only over the meeting place in the link.
+    func testInvited() throws {
+        let link = try XCTUnwrap(ProcessInfo.processInfo.environment["LINK"])
+        app.open(try XCTUnwrap(URL(string: link)))
+        XCTAssertTrue(part("Invitation code").waitForExistence(timeout: 30))
+        sleep(1)
+        picture("link")
+        app.typeText("Bo\n")
+        sleep(1)
+        app.typeText("a test shelf\n")
+        XCTAssertTrue(part("Play").waitForExistence(timeout: 30))
+        sleep(3)
+        picture("link home")
+        touch("Play", whole: true)
+        sleep(8)
+        app.tap()
+        XCTAssertTrue(part("Close").waitForExistence(timeout: 3))
+        picture("link film")
+        press("Close Button")
+        sleep(2)
+
+        // The app finds the server again after a new start.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(part("Play").waitForExistence(timeout: 30))
+        sleep(2)
+        picture("link again")
+        touch("You", whole: true)
+        sleep(2)
+        picture("link account")
+        // A link to a different server asks first.
+        app.open(try XCTUnwrap(URL(string: "bloodshelf://join?at=\(String(repeating: "ab", count: 32))&code=K7QF29XMT4BW")))
+        XCTAssertTrue(part("Use a different server?").waitForExistence(timeout: 10))
+        sleep(1)
+        picture("link other")
+    }
+
     /// A person with the phone watches together with Ada, who uses the Mac app. They use the buttons of the player
     /// of Apple. The server must have the person Bo, and Ada must wait in a viewing: see `SHOTS_TOGETHER`.
     func testTogether() {

@@ -1,0 +1,55 @@
+/// Keeps the connection to a server in a different home. The window asks for it, and a thread holds it.
+namespace bloodshelf_mac
+
+/// The ports that no other program uses most of the time.
+priv const FIRST_PORT: u64 = 42_000
+priv const PORTS: u64 = 16_000
+priv const PAUSE_NS: i64 = 50_000_000
+
+/// What the thread must do. `number` is different for each wish. An empty `key` is no connection.
+pub struct Crossing { pub number: u64 = 0, pub key: str = "", pub place: str = "", pub port: u16 = 0, pub over: bool = false }
+
+pub shareable service Crossings {
+    fn now() -> Crossing
+    fn wish(c: Crossing)
+}
+
+pub layer CrossingsLive: Crossings {
+    let wanted: std.sync.Shared<std.sync.Mutex<Crossing>> = std.sync.Shared.new_mutex<Crossing>(Crossing {})
+    fn now() -> Crossing { std.sync.Shared.with_mutex(wanted, { mut w => w.clone() }) }
+    fn wish(c: Crossing) { std.sync.Shared.with_mutex(wanted, { mut w => w = c.clone() }) }
+}
+
+pub layer MacBridge: bloodshelf_client.Bridge needs { Crossings, std.sys.Random } {
+    fn open(key: str, place: str) -> u16 {
+        let chance: Option<[u8; 32]> = try bloodshelf_away.new_seed()
+        let .Some(c) = chance else { return 0 }
+        let port = (FIRST_PORT + (c[0].to_u64() * 256 + c[1].to_u64()) % PORTS).to_u16()
+        Crossings.wish(Crossing { number: Crossings.now().number + 1, key: key.clone(), place: place.clone(), port })
+        port
+    }
+    fn close() { Crossings.wish(Crossing { number: Crossings.now().number + 1 }) }
+}
+
+/// Ends a connection when the window wants a different one.
+priv layer Follows(number: u64): bloodshelf_away.Steward needs { Crossings } {
+    fn stops() -> bool { Crossings.now().number != number }
+    fn report(_ready: bool) {}
+}
+
+/// Holds the connection that the window wants, until the app ends.
+pub fn hold_crossings() needs { Crossings, bloodshelf_away.Sockets, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, dtls.Dtls } {
+    loop {
+        let c = Crossings.now()
+        if c.over { return }
+        let seed: Option<[u8; 32]> = try bloodshelf_away.new_seed()
+        if bloodshelf_away.key_of(c.key) is .Some(server) && seed is .Some(own) {
+            provide { Follows(c.number) } {
+                let place = if c.place.is_empty() { bloodshelf_away.MEETING_PLACE } else { c.place.clone() }
+                // The window tells the person when the server does not answer.
+                bloodshelf_away.reach(bloodshelf_away.Meeting { seed: own, place }, server, c.port) catch { bloodshelf_away.Error { .. } => () }
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: PAUSE_NS })
+    }
+}

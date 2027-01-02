@@ -173,7 +173,7 @@ test "WAV and AIFF files tell their length and their names" {
 
 test "a TV gets an AIFF song as a list of parts with AAC, and an MP3 song as it is" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?
@@ -218,7 +218,7 @@ test "a file without tags has its number and its name in the file name" {
 
 test "songs become albums, and a person hears only the libraries that the owner chose" {
     provide {
-        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
         GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?

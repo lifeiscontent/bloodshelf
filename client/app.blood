@@ -109,6 +109,9 @@ pub enum Msg {
     /// Adds the subtitles number `n` of the list.
     GetWords { n: u64 }
     NoWordsUser
+    /// The devices in a different home cannot use the server any more.
+    NoAfar
+    CopyInvitation
     /// The work 0 is none of them.
     Choose { work: i64 }
     /// Watches the item `id` with other people. `viewing` is the one to join, or 0 for a new one.
@@ -182,7 +185,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
+pub enum Order { Folder, Copy, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -313,6 +316,7 @@ pub struct State {
     /// and `asked_at` is the time of the first one.
     pub away: bool = false,
     pub home_at: f64 = 0.0,
+    pub afar: Afar = Afar {},
     pub asked_at: f64 = 0.0,
     /// The videos on this device, those that come to it, and those that must go away.
     pub downloads: Vec<Download> = [],
@@ -1069,6 +1073,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.finds.note = "Getting the subtitles..."
                 s.orders.push(.GetWords { n })
             }
+        },
+        .NoAfar => {
+            s.deeds.push(.Afar { on: false })
+            s.orders.push(.Deeds)
+        },
+        .CopyInvitation => {
+            s.account.copied = true
+            s.orders.push(.Copy)
         },
         .NoWordsUser => {
             s.deeds.push(.Keys { new: NewKeys { user: .Some("") } })

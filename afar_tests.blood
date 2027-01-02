@@ -1,0 +1,31 @@
+namespace bloodshelf
+
+test "only the people of a server get its key, and only while the owner wants it" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.awslc.Sys, crypto.awslc.Live, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        let s = http.TestServer.new()?
+        let on = "{\"on\":true}"
+        // Without an owner, each program on this computer can use the server, and thus also a connection from outside.
+        assert s.call(ask(.Put, "/api/away", "", on)).status >= 400
+        assert way_here()?.key.is_empty()
+        let owner = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let guest = cookie_in(join(invite("guest", 0)?, Newcomer { name: "Bo", password: "a second password", device: "Phone" })?)
+        assert s.call(ask(.Put, "/api/away", "", on)).status == 401
+        assert s.call(ask(.Put, "/api/away", guest, on)).status == 403
+        assert s.call(ask(.Put, "/api/away", owner, "{\"on\":true,\"place\":\"ws://meet.example.com\"}")).status == 409
+        assert s.call(ask(.Put, "/api/away", owner, on)).status == 200
+        let key = way_here()?.key
+        assert key.len() == 64
+        for (who, knows) in [(owner.clone(), true), (guest.clone(), true), ("", false)] {
+            assert std.text.from_utf8_lossy(s.call(ask(.Get, "/api/me", who, "")).body).contains(key) == knows
+        }
+        // The apps keep the key, thus it is the same after a pause.
+        assert s.call(ask(.Put, "/api/away", owner, "{\"on\":false}")).status == 200
+        assert !std.text.from_utf8_lossy(s.call(ask(.Get, "/api/me", owner, "")).body).contains(key)
+        assert s.call(ask(.Put, "/api/away", owner, on)).status == 200
+        assert way_here()?.key == key
+    }
+}

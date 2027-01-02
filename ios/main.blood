@@ -30,6 +30,10 @@ extern service Phone {
     /// Sends the event `TICK` some times each second, also without a player.
     fn hurry(on: bool) = "media_phone_hurry"
     fn is_tablet() -> bool = "media_phone_is_tablet"
+    /// Calls `media_bridge` in a new thread, in place of the last one. The result is the port. An empty key only ends the
+    /// last one.
+    fn bridge(key: [u8], place: [u8]) -> u32 = "media_phone_bridge"
+    fn copy(text: [u8]) = "media_phone_copy"
 }
 
 /// The events of `phone.m` itself. The numbers are far from those of Blood.
@@ -47,6 +51,8 @@ priv const ANSWER: u32 = 1005
 priv const TICK: u32 = 1006
 priv const READY: i32 = 1 << 16
 priv const STUCK: i32 = 1 << 17
+/// The player gave up.
+priv const BROKEN: i32 = 1 << 18
 
 /// Where the music is, some times each second. `a` is the number of the song, and `b` its place in milliseconds. The
 /// text has one letter: `p` for playing, `s` for a pause, `e` for the end, `x` for a song that the phone cannot play.
@@ -63,6 +69,9 @@ priv const NEXT: u32 = 1010
 /// thousandths. `b` is 1 when the file is here. `b` is 2 for a failure, and `a` is the status of the server, or -1 when the
 /// phone has no space.
 priv const FETCHED: u32 = 1011
+
+/// The person opened the link in the text.
+priv const LINKED: u32 = 1012
 
 /// The directory of the downloads. `phone.m` keeps it out of the backup.
 priv fn downloads_place() -> str needs { Network } {
@@ -111,10 +120,10 @@ pub fn open(kept: [u8]) -> u64 {
     let found: Option<bloodshelf_client.Settings> = try std.json.decode<bloodshelf_client.Settings>(text ?? "")
     let settings = found ?? bloodshelf_client.Settings {}
     let s = bloodshelf_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 }, touch: true, fetches: true }
-    s.sign.address = settings.address.clone()
-    let line = bloodshelf_client.Line { to: bloodshelf_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
+    let line = bloodshelf_client.Line { to: bloodshelf_client.Server { address: settings.address.clone(), key: settings.key.clone(), place: settings.place.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
+    s.sign.address = bloodshelf_client.shown_address(line.to)
     // Without an address, there is no server to ask.
-    if settings.address.is_empty() { s.sign.open = true } else { line.ask(.Home); line.ask(.Downloads) }
+    if settings.address.is_empty() { s.sign.open = true } else { bloodshelf_client.begin(mut s, mut line) }
     std.hot.box_new(App { s: move s, line: move line, surface: ui.ios.Surface.new<bloodshelf_client.Msg>(256, ui.tokens.Theme.Dark) })
 }
 
@@ -206,6 +215,7 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
                     .Open { id, from_ms } => play(mut a, "media/$id", from_ms, a.s.together.id == 0),
                     .Fetch { id } => fetch(a, id),
                     .Unfetch { id } => Phone.unfetch(std.bytes.of_str(bloodshelf_client.download_file(a.line.to, id))),
+                    .Copy => Phone.copy(std.bytes.of_str(bloodshelf_client.invitation_link(a.s.account.afar, a.s.account.code))),
                     .OpenAir { id } => play(mut a, "live/$id", 0, true),
                     _ => {},
                 }
@@ -219,7 +229,7 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
 /// The server answers when it made the file, thus the phone can ask before that time and the app can sleep.
 priv fn fetch(a: App, id: i64) needs { Phone } {
     let .Some(d) = bloodshelf_client.download_of(a.s, id) else { return }
-    Phone.fetch(std.bytes.of_str(d.file), std.bytes.of_str("${a.line.to.address}/media/$id/copy/${d.lines}/${d.sound}.mp4"), std.bytes.of_str(bloodshelf_client.cookies_of(a.line.to)), d.mobile)
+    Phone.fetch(std.bytes.of_str(d.file), std.bytes.of_str("${a.line.to.at()}/media/$id/copy/${d.lines}/${d.sound}.mp4"), std.bytes.of_str(bloodshelf_client.cookies_of(a.line.to)), d.mobile)
 }
 
 priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
@@ -242,13 +252,13 @@ priv fn show_words(mut a: App) needs { Phone } {
     let now = if a.s.film.len() > 0 && a.s.film[0].cues.len() > 0 { "${a.s.film[0].item.id} ${a.s.film[0].words}" } else { "" }
     if now == a.cuts { return }
     a.cuts = now
-    Phone.cuts(std.bytes.of_str(bloodshelf_client.cut_lines(a.s)), std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
+    Phone.cuts(std.bytes.of_str(bloodshelf_client.cut_lines(a.s)), std.bytes.of_str(a.line.to.at()), std.bytes.of_str(a.line.to.cookie))
 }
 
 priv fn carry_music(a: App, o: bloodshelf_client.Order) needs { Phone } {
     match o {
         .Hear => {
-            Phone.listen(song_lines(a.s.ear[0].tunes), a.s.ear[0].at, std.bytes.of_str(a.line.to.address), std.bytes.of_str(a.line.to.cookie))
+            Phone.listen(song_lines(a.s.ear[0].tunes), a.s.ear[0].at, std.bytes.of_str(a.line.to.at()), std.bytes.of_str(a.line.to.cookie))
         },
         .HearOn => Phone.hush(true, -1),
         .HearOff => Phone.hush(false, -1),
@@ -292,6 +302,7 @@ priv fn at_position(mut a: App, ms: i32) {
 /// Keeps the player together with those of the other people.
 priv fn tick(mut a: App, place: i32, about: i32) needs { Phone } {
     let screen: Option<bloodshelf_client.Screen> = .None
+    if place >= 0 && a.s.film.len() > 0 { let _ = bloodshelf_client.watch_film(mut a.s, mut a.line, about & STUCK != 0, about & BROKEN != 0) }
     let rate: f32 = 0.0
     if place >= 0 && a.s.film.len() > 0 {
         let now = bloodshelf_client.Glance { position: place.to_f64() / 1000.0, rate: (about & 0xffff).to_f32() / 100.0 }
@@ -322,7 +333,7 @@ priv fn tick(mut a: App, place: i32, about: i32) needs { Phone } {
     }
 }
 
-priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
+priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone, bloodshelf_client.Caster, bloodshelf_client.Bridge } {
     let album = bloodshelf_client.Album { host: handle }
     let to_field = false
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
@@ -366,6 +377,10 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         let file: Option<str> = try std.text.from_utf8(payload.to_vec())
         bloodshelf_client.fetched(mut a.s, mut a.line, file ?? "", if ev.b == 0 { .Goes { thousandths: std.num.max(ev.a, 0).to_u64() } } else if ev.b == 1 { .Done } else { .Failed { status: ev.a.to_i64() } })
         a.surface.window.invalidate()
+    } else if ev.kind == LINKED {
+        let link: Option<str> = try std.text.from_utf8(payload.to_vec())
+        bloodshelf_client.open_link(mut a.s, a.line, link ?? "")
+        a.surface.window.invalidate()
     } else if ev.kind == ENDED {
         at_position(mut a, ev.a)
         bloodshelf_client.save(mut a.s, mut a.line)
@@ -398,6 +413,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         let told = if held { ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: ev.t_ns } } else { ev }
         ui.ios.route_with(mut a.surface.window, mut a.s, told, bloodshelf_client.draw, bloodshelf_client.on)
     }
+    bloodshelf_client.watch_way(mut a.s, mut a.line)
     bloodshelf_client.look(mut a.s, mut a.surface.window)
     show_words(mut a)
     if carry(mut a, album) { to_field = true }
@@ -428,7 +444,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, cal
     let got: Option<App> = std.hot.try_box_take<App>(handle)
     let .Some(app) = move got else { return 0 }
     app.surface.window.prefer(if calm { .Reduced } else { .Full })
-    let requests = provide { bloodshelf_cast.AppleCaster } { step(mut app, handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, payload) }
+    let requests = provide { bloodshelf_cast.AppleCaster, PhoneBridge } { step(mut app, handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, payload) }
     let _ = std.hot.try_box_put(handle, move app)
     requests
 }

@@ -12,6 +12,16 @@ The app updates itself. It looks for a new version while it runs, and installs o
 
 There is no download yet. To build the app, see [The apps](#the-apps).
 
+## Watch from a different home
+
+Your server can stay at home, and your devices can use it from each place with internet. You do not change your router. Open your page in an app, and turn on "Watch from a different home". Your apps then find the server themselves: at home directly, and everywhere else over the internet.
+
+To invite a person, choose "Invite to your home" or "Invite a guest", then "Copy invitation", and send them the text. On a device with Bloodshelf, they paste it in place of the address.
+
+The two sides meet at `wss://p2p.anoma.ly/ws`, which is a public service of the makers of [blood-p2p](https://github.com/anomalyco/blood-p2p). Then they connect directly when the two networks permit it. When they do not, the meeting place carries the data, and this is slower. It sees the internet addresses of both sides. It cannot read the data, because only your devices and your server have the keys. You can run your own meeting place: give its address to `PUT /api/away` as `{"on": true, "place": "wss://..."}`.
+
+The web app cannot do this. A TV with Chromecast or AirPlay cannot play from a server in a different home. The iPhone gets a download from a different home only while the app is open.
+
 ## Put the server on a rented computer
 
 You need a computer with Linux and systemd, and a name that has the address of that computer. This command installs the server, gets a certificate from Let's Encrypt, and starts the server with the computer. It needs the first release, which does not exist yet.

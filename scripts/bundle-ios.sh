@@ -35,6 +35,8 @@ xcrun --sdk $sdk clang -target $clang -fobjc-arc "$work"/*.o "$work/app.a" -o "$
     -framework UIKit -framework AVKit -framework AVFoundation -framework MediaPlayer -framework CoreMedia -framework Metal -framework QuartzCore -framework CoreText \
     -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework IOSurface -framework Network -framework Security -framework Foundation -framework UniformTypeIdentifiers
 cp ../fonts/*.ttf ../fonts/OFL.txt "$app/"
+# Blood cannot ask the phone which certificates it trusts, thus the app has those of Apple with it.
+security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >"$app/roots.pem"
 (cd .. && blood build bloodshelf_mac.icon.main -o "$work/icon")
 "$work/icon" "$work/icon.png"
 # The App Store takes only an icon from a catalogue.
@@ -60,6 +62,7 @@ cat >"$app/Info.plist" <<PLIST
 <key>MinimumOSVersion</key><string>17.4</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.seriouslyseriousllc.bloodshelf</string><key>CFBundleURLSchemes</key><array><string>bloodshelf</string></array></dict></array>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UILaunchScreen</key><dict/>
 <key>UIAppFonts</key><array><string>BloodshelfTitle-Bold.ttf</string><string>BloodshelfText-Bold.ttf</string><string>BloodshelfText-Medium.ttf</string><string>BloodshelfText-Regular.ttf</string></array>

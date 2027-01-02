@@ -34,9 +34,10 @@ priv struct Change { id: i64, secret: str = "" }
 priv struct NewInvite { role: str = "home", person: i64 = 0 }
 
 /// The state of this device. `state` is `in`, `open` (there is no owner, and no sign-in), `setup` (the
-/// server waits for its first owner) or `closed`.
+/// server waits for its first owner) or `closed`. `mark` tells an app that it found its own server, before it sends its
+/// secrets. Only a person who is signed in gets `away`.
 @derive(std.Json)
-priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false, has_second: bool = false }
+priv struct Me { state: str, person: i64 = 0, account: i64 = 0, role: str = "", has_password: bool = false, has_pin: bool = false, has_second: bool = false, mark: str = "", away: WayHere = WayHere {} }
 
 /// A person in the list. `need` is what this device must send to change to them: `nothing`, `pin`,
 /// `password` or `never`. `age` is the highest age, or -1. `some` is true when they do not see each library.
@@ -99,12 +100,14 @@ priv fn answer_stranger(req: http.Request) -> Option<http.Response> needs { sql.
     match req.route_id() {
         ME_ROUTE => {
             let cookies = req.header("cookie") ?? ""
+            let away = way_here()?
+            let mark = if away.key.is_empty() { "" } else { bloodshelf_away.mark_of(away.key) }
             let .Some(v) = visitor(cookies)? else {
-                return .Some(http.Response.json(200, Me { state: if has_owner()? { "closed" } else { "setup" } }))
+                return .Some(http.Response.json(200, Me { state: if has_owner()? { "closed" } else { "setup" }, mark }))
             }
             let s = secrets_of(v.person)?
             let (password, pin) = if s is .Some(x) { (x.password.len() > 0, x.pin.len() > 0) } else { (false, false) }
-            .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin, has_second: has_second(v.person)? }))
+            .Some(http.Response.json(200, Me { state: if v.device == 0 { "open" } else { "in" }, person: v.person, account: v.account, role: v.role.clone(), has_password: password, has_pin: pin, has_second: has_second(v.person)?, mark, away }))
         },
         LOGIN_ROUTE | SETUP_ROUTE | JOIN_ROUTE | INVITATION_ROUTE => {
             let k = std.json.decode_bytes<Knock>(req.body_bytes()) catch { std.json.Bad { .. } => return .Some(bad_body()) }

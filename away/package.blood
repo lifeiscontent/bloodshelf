@@ -1,0 +1,14 @@
+/// Connects an app to a server in a different home, without changes to the router.
+Package {
+    name: "bloodshelf_away"
+    ffi: Ffi { symbols: ["setsockopt"] }
+    deps: [
+        // The branch `for-bloodshelf-2` of the fork keeps its speed on a long path that loses packets.
+        Dep { name: "p2p_endpoint", source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", rev: "817e3904c73e67677989ed3ebc7cf2ef2107e2da", path: "pkg/p2p_endpoint" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", rev: "817e3904c73e67677989ed3ebc7cf2ef2107e2da", path: "pkg/p2p_core" }, caps: [.Fs] }
+        // blood-p2p needs these versions, which are newer than Blood 0.0.30. All packages must have the same one.
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" } }
+        Dep { name: "dtls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls" }, caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

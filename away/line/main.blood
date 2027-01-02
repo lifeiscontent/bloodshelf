@@ -1,0 +1,27 @@
+/// `serve PLACE PORT` lets the other side use `PORT`, and `reach PLACE PORT` opens `PORT` for that. Both use fixed keys, thus
+/// this is only for a test.
+namespace bloodshelf_away.line
+
+priv layer Always: bloodshelf_away.Steward {
+    fn stops() -> bool { false }
+    fn report(_ready: bool) {}
+}
+
+const SERVER: [u8; 32] = [7u8; 32]
+const APP: [u8; 32] = [9u8; 32]
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, bloodshelf_away.Sockets, crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live, tls.awslc.Sys, tls.awslc.Live, Always } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("Give `serve` or `reach`, a meeting place and a port."); return 2 }
+        let words = args[args.len() - 3..]
+        let port = (std.num.parse_i64(words[2]) ?? 0).to_u16()
+        let serves = words[0] == "serve"
+        let meeting = bloodshelf_away.Meeting { seed: if serves { SERVER } else { APP }, place: words[1].clone() }
+        let server = bloodshelf_away.key_of(bloodshelf_away.address_of(SERVER)) ?? SERVER
+        try { if serves { bloodshelf_away.serve(meeting, port)? } else { bloodshelf_away.reach(meeting, server, port)? } } catch {
+            bloodshelf_away.Error { reason } => { std.sys.Stdio.eprintln(reason); return 1 }
+        }
+        0
+    }
+}

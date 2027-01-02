@@ -6,7 +6,7 @@ priv const OPEN_BEFORE: f64 = 15.0
 
 priv fn open_song(to: bloodshelf_client.Server, t: Option<bloodshelf_client.Tune>, silent: bool, mut songs: Vec<Film>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     let .Some(tune) = t else { return }
-    if Film.open("${to.address}/music/${tune.song.id}", to.cookie, 0) is .Some(f) {
+    if Film.open("${to.at()}/music/${tune.song.id}", to.cookie, 0) is .Some(f) {
         if silent { f.set_volume(0.0f32) }
         songs.push_linear(move f)
     }

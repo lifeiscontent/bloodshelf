@@ -46,8 +46,8 @@ pub fn main() -> u8 {
     let data = if home.len() > 0 { "$home/Library/Application Support/Bloodshelf" } else { "" }
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
-        std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, MacFiles, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
+        std.tasks.PoolTasks, bloodshelf_away.Sockets, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, MacFiles, CrossingsLive, MacBridge, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
     } {
         let args = std.os.args()
         run(Start {
@@ -60,7 +60,7 @@ pub fn main() -> u8 {
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bloodshelf_client.Files, bloodshelf_client.Store, bloodshelf_client.Caster } {
+pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bloodshelf_client.Files, bloodshelf_client.Store, bloodshelf_client.Caster, bloodshelf_client.Bridge, Crossings, bloodshelf_away.Sockets, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, dtls.Dtls } {
     let asks: std.sync.Channel<bloodshelf_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bloodshelf_client.Answered> = std.sync.Channel.new(0)
     let looks: std.sync.Channel<Look> = std.sync.Channel.new(0)
@@ -73,7 +73,9 @@ pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsaf
         let third = fork { bloodshelf_client.work(asks, answers) }
         let fourth = fork { bloodshelf_client.work(asks, answers) }
         let updater = fork { keep_up_to_date(looks, news) }
+        let crosser = fork { hold_crossings() }
         code = window(start, asks, answers, looks, news)
+        Crossings.wish(Crossing { number: Crossings.now().number + 1, over: true })
         std.sync.Channel.close(asks)
         std.sync.Channel.close(looks)
         std.tasks.Task.join_ok(move first)
@@ -81,6 +83,7 @@ pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsaf
         std.tasks.Task.join_ok(move third)
         std.tasks.Task.join_ok(move fourth)
         std.tasks.Task.join_ok(move updater)
+        std.tasks.Task.join_ok(move crosser)
     }
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move answers)
@@ -99,10 +102,12 @@ priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs 
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, answers: std.sync.Channel<bloodshelf_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host, bloodshelf_client.Caster } {
+priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, answers: std.sync.Channel<bloodshelf_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host, bloodshelf_client.Caster, bloodshelf_client.Bridge } {
     let hidden = start.hidden
     let script = start.script
+    Av.start_links()
     let sh = open_window(hidden, start.size, find_fonts())
+    let link: Vec<u8> = Vec.filled(2048, 0)
     if !sh.is_open() { return 2 }
     let album = bloodshelf_client.Album { host: sh.core.host_handle() }
     let s = bloodshelf_client.State {}
@@ -113,11 +118,11 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let first = kept.address.is_empty()
     if first { kept.address = OWN_ADDRESS }
     s.me = kept.person
-    s.sign.address = kept.address.clone()
     s.own = bloodshelf_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
     s.can_add = true
     let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
-    let l = bloodshelf_client.Line { to: bloodshelf_client.Server { address: kept.address.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
+    let l = bloodshelf_client.Line { to: bloodshelf_client.Server { address: kept.address.clone(), key: kept.key.clone(), place: kept.place.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
+    s.sign.address = bloodshelf_client.shown_address(l.to)
     let w = ui.Scene.open<bloodshelf_client.Msg>(256, start.size.w, start.size.h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5 }
@@ -142,8 +147,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     } else if s.own.able && first {
         s.sign.open = true
     } else {
-        l.ask(.Home)
-        l.ask(.Downloads)
+        bloodshelf_client.begin(mut s, mut l)
     }
     loop {
         let open = {
@@ -184,6 +188,12 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
             } else if own[0].wants_question(s.now) { l.ask(.Home) }
         }
         if updates.turn(looks, news, mut s, s.now) { w.invalidate() }
+        let size = Av.next_link(mut link[0..])
+        if size > 0 {
+            bloodshelf_client.open_link(mut s, l, std.text.from_utf8_lossy(link[0..size]))
+            w.invalidate()
+        }
+        bloodshelf_client.watch_way(mut s, mut l)
         bloodshelf_client.look(mut s, mut w)
         bloodshelf_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
@@ -257,6 +267,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     }
                 },
                 .Restart => { again = true },
+                .Copy => { let _ = sh.clipboard_write(bloodshelf_client.invitation_link(s.account.afar, s.account.code)) },
                 .AddFilms => bloodshelf_client.add_sends(mut s, mut l, choose_films(start.films)),
                 .Share => {
                     s.own.shared = !s.own.shared
@@ -314,7 +325,8 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 // The line moves also while the channel stands.
                 if !s.film[0].quiet && s.now - aired > 1.0 { aired = s.now; w.invalidate() }
             }
-            if film[0].failed() && s.film[0].trouble.is_empty() {
+            let helps = bloodshelf_client.watch_film(mut s, mut l, film[0].is_stuck(), film[0].failed())
+            if film[0].failed() && !helps && s.film[0].trouble.is_empty() {
                 s.film[0].trouble = if s.film[0].channel != 0 { "The player cannot play this channel" } else { "The player cannot play this video." }
                 w.invalidate()
             }

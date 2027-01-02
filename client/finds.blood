@@ -40,7 +40,7 @@ pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: 
 pub struct NewKeys { pub tmdb: Option<str> = .None, pub subtitles: Option<str> = .None, pub user: Option<str> = .None, pub password: Option<str> = .None }
 
 priv fn ask_words(to: Server, id: i64, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let res = send(to, http.ClientRequest.get("${to.address}/api/items/$id/words/$language"))?
+    let res = send(to, http.ClientRequest.get("${to.at()}/api/items/$id/words/$language"))?
     if res.status != 200 { return .FoundWords { id, language: language.clone(), found: [], note: problem_of(res) } }
     let found = res.json<Vec<FoundWords>>()?
     let note = if found.is_empty() { "OpenSubtitles has none in this language." } else { "" }
@@ -48,7 +48,7 @@ priv fn ask_words(to: Server, id: i64, language: str) -> Answer needs { http.Cli
 }
 
 priv fn take_words(to: Server, id: i64, w: FoundWords, language: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let res = send(to, http.ClientRequest.post("${to.address}/api/items/$id/words/$language").with_json_body(std.json.encode(WantedWords { id: w.id, sounds: w.sounds })))?
+    let res = send(to, http.ClientRequest.post("${to.at()}/api/items/$id/words/$language").with_json_body(std.json.encode(WantedWords { id: w.id, sounds: w.sounds })))?
     if res.status != 200 { return .GotWords { id, file: 0, note: problem_of(res) } }
     let left = res.json<GotWords>()?.left
     .GotWords { id, file: w.id, note: if left < 0 { "Added. You find them in the player." } else { "Added. You find them in the player. The server can get $left more today." } }

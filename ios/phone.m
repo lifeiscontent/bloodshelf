@@ -9,7 +9,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords, PhoneNext, PhoneFetched };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords, PhoneNext, PhoneFetched, PhoneLinked };
 // The times between two reports of the position, in seconds.
 static const double kReportEvery = 5, kTickEvery = 0.25;
 // The time after which the person heard a song. A short song needs only its half.
@@ -520,6 +520,7 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     int32_t about = (int32_t)(p.rate * 100 + 0.5f) & 0xffff;
     if (item.status == AVPlayerItemStatusReadyToPlay && item.playbackLikelyToKeepUp) about |= 1 << 16;
     if (p.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) about |= 1 << 17;
+    if (item.status == AVPlayerItemStatusFailed) about |= 1 << 18;
     [_surface send:PhoneTick mods:0 a:milliseconds(p.currentTime) b:about text:nil];
     [_cuts look];
 }
@@ -1010,15 +1011,48 @@ uint64_t media_phone_downloads(uint8_t *out, size_t length) {
     return bytes.length;
 }
 
+// The connection that the app wants now.
+static _Atomic uint64_t bridges;
+
+uint64_t media_phone_bridge_now(void) { return bridges; }
+
+uint32_t media_phone_bridge(const uint8_t *key, size_t key_length, const uint8_t *place, size_t place_length) {
+    uint64_t number = ++bridges;
+    if (!key_length) return 0;
+    uint32_t port = 42000 + arc4random_uniform(16000);
+    NSData *name = [NSData dataWithBytes:key length:key_length], *at = [NSData dataWithBytes:place length:place_length];
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        NSData *roots = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"roots" withExtension:@"pem"]];
+        blood_thread_enter();
+        media_bridge(number, port, name.bytes, name.length, at.bytes, at.length, roots.bytes, roots.length);
+        if (blood_last_trap_code()) NSLog(@"The connection failed: %s", blood_last_trap_msg());
+    }];
+    // A thread of UIKit has only 512 KB, and the encryption needs more.
+    thread.stackSize = 8 << 20;
+    thread.qualityOfService = NSQualityOfServiceUserInitiated;
+    [thread start];
+    return port;
+}
+
+void media_phone_copy(const uint8_t *words, size_t length) { UIPasteboard.generalPasteboard.string = text(words, length); }
+
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic) UIWindow *window;
 @end
 @implementation SceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    (void)session; (void)options;
+    (void)session;
     _window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     _window.rootViewController = [PagesController new];
     [_window makeKeyAndVisible];
+    [self scene:scene openURLContexts:options.URLContexts];
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)links {
+    (void)scene;
+    NSData *link = [links.anyObject.URL.absoluteString dataUsingEncoding:NSUTF8StringEncoding];
+    // The pages start after the window.
+    if (link) dispatch_async(dispatch_get_main_queue(), ^{ [shown tell:PhoneLinked at:0 text:link]; });
 }
 @end
 

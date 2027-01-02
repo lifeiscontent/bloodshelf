@@ -26,6 +26,8 @@
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
 /// only with a stand-in for OpenSubtitles.
+/// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
+/// as its value, a new person joins with it, and the app must start without settings.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
 
@@ -40,8 +42,8 @@ pub fn main() -> u8 {
     let data = provide { std.sys.Host } { std.sys.Env.var("SHOTS_DATA") ?? "" }
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodshelf_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
-        Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
+        Roots(root), std.tasks.PoolTasks, bloodshelf_away.Sockets, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles, bloodshelf_mac.CrossingsLive, bloodshelf_mac.MacBridge, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -401,6 +403,28 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_AFAR") is .Some(link) {
+            if link == "owner" {
+                for step in [
+                    bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) },
+                    bloodshelf_mac.Step { seconds: 1.0, wheel: 900.0 },
+                    bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/afar-off.png", msg: .Some(.Ask { ask: .Afar }) },
+                    bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/afar-ask.png", msg: .Some(.Submit) },
+                    bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/afar-on.png", msg: .Some(.Do { order: .Invite { guest: false, id: 0 } }) },
+                    bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/afar-invited.png" },
+                ][0..] { script.push(step.clone()) }
+            } else {
+                for step in [
+                    bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Elsewhere { yes: true }) },
+                    bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Address { text: link }) },
+                    bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/afar-typed.png", msg: .Some(.Connect) },
+                    bloodshelf_mac.Step { seconds: 10.0, shot: "$dir/afar-join.png", text: "Bo", enter: true },
+                    bloodshelf_mac.Step { seconds: 1.0, text: "a test shelf", enter: true },
+                    bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/afar-home.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                    bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/afar-plays.png", msg: .Some(.Back) },
+                    bloodshelf_mac.Step { seconds: 1.0 },
+                ][0..] { script.push(step.clone()) }
+            }
         } else if std.sys.Env.var("SHOTS_TV") is .Some(_) {
             // `show` and `film` are two channels. The server has a tuner.
             for step in [

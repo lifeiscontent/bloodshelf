@@ -103,7 +103,7 @@ priv struct NewName { name: str }
 priv struct NewInvite { role: str, person: i64 }
 
 @derive(std.Json)
-pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false }
+pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false, pub mark: str = "", pub away: WayHere = WayHere {} }
 
 @derive(std.Json)
 priv struct Knock { token: str, name: str, password: str, device: str }
@@ -178,6 +178,11 @@ priv struct Recovery { codes: Vec<str> }
 pub struct Server {
     /// For example `http://localhost:8666`.
     pub address: str = "",
+    /// The public key of the server and its meeting place, for a device in a different home. See `afar.blood`.
+    pub key: str = "",
+    pub place: str = "",
+    /// The address of the port on this device that leads to the server. It is empty while the app uses `address`.
+    pub via: str = "",
     /// The proof that a person signed in on this device. It is empty when the server has no accounts.
     pub cookie: str = "",
     /// The person on a server without accounts. A server with accounts knows who uses the device.
@@ -217,6 +222,9 @@ pub struct Removed { pub key: str, pub title: str, pub season: i64, pub episodes
 
 pub enum Ask {
     Home
+    /// Looks for the server at its address, or through the port for a different home.
+    Look { cross: bool }
+    Afar
     People
     /// Asks for the cookie of this device.
     Enter { way: Way, code: str, name: str, password: str }
@@ -288,6 +296,10 @@ pub enum Ask {
 }
 
 pub enum Answer {
+    Looked { cross: bool, found: bool }
+    /// The server did not answer a question that can wait. It can have a different way now.
+    Lost
+    Afar { now: AfarNow }
     Home { home: Home }
     People { people: Vec<Person>, me: Me }
     /// Only the owner gets invitations.
@@ -382,14 +394,14 @@ priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client, S
         let .Some(page) = kept_page(to, path) else { fail http.ClientError.Request { method: .Get, url: path.clone(), kind: .Connect { detail: "" } } }
         return page
     }
-    let .Some(page) = kept_page(to, path) else { return send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()? }
-    let got: Option<http.ClientResponse> = try { send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()? }
+    let .Some(page) = kept_page(to, path) else { return send(to, http.ClientRequest.get("${to.at()}$path"))?.filter_status_ok()? }
+    let got: Option<http.ClientResponse> = try { send(to, http.ClientRequest.get("${to.at()}$path"))?.filter_status_ok()? }
     got ?? page
 }
 
 /// Changes the accounts.
 priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let at = to.address
+    let at = to.at()
     let req = match d {
         .Password { old, new } => http.ClientRequest.put("$at/api/me/password").with_json_body(std.json.encode(NewPassword { old: old.clone(), new: new.clone() })),
         .MyPin { password, pin } => http.ClientRequest.put("$at/api/me/pin").with_json_body(std.json.encode(NewPin { password: password.clone(), pin: pin.clone() })),
@@ -422,6 +434,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .Record { program, channel, minutes, .. } => http.ClientRequest.post("$at/api/tv/recordings").with_json_body(std.json.encode(NewRecording { program, channel, minutes })),
         .NoRecord { id, .. } => http.ClientRequest.delete("$at/api/tv/recordings/$id"),
         .Follow { program, everywhere, only_new, .. } => http.ClientRequest.post("$at/api/tv/rules").with_json_body(std.json.encode(NewRule { program, everywhere, only_new })),
+        .Afar { on } => http.ClientRequest.put("$at/api/away").with_json_body(std.json.encode(NewAfar { on })),
         .Keys { new } => http.ClientRequest.put("$at/api/keys").with_json_body(std.json.encode(new)),
         .NoFollow { id, .. } => http.ClientRequest.delete("$at/api/tv/rules/$id"),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
@@ -437,7 +450,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
 /// Signs in, uses an invitation, or makes the first owner.
 priv fn enter(to: Server, way: Way, code: str, name: str, password: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let knock = Knock { token: code.clone(), name: name.clone(), password: password.clone(), device: to.device.clone() }
-    let res = send(to, http.ClientRequest.post("${to.address}${match way { .SignIn | .Device => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
+    let res = send(to, http.ClientRequest.post("${to.at()}${match way { .SignIn | .Device => "/api/login", .Join => "/api/join", .Setup => "/api/setup" }}").with_json_body(std.json.encode(knock)))?
     let cookie = cookie_of(res)
     if cookie.is_empty() {
         let told: Option<Problem> = try res.json<Problem>()
@@ -458,7 +471,7 @@ priv fn cookie_of(res: http.ClientResponse) -> str {
 priv const CLAIM_PAUSE: i64 = 2
 
 priv fn claim(to: Server, token: str) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let res = send(to, http.ClientRequest.post("${to.address}/api/codes/claim").with_json_body(std.json.encode(Code { token: token.clone() })))?
+    let res = send(to, http.ClientRequest.post("${to.at()}/api/codes/claim").with_json_body(std.json.encode(Code { token: token.clone() })))?
     let cookie = cookie_of(res)
     if cookie.len() > 0 { return .Welcome { cookie } }
     // The code is old, thus the device shows a new one.
@@ -467,7 +480,7 @@ priv fn claim(to: Server, token: str) -> Answer needs { http.Client } fails { ht
 }
 
 priv fn short_code(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let res = send(to, http.ClientRequest.post("${to.address}/api/codes").with_json_body(std.json.encode(Knock { token: "", name: "", password: "", device: to.device.clone() })))?
+    let res = send(to, http.ClientRequest.post("${to.at()}/api/codes").with_json_body(std.json.encode(Knock { token: "", name: "", password: "", device: to.device.clone() })))?
     if res.status != 201 { return .Closed { note: problem_of(res), setup: false, second: false } }
     .Short { new: res.json<ShortCode>()? }
 }
@@ -572,9 +585,9 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
 priv fn home(to: Server) -> Answer needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     // The library then has the positions of this device.
     send_late(to)?
-    let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
+    let res = send(to, http.ClientRequest.get("${to.at()}/api/home"))?
     if res.status == 401 {
-        return .Closed { note: "", second: false, setup: send(to, http.ClientRequest.get("${to.address}/api/me"))?.json<Me>()?.state == "setup" }
+        return .Closed { note: "", second: false, setup: send(to, http.ClientRequest.get("${to.at()}/api/me"))?.json<Me>()?.state == "setup" }
     }
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }
@@ -597,9 +610,11 @@ priv fn moment_of(to: Server, id: i64, told: bool, move req: http.ClientRequest)
 priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, Files, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
+        .Look { cross } => .Some(.Looked { cross, found: look_for(to, cross) }),
+        .Afar => .Some(.Afar { now: get(to, "/api/away")?.json<AfarNow>()? }),
         .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
         .Devices => {
-            let res = send(to, http.ClientRequest.get("${to.address}/api/invites"))?
+            let res = send(to, http.ClientRequest.get("${to.at()}/api/invites"))?
             let invites: Vec<OpenInvite> = if res.status == 200 { res.json<Vec<OpenInvite>>()? } else { [] }
             .Some(.Devices { devices: get(to, "/api/devices")?.json<Vec<Device>>()?, invites })
         },
@@ -614,11 +629,11 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         .Short => .Some(short_code(to)?),
         .Claim { token } => .Some(claim(to, token)?),
         .Change { id, secret } => {
-            let res = send(to, http.ClientRequest.put("${to.address}/api/me/person").with_json_body(std.json.encode(Change { id, secret: secret.clone() })))?
+            let res = send(to, http.ClientRequest.put("${to.at()}/api/me/person").with_json_body(std.json.encode(Change { id, secret: secret.clone() })))?
             .Some(if res.status == 204 { .Changed { id } } else { .Denied { note: problem_of(res) } })
         },
         .Leave => {
-            let _ = send(to, http.ClientRequest.post("${to.address}/api/logout"))?
+            let _ = send(to, http.ClientRequest.post("${to.at()}/api/logout"))?
             .None
         },
         .Picture { key, shape } => {
@@ -672,7 +687,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             .Some(.Cues { id, track: track.clone(), cues: read_cues(text) })
         },
         .Matches { id, name } => {
-            let path = "${to.address}/api/items/$id/matches/"
+            let path = "${to.at()}/api/items/$id/matches/"
             std.url.encode_component(mut path, name)
             let res = send(to, http.ClientRequest.get(path))?
             if res.status != 200 { return .Some(.Matches { id, name: name.clone(), found: [], note: problem_of(res) }) }
@@ -684,12 +699,12 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         .GetWords { id, words, language } => .Some(take_words(to, id, words, language)?),
         .Keys => .Some(.Keys { keys: get(to, "/api/keys")?.json<Keys>()? }),
         .Choose { id, work } => {
-            let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/match").with_json_body(std.json.encode(Chosen { id: work })))?
+            let res = send(to, http.ClientRequest.put("${to.at()}/api/items/$id/match").with_json_body(std.json.encode(Chosen { id: work })))?
             .Some(.Chose { id, note: if res.status < 300 { "" } else { problem_of(res) } })
         },
         .Viewings => .Some(.Viewings { list: get(to, "/api/together")?.json<Vec<OpenViewing>>()? }),
-        .JoinViewing { id, item_id, position_ms } => .Some(moment_of(to, id, false, http.ClientRequest.post("${to.address}/api/together").with_json_body(std.json.encode(NewViewing { id, item_id, position_ms })))?),
-        .Say { id, member, said } => .Some(moment_of(to, id, said.act.len() > 0, http.ClientRequest.put("${to.address}/api/together/$id/$member").with_json_body(std.json.encode(said)))?),
+        .JoinViewing { id, item_id, position_ms } => .Some(moment_of(to, id, false, http.ClientRequest.post("${to.at()}/api/together").with_json_body(std.json.encode(NewViewing { id, item_id, position_ms })))?),
+        .Say { id, member, said } => .Some(moment_of(to, id, said.act.len() > 0, http.ClientRequest.put("${to.at()}/api/together/$id/$member").with_json_body(std.json.encode(said)))?),
         .Next { id } => {
             let res = get(to, "/api/items/$id/next")?
             if res.body.is_empty() { return .None }
@@ -697,7 +712,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         },
         .Music => .Some(.Music { music: get(to, "/api/music")?.json<Vec<Record>>()? }),
         .Heard { id } => {
-            let _ = send(to, http.ClientRequest.put("${to.address}/api/music/$id/heard"))?.filter_status_ok()?
+            let _ = send(to, http.ClientRequest.put("${to.at()}/api/music/$id/heard"))?.filter_status_ok()?
             // The page of the music shows what the person heard last.
             .Some(.Music { music: get(to, "/api/music")?.json<Vec<Record>>()? })
         },
@@ -715,7 +730,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
         .Others { id, title } => .Some(.Others { id, found: [p.clone() for p in programs_with(to, title)? if p.title == title && p.id != id] }),
         .Air { id, pause } => {
             if pause { std.sys.Clock.sleep(std.time.millis(AIR_PAUSE)) }
-            let res = send(to, http.ClientRequest.post("${to.address}/api/tv/channels/$id/tune"))?
+            let res = send(to, http.ClientRequest.post("${to.at()}/api/tv/channels/$id/tune"))?
             .Some(.Air { id, tuning: if res.status == 200 { res.json<Tuning>()? } else { Tuning { ready: false, trouble: problem_of(res) } } })
         },
         .Downloads => .Some(.Downloads { list: read_downloads(to) }),
@@ -732,7 +747,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             if to.away { keep_late(to, id, position_ms); return .None }
             // The server can go away at any time. The answer removes this.
             if Store.size("${start_of(to, id)}copy.json") > 0 { keep_late(to, id, position_ms) }
-            let _ = send(to, http.ClientRequest.put("${to.address}/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
+            let _ = send(to, http.ClientRequest.put("${to.at()}/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
             Store.drop("${start_of(to, id)}late")
             // The first page shows the new position.
             .Some(home(to)?)
@@ -811,7 +826,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }
@@ -819,9 +834,15 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let waits = if ask is .Claim { token } { token.clone() } else { "" }
     if waits.len() > 0 { std.sys.Clock.sleep(std.time.seconds(CLAIM_PAUSE)) }
     let unsafe_server = false
+    let gone = false
+    let far = to.key.len() > 0
     let made: Option<Option<Answer>> = try { .Some(do_ask(to, move ask)?) } catch {
         http.ClientError.Request { kind: .Tls { .. }, .. } => {
             unsafe_server = true
+            .None
+        },
+        http.ClientError.Request { kind: .Connect { .. }, .. } => {
+            gone = far
             .None
         },
         _ => .None,
@@ -830,7 +851,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
         .Some(got) => move got,
         // One picture that is absent is not a trouble.
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
-            else if small { .None }
+            else if small { if gone { .Some(.Lost) } else { .None } }
             else if steps is .Some(d) { .Some(.Stepped { download: d.clone(), away: true }) }
             else if together { .Some(.Missed) }
             else if airs != 0 { .Some(.Air { id: airs, tuning: Tuning { ready: false, trouble: "the server does not answer" } }) }
@@ -838,7 +859,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
             else if sends.len() > 0 { .Some(.Sent { sent: Sent { path: sends, away: true } }) }
             else if waits.len() > 0 { .Some(.Unclaimed { token: waits }) }
             else if unsafe_server { .Some(.Trouble { text: "The connection to ${to.address} is not safe, because its certificate is not correct. Ask the owner of the server." }) }
-            else { .Some(.Trouble { text: "No media server answers at ${to.address}. Make sure that it runs, then try again." }) },
+            else { .Some(.Trouble { text: "No media server answers at ${shown_address(to)}. Make sure that it runs, then try again." }) },
     }
     if move answer is .Some(found) { .Some(Answered { turn: to.turn, answer: move found }) } else { .None }
 }

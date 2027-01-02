@@ -73,6 +73,8 @@ pub extern service Av {
     priv fn show_air(host: u64, p: objc.Id<objc.AnyObj>, right: f64, bottom: f64, size: f64) -> bool = "media_air_show"
     priv fn hide_air(over: bool) = "media_air_hide"
     priv fn plays_air(p: objc.Id<objc.AnyObj>) -> bool = "media_air_plays"
+    fn start_links() = "media_links_start"
+    fn next_link(mut out: [u8]) -> u64 = "media_links_next"
     priv fn host_time() -> f64 = "CACurrentMediaTime"
     priv fn run_loop(mode: objc.Id<objc.AnyObj>, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
     @objc("dictionary") priv fn no_options(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>

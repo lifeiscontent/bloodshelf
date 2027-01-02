@@ -1,8 +1,15 @@
 /// The media server, and its apps.
 Workspace {
-    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "wavpack", "ape", "tta", "dsd", "mpc", "shn", "subpics", "client", "cast", "mac", "ios", "web", "web/wasm"]
+    members: [".", "dts", "truehd", "wma", "wmv", "vp6", "wavpack", "ape", "tta", "dsd", "mpc", "shn", "subpics", "client", "cast", "away", "away/line", "mac", "ios", "web", "web/wasm"]
     toolchain: "0.0.30"
     grants: [
+        // The packages that connect two homes name the files because the type for certificates needs them.
+        Grant { via: ["p2p_endpoint", "p2p_conn", "p2p_dtls"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_dtls" }, caps: [.Fs] }
+        Grant { via: ["p2p_endpoint", "p2p_conn", "p2p_sctp"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_sctp" }, caps: [.Fs] }
+        Grant { via: ["p2p_endpoint", "p2p_conn"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Grant { via: ["p2p_endpoint", "p2p_ice"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_ice" }, caps: [.Fs] }
+        Grant { via: ["p2p_endpoint", "p2p_relay"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_relay" }, caps: [.Fs] }
+        Grant { via: ["p2p_endpoint", "p2p_stun"], source: .Git { url: "https://github.com/lifeiscontent/blood-p2p.git", path: "pkg/p2p_stun" }, caps: [.Fs] }
         // The AAC encoder uses only its types, but the package can also read files.
         Grant { via: ["aacenc", "mp4read"], source: .Git { url: "https://github.com/HarjjotSinghh/bloodmpeg.git", path: "mp4read" }, caps: [.Fs] }
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

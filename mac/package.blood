@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "bloodshelf_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bloodshelf_cast", source: .Path { path: "../cast" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloodshelf_away", source: .Path { path: "../away" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         // The panel that asks for a directory.
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
@@ -14,6 +15,10 @@ Package {
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // The same TLS library as in the server.
         Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" } }
+        Dep { name: "crypto.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto/awslc" }, allow_ffi: true, caps: [.Random] }
+        Dep { name: "dtls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls" }, caps: [] }
+        Dep { name: "dtls.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls/awslc" }, allow_ffi: true, caps: [.Random] }
         Dep { name: "jpeg", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "jpeg" }, caps: [] }
         Dep { name: "png", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "png" }, caps: [] }
     ]
@@ -25,9 +30,9 @@ Package {
             "play", "pause", "rate", "setRate:", "timeControlStatus", "isPlaybackLikelyToKeepUp", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:", "seekableTimeRanges", "CMTimeRangeValue", "currentDate", "timeIntervalSince1970",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
             "dictionary", "VTPixelRotationSessionCreate", "VTSessionSetProperty", "VTPixelRotationSessionRotateImage", "VTPixelRotationSessionInvalidate", "CFRelease", "CVPixelBufferCreate", "CVBufferPropagateAttachments",
-            "media_air_show", "media_air_hide", "media_air_plays",
+            "media_air_show", "media_air_hide", "media_air_plays", "media_links_start", "media_links_next",
             "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
         ]
-        macos: Link { c_sources: ["air.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AVKit", "AppKit", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
+        macos: Link { c_sources: ["air.m", "links.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AVKit", "AppKit", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
     }
 }

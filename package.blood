@@ -4,19 +4,22 @@ Package {
     entry: "bloodshelf.main"
     deps: [
         Dep { name: "bloodshelf_web" }
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web" }, caps: [] }
+        // This fork of blood-web only changes the version of `crypto`. See `away/package.blood`.
+        Dep { name: "web", source: .Git { url: "https://github.com/lifeiscontent/blood-web.git", rev: "d2a3bf12b84965079fcbaab05c3a8784dd0e23bb", path: "pkg/web" }, caps: [] }
         // The JavaScript that starts the web app.
-        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/runtime" }, caps: [] }
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/lifeiscontent/blood-web.git", rev: "d2a3bf12b84965079fcbaab05c3a8784dd0e23bb", path: "pkg/web/runtime" }, caps: [] }
         // The checks of passkeys, and the table that keeps them.
-        Dep { name: "web.auth", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/auth" }, caps: [] }
-        Dep { name: "web.auth.sql", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "3d09b9d3a2099c84f9745422fa05c2d1a091cdfa", path: "pkg/web/auth/sql" }, caps: [.Clock] }
+        Dep { name: "web.auth", source: .Git { url: "https://github.com/lifeiscontent/blood-web.git", rev: "d2a3bf12b84965079fcbaab05c3a8784dd0e23bb", path: "pkg/web/auth" }, caps: [] }
+        Dep { name: "web.auth.sql", source: .Git { url: "https://github.com/lifeiscontent/blood-web.git", rev: "d2a3bf12b84965079fcbaab05c3a8784dd0e23bb", path: "pkg/web/auth/sql" }, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         // AWS-LC, native code. Blood's own TLS is not audited.
         Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
-        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" } }
         // AWS-LC again, for the signatures of passkeys.
-        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true, caps: [.Random] }
+        Dep { name: "crypto.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto/awslc" }, allow_ffi: true, caps: [.Random] }
+        Dep { name: "dtls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls" }, caps: [] }
+        Dep { name: "dtls.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls/awslc" }, allow_ffi: true, caps: [.Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         // It reads the guide of the TV channels.
@@ -49,6 +52,8 @@ Package {
         Dep { name: "vp8dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp8dec" }, caps: [] }
         Dep { name: "vp9dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "vp9dec" }, caps: [.Scheduler] }
         Dep { name: "av1dec", source: .Git { url: "https://github.com/lifeiscontent/bloodmpeg.git", rev: "8fe668649e35cca619fb3c3cf9eb288c626795b3", path: "av1dec" }, caps: [.Scheduler] }
+        // It lets the apps in a different home connect.
+        Dep { name: "bloodshelf_away", source: .Path { path: "away" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "dts", source: .Path { path: "dts" }, caps: [] }
         Dep { name: "truehd", source: .Path { path: "truehd" }, caps: [] }
         Dep { name: "wma", source: .Path { path: "wma" }, caps: [] }

@@ -119,7 +119,7 @@ priv const TRY_EVERY: f64 = 6.0
 priv const PATIENCE: f64 = 3.0
 
 /// The start of the names of all files for this person on this server. A different person does not see them.
-priv fn owner_of(to: Server) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${to.address} ${to.person}")))[0..12].clone() }
+priv fn owner_of(to: Server) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${to.at()} ${to.person}")))[0..12].clone() }
 
 priv fn start_of(to: Server, id: i64) -> str { "${owner_of(to)}-$id-" }
 
@@ -146,7 +146,7 @@ priv fn keep_pages(to: Server, id: i64) needs { http.Client, Store } fails { htt
     let paths = ["/api/items/$id/details", "/api/items/$id/marks", "/api/items/$id/stream", "/api/items/$id/subtitles", poster_key(id), wide_key(id), still_key(id)][0..].to_vec()
     for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? { if !t.pictures { paths.push("/media/$id/subtitles/${t.id}") } }
     for path in paths {
-        let res = send(to, http.ClientRequest.get("${to.address}$path"))?
+        let res = send(to, http.ClientRequest.get("${to.at()}$path"))?
         if res.status == 200 && page_file(to, path) is .Some(name) { let _ = Store.write(name, res.body.clone()) }
     }
 }
@@ -209,7 +209,7 @@ priv fn step_download(to: Server, move d: Download, fetches: bool) -> Download n
     }
     let place = "${d.lines}/${d.sound}"
     if d.size == 0 {
-        let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/copy/$place"))?
+        let res = send(to, http.ClientRequest.put("${to.at()}/api/items/$id/copy/$place"))?
         if res.status != 200 { fail_download(mut d, problem_of(res)); return d }
         let now = res.json<CopyState>()?
         if now.trouble.len() > 0 { fail_download(mut d, "The server cannot make this file: ${now.trouble}."); return d }
@@ -226,7 +226,7 @@ priv fn step_download(to: Server, move d: Download, fetches: bool) -> Download n
     while t.elapsed_ns() < STEP_NS {
         let before = t.elapsed_ns()
         let end = std.num.min(d.at + d.piece, d.size)
-        let res = send(to, http.ClientRequest.get("${to.address}/media/$id/copy/$place").with_header("Range", "bytes=${d.at}-${end - 1}")?.with_max_response_bytes(MOST_PIECE))?
+        let res = send(to, http.ClientRequest.get("${to.at()}/media/$id/copy/$place").with_header("Range", "bytes=${d.at}-${end - 1}")?.with_max_response_bytes(MOST_PIECE))?
         // The server can forget a file that nobody asked for. It then makes the file again.
         if res.status != 206 || !(res.header("Content-Range") ?? "").ends_with("/${d.size}") || res.body.len() != end - d.at {
             Store.drop(part)
@@ -250,7 +250,7 @@ priv fn step_download(to: Server, move d: Download, fetches: bool) -> Download n
 /// Removes all files of a download. The server stops to make its file.
 priv fn forget_download(to: Server, d: Download) needs { http.Client, Store } {
     for name in Store.names(start_of(to, d.item.id)) { if !name.ends_with("-late") { Store.drop(name) } }
-    if !d.done && d.chosen { let _: Option<http.ClientResponse> = try send(to, http.ClientRequest.delete("${to.address}/api/items/${d.item.id}/copy/${d.lines}/${d.sound}")) }
+    if !d.done && d.chosen { let _: Option<http.ClientResponse> = try send(to, http.ClientRequest.delete("${to.at()}/api/items/${d.item.id}/copy/${d.lines}/${d.sound}")) }
 }
 
 /// Keeps a position for the server.
@@ -266,7 +266,7 @@ priv fn send_late(to: Server) needs { http.Client, Store, std.sys.Clock } fails 
         let found: Option<LatePosition> = try std.json.decode<LatePosition>(text ?? "")
         if found is .Some(p) {
             let ago = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - p.at, 0)
-            let res = send(to, http.ClientRequest.put("${to.address}/api/items/${name.split("-")[1]}/position").with_json_body(std.json.encode(Position { position_ms: p.position_ms, ago })))?
+            let res = send(to, http.ClientRequest.put("${to.at()}/api/items/${name.split("-")[1]}/position").with_json_body(std.json.encode(Position { position_ms: p.position_ms, ago })))?
             // The video can be gone. All other troubles can end.
             if res.status >= 300 && res.status != 404 { continue }
         }
@@ -320,7 +320,7 @@ pub fn go_away(mut s: State, mut l: Line) -> bool {
     s.away = true
     l.to.away = true
     s.loaded = true
-    s.sign = Sign { address: l.to.address.clone() }
+    s.sign = Sign { address: shown_address(l.to) }
     s.home_at = s.now + TRY_EVERY
     take_home(mut s, home_of(s.downloads))
     true

@@ -1,0 +1,14 @@
+/// The two sides of a connection between homes, for `scripts/meet.sh`.
+Package {
+    name: "bloodshelf_away.line"
+    entry: "bloodshelf_away.line.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bloodshelf_away", source: .Path { path: ".." }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" } }
+        Dep { name: "crypto.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto/awslc" }, allow_ffi: true, caps: [.Random] }
+        Dep { name: "dtls.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls/awslc" }, allow_ffi: true, caps: [.Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

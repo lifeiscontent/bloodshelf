@@ -1,0 +1,21 @@
+namespace bloodshelf_client
+
+layer OnePort: Bridge {
+    fn open(_key: str, _place: str) -> u16 { 42_001 }
+    fn close() {}
+}
+
+test "a film goes on at its place when the device leaves the home" {
+    provide { OnePort } {
+        let s = State { now: 100.0, loaded: true, film: [Playing { item: tide(3, 1), position: 61.5, ready: true }] }
+        let l = Line { to: Server { address: "http://192.168.1.20:8666", key: "ab".repeat(32) }, asked: std.Set.new() }
+        // A short wait is usual.
+        assert !watch_film(mut s, mut l, true, false)
+        s.now = 107.0
+        assert watch_film(mut s, mut l, true, false)
+        take_look(mut s, mut l, false, false)
+        assert l.to.at() == "http://127.0.0.1:42001" && s.orders.is_empty()
+        take_look(mut s, mut l, true, true)
+        assert s.orders == [Order.Open { id: 3, from_ms: 61_500 }]
+    }
+}

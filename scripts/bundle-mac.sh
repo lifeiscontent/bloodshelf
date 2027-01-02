@@ -39,6 +39,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>${BLOODSHELF_BUILD_NUMBER:-1}</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.seriouslyseriousllc.bloodshelf</string><key>CFBundleURLSchemes</key><array><string>bloodshelf</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home, and on your TV.</string>
 <key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>

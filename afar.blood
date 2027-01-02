@@ -1,0 +1,101 @@
+/// The use of this server from a different home. The owner turns it on. Then the apps reach the server with its public
+/// key, and the router needs no changes. See `away/away.blood`.
+namespace bloodshelf
+
+priv const AFAR_ROUTE: u32 = 125
+priv const NEW_AFAR_ROUTE: u32 = 126
+priv const AFAR_PAUSE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
+priv const MAX_PLACE: u64 = 200
+
+/// True while the meeting place knows this server.
+pub shareable service Afar {
+    fn is_ready() -> bool
+    fn set_ready(ready: bool)
+}
+
+pub layer AfarLive: Afar {
+    let now: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn is_ready() -> bool { std.sync.Shared.with_mutex(now, { mut n => n }) }
+    fn set_ready(ready: bool) { std.sync.Shared.with_mutex(now, { mut n => n = ready }) }
+}
+
+/// What an app needs to find this server from a different home. All are empty when the owner did not turn it on.
+@derive(std.Json, Eq, Show)
+pub struct WayHere { pub key: str = "", pub place: str = "" }
+
+@derive(std.Json, Eq, Show)
+priv struct AfarNow { on: bool, ready: bool, key: str, place: str }
+
+/// An absent place does not change.
+@derive(std.Json)
+priv struct NewAfar { on: bool, place: Option<str> }
+
+priv fn place_now() -> str needs { sql.Db } fails { sql.Error } {
+    let own = stored_key("away_place")?
+    if own.is_empty() { bloodshelf_away.MEETING_PLACE } else { own }
+}
+
+/// A server without an owner lets each program on this computer in, and the connections from a different home come from
+/// this computer. Thus it needs an owner.
+pub fn way_here() -> WayHere needs { sql.Db } fails { sql.Error } {
+    if stored_key("away")?.is_empty() || !has_owner()? { return WayHere {} }
+    WayHere { key: stored_key("away_key")?, place: place_now()? }
+}
+
+priv fn answer_afar(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, Afar, crypto.Crypto } fails { sql.Error } {
+    if v.role != "owner" || v.device == 0 { return only_owner() }
+    if req.route_id() == NEW_AFAR_ROUTE {
+        let new = std.json.decode_bytes<NewAfar>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        if new.place is .Some(p) {
+            if !p.is_empty() && !p.starts_with("wss://") || p.len() > MAX_PLACE { return http.Response.error_json(409, "bad_place", "The address of the meeting place must start with wss://") }
+            store_key("away_place", p)?
+        }
+        // The key stays when the owner turns this off and on again. Thus the apps find the server as before.
+        if new.on && stored_key("away_seed")?.is_empty() {
+            let seed = bloodshelf_away.new_seed() catch { bloodshelf_away.Error { reason } => return http.Response.error_json(503, "no_key", "Cannot make a key: $reason.") }
+            store_key("away_seed", std.enc.hex_str(seed))?
+            store_key("away_key", bloodshelf_away.address_of(seed))?
+        }
+        store_key("away", if new.on { "on" } else { "" })?
+    }
+    http.Response.json(200, AfarNow { on: stored_key("away")?.len() > 0, ready: Afar.is_ready(), key: stored_key("away_key")?, place: place_now()? })
+}
+
+priv fn add_afar_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/away", AFAR_ROUTE)?
+    b.add(.Put, "/api/away", NEW_AFAR_ROUTE)?
+}
+
+/// Ends the connection when the owner turns it off or chooses a different meeting place, and when the server stops.
+priv layer Porter(place: str): bloodshelf_away.Steward needs { sql.Db, Afar, std.tasks.Tasks } {
+    fn stops() -> bool {
+        std.tasks.sleep(std.time.Duration { ns: 0 }) catch { std.tasks.Cancelled { .. } => return true }
+        let now: Option<WayHere> = try way_here()
+        // A catalogue that is busy for a moment changes nothing.
+        if now is .Some(w) { w.key.is_empty() || w.place != place } else { false }
+    }
+    fn report(ready: bool) { Afar.set_ready(ready) }
+}
+
+/// Lets the apps in a different home use the server at `port` while the owner wants it. The connections arrive without
+/// HTTPS, because they are encrypted already.
+priv fn keep_afar(port: u16) needs { bloodshelf_away.Sockets, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks, sql.Db, Afar, tls.Tls, crypto.Crypto, dtls.Dtls } {
+    let told = ""
+    loop {
+        let way: Option<WayHere> = try way_here()
+        let seed: Option<str> = try stored_key("away_seed")
+        if way is .Some(w) && w.key.len() > 0 && bloodshelf_away.key_of(seed ?? "") is .Some(s) {
+            provide { Porter(w.place) } {
+                bloodshelf_away.serve(bloodshelf_away.Meeting { seed: s, place: w.place.clone() }, port) catch {
+                    bloodshelf_away.Error { reason } => {
+                        // The same problem comes again and again while there is no internet.
+                        if reason != told { say("error: cannot let other homes connect: $reason") }
+                        told = reason
+                    }
+                }
+            }
+            Afar.set_ready(false)
+        }
+        std.tasks.sleep(AFAR_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+    }
+}

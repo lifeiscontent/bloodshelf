@@ -59,7 +59,7 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
 }
 
 /// Puts an answer of the server into the state. The result is true when the settings are different.
-pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost } {
+pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost, Bridge } {
     match move a {
         .Home { home } => {
             let back = come_back(mut s, mut l)
@@ -69,7 +69,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.pages.retain({ p => match p { .Details { id } | .Show { id } | .Match { id } => find_item(s.home, id).is_some(), _ => true } })
             let new = !s.loaded || back
             s.loaded = true
-            s.sign = Sign { address: l.to.address.clone() }
+            s.sign = Sign { address: shown_address(l.to) }
             if new {
                 l.ask(.People)
                 l.ask(.Music)
@@ -90,7 +90,8 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.has_pin = me.has_pin
             s.account.has_second = me.has_second
             if other { l.ask(.Downloads) }
-            return other
+            let new_way = learn_way(mut l, me.away, me.state)
+            return other || new_way
         },
         .Changed { id } => {
             s.me = id
@@ -117,6 +118,9 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Removed { list } => { s.account.removed = move list },
         .Keys { keys } => { s.account.keys = move keys },
+        .Looked { cross, found } => take_look(mut s, mut l, cross, found),
+        .Lost => { let _ = look_again(mut s, mut l) },
+        .Afar { now } => { s.account.afar = move now },
         .FoundWords { id, language, found, note } => take_found(mut s, id, language, move found, note),
         .GotWords { id, file, note } => take_got(mut s, id, file, note),
         .Limits { id, limits } => {
@@ -156,6 +160,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             }
             s.account.note = note_of(deed)
             s.account.code = move code
+            s.account.copied = false
             if deed is .Age { .. } || deed is .Discard { .. } || deed is .PutBack { .. } { l.ask(.Home) }
             if deed is .PutBack { .. } || deed is .Drop { .. } { l.ask(.Removed) }
             if deed is .Invite { guest, id } {
@@ -163,6 +168,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.pages.push(.Form { ask: .Invited })
             }
             if deed is .Keys { .. } { l.ask(.Keys); return false }
+            if deed is .Afar { .. } { l.ask(.Afar); l.ask(.People); return false }
             l.ask(.People)
             l.ask(.Devices)
         },
@@ -200,7 +206,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Closed { note, setup, second } => {
             if second {
                 // The password was correct. It stays, because the server wants it again with the code.
-                s.sign = Sign { open: true, closed: true, coded: true, address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move note }
+                s.sign = Sign { open: true, closed: true, coded: true, address: shown_address(l.to), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move note }
                 s.orders.push(.Focus)
                 return false
             }
@@ -209,7 +215,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             let way = if setup { Way.Setup } else if s.sign.way == .Setup { Way.SignIn } else { s.sign.way }
             // A new setup page asks for the code. The page of an open server does not.
             let coded = way == .Join || (way == .Setup && (s.sign.coded || note.is_empty()))
-            s.sign = Sign { open: true, closed: true, way, coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), note: move note }
+            s.sign = Sign { open: true, closed: true, way, coded, code: s.sign.code.clone(), address: shown_address(l.to), name: s.sign.name.clone(), note: move note }
         },
         .Picture { key, width, height, pixels } => {
             let image = if pixels.is_empty() { ui.ImageId.none() } else { album.add(pixels, width, height) }
@@ -284,6 +290,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if s.together.id == 0 { s.together = Together { note: "The server did not answer. Try again.", note_at: s.now } }
         },
         .Trouble { text } => {
+            if look_again(mut s, mut l) && !s.loaded { return false }
             if s.fixing.id != 0 {
                 s.fixing.busy = false
                 s.fixing.note = text.clone()
@@ -291,7 +298,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             if s.form.busy { s.form = Form { note: text.clone() } }
             // A library that is on the screen stays there while the server is away.
             if s.away { s.home_at = s.now + TRY_EVERY }
-            if !s.loaded && !go_away(mut s, mut l) { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
+            if !s.loaded && !go_away(mut s, mut l) { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: shown_address(l.to), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
         },
     }
     false
@@ -391,14 +398,29 @@ pub enum Rest { Nothing, KeepSettings, FocusField, Player }
 pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { ui.WindowHost } {
     match o {
         .Connect => {
-            let address = full_address(s.sign.address)
-            if address != l.to.address { l.to.cookie = "" }
+            let invited = read_invitation(s.sign.address)
+            if invited is .Some(i) {
+                s.afar.link = s.sign.address.clone()
+                s.sign.way = .Join
+                s.sign.coded = true
+                s.sign.code = i.code.clone()
+            }
+            let typed = s.sign.address.trim()
+            let address = if invited is .Some(i) { "$ONLY_KEY${i.way.key}" } else if typed == shown_address(l.to) { l.to.address.clone() } else { full_address(typed) }
+            if address != l.to.address {
+                // The proof and the second way belong to the other server.
+                l.to.cookie = ""
+                let way = if invited is .Some(i) { i.way.clone() } else { WayHere {} }
+                l.to.key = way.key.clone()
+                l.to.place = way.place.clone()
+                l.to.via = ""
+            }
             l.to.address = address
             let name = s.sign.name.trim().clone()
             let (way, code) = (s.sign.way, s.sign.code.clone())
             let password = s.sign.password.clone()
             restart(mut s, album, mut l)
-            if s.sign.closed && password.len() > 0 { l.ask(.Enter { way, code, name, password }) } else { l.ask(.Home) }
+            if s.sign.closed && password.len() > 0 { l.ask(.Enter { way, code, name, password }) } else if l.to.key.is_empty() || l.to.via.len() > 0 { l.ask(.Home) } else { look_now(mut s, mut l, false) }
             .Nothing
         },
         .Person { id } => {
@@ -414,14 +436,14 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             s.pages.clear()
             s.walls.clear()
             s.account = Account {}
-            s.sign = Sign { open: true, address: l.to.address.clone() }
+            s.sign = Sign { open: true, address: if l.to.address.starts_with(ONLY_KEY) { "" } else { l.to.address.clone() } }
             .KeepSettings
         },
         .Focus => .FocusField,
         .Account => {
             l.ask(.People)
             if s.account.state == "in" { l.ask(.Devices) }
-            if s.account.role == "owner" { l.ask(.Removed); l.ask(.Keys) }
+            if s.account.role == "owner" { l.ask(.Removed); l.ask(.Keys); l.ask(.Afar) }
             .Nothing
         },
         .Submit => {
@@ -523,18 +545,21 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             for d in move std.mem.replace(mut s.forgotten, []) { l.ask(.Forget { download: move d }) }
             .Player
         },
-        .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
+        .Copy | .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
         .Cast { .. } | .CastOff | .Level { .. } => .Nothing,
     }
 }
 
 /// What the app remembers of its server now.
-pub fn settings_of(s: State, l: Line) -> Settings { Settings { address: l.to.address.clone(), cookie: l.to.cookie.clone(), person: s.me, folder: s.own.folder.clone(), shared: s.own.shared } }
+pub fn settings_of(s: State, l: Line) -> Settings { Settings { address: l.to.address.clone(), key: l.to.key.clone(), place: l.to.place.clone(), cookie: l.to.cookie.clone(), person: s.me, folder: s.own.folder.clone(), shared: s.own.shared } }
 
 /// What the app remembers between two starts.
 @derive(std.Json, Eq, Show)
 pub struct Settings {
     pub address: str = "",
+    /// The second way to the server. See `afar.blood`.
+    pub key: str = "",
+    pub place: str = "",
     pub cookie: str = "",
     pub person: i64 = 0,
     /// The directory of the server inside the app. It is empty when the app uses a different server.

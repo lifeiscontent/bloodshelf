@@ -79,10 +79,10 @@ priv fn sign_lead(s: State, here: bool) -> str {
         if s.sign.busy { return "Bloodshelf looks at your videos. A large library can take some minutes." }
         return if s.own.folder.is_empty() { "Choose the folder with your media. This Mac plays it, and your other devices can too." } else { s.own.folder.clone() }
     }
-    if !s.sign.closed { return "Type the address that the server shows when it starts." }
+    if !s.sign.closed { return "Type the address that the server shows when it starts, or paste your invitation." }
     match s.sign.way {
         .Setup => if s.sign.coded { "The server shows a setup code when it starts. This account owns the server." } else { "This account owns the server. You can invite other people later." },
-        .Join => "Ask the owner of the server for the code.",
+        .Join => if s.afar.link.is_empty() { "Ask the owner of the server for the code." } else { "Choose the name and the password for your account." },
         .Device => "Take a device where you are signed in. Open You, choose \"Add a device\", and type this code.",
         .SignIn => if s.sign.coded { "Type the code from your authenticator app, or a recovery code." } else { "" },
     }
@@ -116,7 +116,7 @@ priv fn draw_sign(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 prose(mut v, "lead", lead, 14.5, QUIET)
             }
             if !s.sign.closed && !here {
-                label(mut v, "address-label", "Address")
+                label(mut v, "address-label", "Address or invitation")
                 v.field("address", "For example 192.168.1.20", s.sign.address, ui.FieldSpec { h: .Fixed { pt: 44.0 }, style: v.style(field_style(s.sign.address)) }, { move text => .Address { text } })
                 v.on_key(.Enter, ui.Mods {}, .Connect)
             }

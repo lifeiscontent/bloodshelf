@@ -228,12 +228,12 @@ pub fn pass_address(to: Server, home: str, place: str, now: i64) -> str {
     let secret = if parts.len() == 2 { parts[1].clone() } else { "" }
     let until = now + PASS_TIME
     let proof = std.crypto.hmac_sha256(std.crypto.sha256(std.bytes.of_str(secret)), std.bytes.of_str("pass $until $place"))
-    "${seen_address(to.address, home)}/pass/$until-${std.enc.hex_str(proof)}/$place"
+    "${seen_address(to.at(), home)}/pass/$until-${std.enc.hex_str(proof)}/$place"
 }
 
 /// The address that a player of Apple opens. That player can give it to a TV with AirPlay, and the TV has no cookie.
 pub fn player_address(s: State, to: Server, place: str) -> str needs { Caster } {
-    let plain = "${to.address}/$place/film.m3u8"
+    let plain = "${to.at()}/$place/film.m3u8"
     if to.cookie.is_empty() { return plain }
     // A server that only this computer can use has no address for others.
     let shared = s.own.folder.len() > 0 && s.own.shared
@@ -248,6 +248,7 @@ priv fn seen_address(address: str, home: str) -> str {
 
 /// The reason why a TV cannot get a video from this server, or an empty text.
 priv fn cast_trouble(s: State, to: Server) -> str {
+    if to.via.len() > 0 { return "You are not at home, and a TV can play only from a server in the same home." }
     if to.cookie.is_empty() { return "Each device in the home could use this server. Add a password for you first, then a TV can play from it." }
     if s.own.able && s.own.folder.len() > 0 && !s.own.shared { return "Only this Mac can use this server now. Choose “Let them watch” on your page first." }
     ""

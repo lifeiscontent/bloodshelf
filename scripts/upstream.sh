@@ -24,7 +24,16 @@ anomalyco/blood-web 174 Our issue 14: add films in the web app.
 anomalyco/blood-web 186 Our issue 15: ask the browser what it can play.
 anomalyco/blood-web 187 Our issue 16: media keys in the web app.
 anomalyco/blood-web 188 Our issue 16: AirPlay and Cast in the web app.
-anomalyco/blood-p2p 41 Our issue 19: speed over a long distance. Update the pinned version.
-anomalyco/blood-p2p 42 Our issue 19: update the pinned version.
+anomalyco/blood 15259 Write the age rule of `library.blood` with BETWEEN, if that is simpler.
+anomalyco/blood 15260 Remove our `blood_ui_font` from `ios/phone.m`.
+8bury/remux.blood 1 Use `Track.turn` in place of our own code in `turn.blood`.
 LIST
+# The next version of Blood has the packages `crypto` and `dtls` that blood-p2p needs.
+newest=$(gh api repos/anomalyco/blood/git/matching-refs/tags/v --jq '[.[].ref | ltrimstr("refs/tags/v") | split(".") | map(tonumber? // 0)] | max | map(tostring) | join(".")')
+if [ "$newest" = 0.0.30 ]; then
+    echo "waits  the next version of Blood"
+else
+    echo "READY  Blood $newest: use its own crypto and dtls, and pin blood-web to anomalyco again."
+    ready=1
+fi
 exit $ready

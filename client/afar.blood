@@ -1,0 +1,333 @@
+/// The way to the server from a different home. The app asks the server at its address first. When it is not there, the
+/// app opens a port on this device that leads to the server with the public key. See `away/away.blood`.
+namespace bloodshelf_client
+
+/// What the apps for a computer and for a phone do to open that port.
+pub service Bridge {
+    /// Opens a port for the server with this public key, and closes the last one. The result is the port.
+    fn open(key: str, place: str) -> u16
+    fn close()
+}
+
+/// The app does not open a second way, for example in a test.
+pub layer NoBridge: Bridge {
+    fn open(_key: str, _place: str) -> u16 { 0 }
+    fn close() {}
+}
+
+/// What the server tells a person who is signed in. All are empty when the owner did not turn it on.
+@derive(std.Json, Eq, Show)
+pub struct WayHere { pub key: str = "", pub place: str = "" }
+
+/// The use from a different home, for the page of the owner. `ready` is true when the meeting place knows the server.
+@derive(std.Json, Eq, Show)
+pub struct AfarNow { pub on: bool = false, pub ready: bool = false, pub key: str = "", pub place: str = "" }
+
+@derive(std.Json, Eq, Show)
+priv struct NewAfar { on: bool }
+
+/// The search for the way.
+pub struct Afar {
+    /// The app asks now.
+    pub looking: bool = false,
+    /// The time of the next question, and the time when the app last ran.
+    pub look_at: f64 = 0.0,
+    pub seen: f64 = 0.0,
+    /// The time of the next question if the meeting place knows the server of the owner.
+    pub ready_at: f64 = 0.0,
+    /// The time when the player stopped without a wish of the person. 0 is a player that goes.
+    pub stuck_at: f64 = 0.0,
+    /// The place of the song that plays, and the time when the app saw it first.
+    pub heard: f64 = 0.0,
+    pub heard_at: f64 = 0.0,
+    /// The app looks for the server for the player.
+    pub rescue: bool = false,
+    pub rescued_at: f64 = -1000.0,
+    /// What plays, and the way that its player uses.
+    pub plays: str = "",
+    pub old_way: str = "",
+    /// The time when the player started again.
+    pub again_at: f64 = -1000.0,
+    /// The player does not go on without help, but it had the film before.
+    pub broken: bool = false,
+    /// The invitation that the person opened.
+    pub link: str = "",
+}
+
+/// The address of a server that the app knows only by its key.
+priv const ONLY_KEY: str = "bloodshelf:"
+priv const LINK: str = "bloodshelf://join?"
+/// A server in the home answers in this time.
+priv const NEAR_MS: u64 = 1500
+/// The connection to a different home needs more.
+priv const FAR_MS: u64 = 12_000
+/// The port opens a moment after the app asked for it.
+priv const OPENINGS: u64 = 30
+/// The app looks for the server in the home again after this time, and after it slept.
+priv const NEAR_EVERY: f64 = 60.0
+priv const READY_EVERY: f64 = 2.0
+priv const SLEPT: f64 = 20.0
+priv const LOOK_PAUSE: f64 = 10.0
+/// A player that waits longer than this can have a server that is not there any more.
+priv const STUCK_FOR: f64 = 6.0
+/// The player needs this time to start again.
+priv const AGAIN_FOR: f64 = 4.0
+priv const RESCUE_EVERY: f64 = 20.0
+
+/// Where the app finds the server now.
+pub fn Server.at(to: Server) -> str { if to.via.is_empty() { to.address.clone() } else { to.via.clone() } }
+
+/// The name of the server for a person.
+pub fn shown_address(to: Server) -> str { if to.address.starts_with(ONLY_KEY) { "Your server" } else { to.address.clone() } }
+
+/// An invitation for an app in a different home: the key of the server, its meeting place and a code.
+pub fn invitation_link(way: AfarNow, code: str) -> str {
+    let out = "${LINK}at=${way.key}&code=${code.replace(" ", "")}"
+    if way.place.len() > 0 {
+        out.push("&place=")
+        std.url.encode_component(mut out, way.place)
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct Invitation { pub way: WayHere, pub code: str }
+
+/// Reads an invitation. People also paste the words around it.
+pub fn read_invitation(text: str) -> Option<Invitation> {
+    let from: Option<u64> = try text.find(LINK)
+    let .Some(at) = from else { return .None }
+    let out = Invitation { way: WayHere {}, code: "" }
+    let words = text[at + LINK.len()..].clone().replace("\n", " ").split(" ")
+    for part in words[0].split("&") {
+        let pair = part.split("=")
+        if pair.len() != 2 { continue }
+        match pair[0] {
+            "at" => { out.way.key = pair[1].clone() },
+            "code" => { out.code = pair[1].clone() },
+            "place" => {
+                let place = ""
+                let read: Option<()> = try std.url.decode_segment(pair[1], mut place)
+                if read.is_some() && place.starts_with("wss://") { out.way.place = move place }
+            },
+            _ => {},
+        }
+    }
+    if out.way.key.len() == 64 && !std.bytes.of_str(out.way.key).any({ c => !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') }) { .Some(out) } else { .None }
+}
+
+/// The person opened the link of an invitation in a different app.
+pub fn open_link(mut s: State, l: Line, link: str) {
+    let .Some(i) = read_invitation(link) else { return }
+    // A person who opens the link again is at the correct place already.
+    if !s.sign.open && (i.way.key == l.to.key || i.way.key == s.account.afar.key) { return }
+    s.afar.link = link.clone()
+    if s.sign.open { follow_link(mut s) } else { open_form(mut s, .Move) }
+}
+
+priv fn follow_link(mut s: State) {
+    // The name and the password in the fields belong to the other server.
+    s.sign = Sign { open: true, busy: true, address: s.afar.link.clone() }
+    s.own.elsewhere = true
+    s.pages.clear()
+    s.orders.push(.Connect)
+}
+
+test "an invitation comes back from its link, also with words around it" {
+    let key = "0123456789abcdef".repeat(4)
+    let way = AfarNow { key: key.clone(), place: "wss://meet.example.com/ws?a=1" }
+    let link = invitation_link(way, "K7QF-29XM-T4B0")
+    assert read_invitation("Open this: $link\nSee you") == .Some(Invitation { way: WayHere { key: key.clone(), place: way.place.clone() }, code: "K7QF-29XM-T4B0" })
+    assert read_invitation("192.168.1.20").is_none()
+    assert read_invitation("${LINK}at=12&code=1").is_none()
+    // A meeting place without encryption is a mistake, or worse.
+    assert (read_invitation("${LINK}at=$key&code=1&place=ws%3A%2F%2Fx") is .Some(i)) && i.way.place.is_empty()
+}
+
+/// Asks if the server answers at its address, or through the port. It sends no secrets, because a different server can
+/// have the same address in a different home.
+priv fn look_for(to: Server, cross: bool) -> bool needs { http.Client, std.sys.Clock } {
+    let at = if cross { to.via.clone() } else { to.address.clone() }
+    if at.is_empty() || at.starts_with(ONLY_KEY) { return false }
+    for _ in 0..(if cross { OPENINGS } else { 1 }) {
+        let from = std.sys.Clock.now()
+        let got: Option<Me> = try { http.Client.execute(http.ClientRequest.get("$at/api/me").with_timeout(http.ClientTimeout { total_ms: if cross { FAR_MS } else { NEAR_MS } }))?.filter_status_ok()?.json<Me>()? }
+        if got is .Some(me) { return me.mark.is_empty() || me.mark == mark_of(to.key) }
+        // The port was open, thus the server had its time.
+        if std.sys.Clock.now() - from > 1_000_000_000 { return false }
+        if cross { std.sys.Clock.sleep(std.time.millis(150)) }
+    }
+    false
+}
+
+/// The same as in `away/away.blood`.
+priv fn mark_of(key: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("bloodshelf $key")))[0..16].clone() }
+
+priv fn look_now(mut s: State, mut l: Line, cross: bool) {
+    s.afar.looking = true
+    s.afar.look_at = s.now + LOOK_PAUSE
+    l.ask(.Look { cross })
+}
+
+/// Asks the first questions. An app that knows a second way first finds out which one is open.
+pub fn begin(mut s: State, mut l: Line) {
+    l.ask(.Downloads)
+    if l.to.key.is_empty() { l.ask(.Home) } else { look_now(mut s, mut l, false) }
+}
+
+/// The server did not answer. The result is true when the app tries the second way.
+priv fn look_again(mut s: State, mut l: Line) -> bool {
+    if l.to.key.is_empty() { return false }
+    if s.afar.looking { return true }
+    if s.now < s.afar.look_at { return false }
+    look_now(mut s, mut l, false)
+    true
+}
+
+priv fn take_look(mut s: State, mut l: Line, cross: bool, found: bool) needs { Bridge } {
+    s.afar.looking = false
+    if !cross && found {
+        if l.to.via.len() > 0 { Bridge.close(); l.to.via = "" }
+        fill_gaps(mut s, mut l)
+        l.ask(.Home)
+        end_rescue(mut s, l)
+        return
+    }
+    if !cross {
+        // The second way is open already.
+        if l.to.via.len() > 0 && s.afar.rescue { look_now(mut s, mut l, true); return }
+        if l.to.via.len() > 0 { s.afar.look_at = s.now + NEAR_EVERY; return }
+        let port = Bridge.open(l.to.key, l.to.place)
+        if port == 0 { no_server(mut s, mut l); return }
+        l.to.via = "http://127.0.0.1:$port"
+        // The downloads can start immediately.
+        let _ = go_away(mut s, mut l)
+        look_now(mut s, mut l, true)
+        return
+    }
+    if found {
+        s.afar.look_at = s.now + NEAR_EVERY
+        fill_gaps(mut s, mut l)
+        l.ask(.Home)
+        end_rescue(mut s, l)
+        return
+    }
+    Bridge.close()
+    l.to.via = ""
+    no_server(mut s, mut l)
+}
+
+/// Helps a film when the device goes to a different home, or comes back. `stuck` is a player that waits, and `failed` one
+/// that gave up. Call it often. The result is true while the app looks for the server, thus nothing is wrong yet.
+pub fn watch_film(mut s: State, mut l: Line, stuck: bool, failed: bool) -> bool {
+    if l.to.key.is_empty() || s.film.is_empty() || is_casting(s) || local_film(s, s.film[0].item.id).is_some() { return false }
+    note_player(mut s, l)
+    if s.afar.rescue || s.now - s.afar.again_at < AGAIN_FOR { return true }
+    if !stuck && !failed { s.afar.stuck_at = 0.0; return false }
+    if s.afar.stuck_at == 0.0 { s.afar.stuck_at = s.now }
+    if !failed && s.now - s.afar.stuck_at < STUCK_FOR { return false }
+    start_rescue(mut s, mut l, failed && s.film[0].ready)
+}
+
+/// Keeps the way of a player that is new.
+priv fn note_player(mut s: State, l: Line) {
+    let plays = if s.film.len() > 0 { "film ${s.film[0].item.id} ${s.film[0].channel}" } else if s.ear.len() > 0 && !s.ear[0].cold { "music" } else { "" }
+    if plays == s.afar.plays { return }
+    s.afar.plays = plays
+    s.afar.old_way = l.to.at()
+}
+
+/// The same for the music. A song that plays moves.
+priv fn watch_song(mut s: State, mut l: Line) {
+    if s.ear.is_empty() || s.ear[0].cold || s.film.len() > 0 || is_casting(s) || s.afar.rescue { return }
+    let lost = s.ear[0].trouble.len() > 0
+    if !s.ear[0].playing && !lost || s.ear[0].position != s.afar.heard { s.afar.heard = s.ear[0].position; s.afar.heard_at = s.now }
+    if lost || s.now - s.afar.heard_at > STUCK_FOR { let _ = start_rescue(mut s, mut l, false) }
+}
+
+priv fn start_rescue(mut s: State, mut l: Line, broken: bool) -> bool {
+    if s.now - s.afar.rescued_at < RESCUE_EVERY { return false }
+    s.afar.rescue = true
+    s.afar.rescued_at = s.now
+    s.afar.broken = broken
+    if !s.afar.looking { look_now(mut s, mut l, false) }
+    true
+}
+
+/// The player starts again at the same place when the server has a different address now.
+priv fn end_rescue(mut s: State, l: Line) {
+    if !s.afar.rescue { return }
+    s.afar.rescue = false
+    s.afar.stuck_at = 0.0
+    if !s.afar.broken && l.to.at() == s.afar.old_way { return }
+    s.afar.again_at = s.now
+    s.afar.old_way = l.to.at()
+    if s.film.len() > 0 {
+        s.film[0].trouble = ""
+        s.orders.push(if s.film[0].channel != 0 { Order.OpenAir { id: s.film[0].channel } } else { Order.Open { id: s.film[0].item.id, from_ms: (s.film[0].position * 1000.0).to_i64() } })
+    } else if s.ear.len() > 0 {
+        s.ear[0].trouble = ""
+        s.ear[0].playing = true
+        s.afar.heard_at = s.now
+        s.orders.push(.Hear)
+        s.orders.push(.HearAt { seconds: s.ear[0].position })
+    }
+}
+
+priv fn no_server(mut s: State, mut l: Line) {
+    s.afar.rescue = false
+    s.afar.look_at = s.now + LOOK_PAUSE
+    if s.away { s.home_at = s.now + LOOK_PAUSE; return }
+    if !s.loaded && !go_away(mut s, mut l) { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: shown_address(l.to), name: s.sign.name.clone(), password: s.sign.password.clone(), note: "${shown_address(l.to)} does not answer, and the app cannot reach it over the internet. Make sure that it runs, then try again." } }
+}
+
+/// The row on the page of the owner.
+priv fn afar_row(now: AfarNow) -> Row {
+    Row {
+        name: "Watch from a different home",
+        facts: if !now.on { "Off. Your devices can use this server only in your home." } else if now.ready { "On. Your devices find this server from each place with internet." } else { "On. The server connects to its meeting place now." },
+        all: [Button { text: if now.on { "Turn off" } else { "Turn on" }, msg: if now.on { .NoAfar } else { .Ask { ask: .Afar } } }],
+    }
+}
+
+/// The app asks again for the pictures that it did not get.
+priv fn fill_gaps(mut s: State, mut l: Line) {
+    for key in s.pictures.keys() {
+        let found: Option<Loaded> = try s.pictures.get(key)
+        if found is .Some(p) && p.image.is_none() { let _ = s.pictures.remove(key) }
+    }
+    l.asked = std.Set.new()
+    for key in s.pictures.keys() { let _ = l.asked.insert(key.clone()) }
+}
+
+/// Looks for the server in the home again from time to time, because that way is shorter. A phone that slept can be in a
+/// different home. Call it often.
+pub fn watch_way(mut s: State, mut l: Line) {
+    let slept = s.afar.seen > 0.0 && s.now - s.afar.seen > SLEPT
+    s.afar.seen = s.now
+    let on_page = s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Account
+    if on_page && s.account.afar.on && !s.account.afar.ready && s.now >= s.afar.ready_at {
+        s.afar.ready_at = s.now + READY_EVERY
+        l.ask(.Afar)
+    }
+    if l.to.key.is_empty() || s.sign.open { return }
+    note_player(mut s, l)
+    watch_song(mut s, mut l)
+    if s.afar.looking { return }
+    // A film or a song that plays keeps its way.
+    let plays = s.film.len() > 0 || s.ear.len() > 0
+    if l.to.via.is_empty() { if slept { look_now(mut s, mut l, false) } }
+    else if !plays && s.now >= s.afar.look_at && !l.to.address.starts_with(ONLY_KEY) { look_now(mut s, mut l, false) }
+}
+
+/// Keeps what the server told about its second way. The result is true when it is new.
+priv fn learn_way(mut l: Line, way: WayHere, state: str) -> bool {
+    // A server on this device is never in a different home.
+    if l.to.address.contains("//localhost") { return false }
+    if state != "in" || way.key == l.to.key && way.place == l.to.place { return false }
+    // The address of a server can be only its key.
+    if way.key.is_empty() && l.to.address.starts_with(ONLY_KEY) { return false }
+    l.to.key = way.key.clone()
+    l.to.place = way.place.clone()
+    true
+}

@@ -1,0 +1,37 @@
+/// Keeps the connection to a server in a different home, in a thread of `phone.m`.
+namespace bloodshelf_ios
+
+priv layer PhoneBridge: bloodshelf_client.Bridge needs { Phone } {
+    fn open(key: str, place: str) -> u16 { Phone.bridge(std.bytes.of_str(key), std.bytes.of_str(place)).to_u16() }
+    fn close() { let _ = Phone.bridge([], []) }
+}
+
+/// What the thread asks `phone.m`.
+shareable extern service Bridges {
+    /// The number of the connection that the app wants now.
+    fn now() -> u64 = "media_phone_bridge_now"
+}
+
+/// Ends a connection when the app wants a different one.
+priv layer Follows(number: u64): bloodshelf_away.Steward needs { Bridges } {
+    fn stops() -> bool { Bridges.now() != number }
+    fn report(_ready: bool) {}
+}
+
+/// Opens `port` on this device for the server with this key. It comes back when the app wants a different connection, or
+/// when the connection cannot start. `roots` has the certificates to trust, because the phone has no file with them.
+@export("media_bridge")
+pub fn bridge(number: u64, port: u32, key: [u8], place: [u8], roots: [u8]) {
+    let name: Option<str> = try std.text.from_utf8(key.to_vec())
+    let at: Option<str> = try std.text.from_utf8(place.to_vec())
+    provide { std.sys.Host, Bridges, bloodshelf_away.Sockets, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live } {
+        let seed: Option<[u8; 32]> = try bloodshelf_away.new_seed()
+        if bloodshelf_away.key_of(name ?? "") is .Some(server) && seed is .Some(own) {
+            provide { Follows(number) } {
+                let meeting = bloodshelf_away.Meeting { seed: own, place: if (at ?? "").is_empty() { bloodshelf_away.MEETING_PLACE } else { at ?? "" }, roots: .Some(roots.to_vec()) }
+                // The app tells the person when the server does not answer.
+                bloodshelf_away.reach(meeting, server, port.to_u16()) catch { bloodshelf_away.Error { .. } => () }
+            }
+        }
+    }
+}
