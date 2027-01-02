@@ -1,0 +1,23 @@
+namespace bloodshelf_client
+
+priv fn lantern() -> Item {
+    Item { id: 7, title: "Lantern", year: .None, season: .None, episode: .None, duration_ms: 100_000, height: 0, position_ms: 0, resume_ms: 0, finished: false, episode_name: "", episode_plot: "", genres: "", collection: "", rating: 0.0 }
+}
+
+test "the media keys control what the panel of the system shows" {
+    let s = State { now: 100.0 }
+    assert panel_of(s).is_none() && press(s, .Toggle).is_none()
+    let song = Song { id: 3, title: "Copper", artist: "", disc: 1, track: 1, duration_ms: 200_000 }
+    s.ear = [Listening { tunes: [Tune { song, record: 2, album: "Harbour", artist: "Ada" }], position: 50.0 }]
+    let .Some(heard) = panel_of(s) else { assert false; return }
+    assert heard.title == "Copper" && heard.under == "Ada" && heard.album == "Harbour" && heard.length == 200.0
+    assert press(s, .Play).is_none() && press(s, .Pause) == .Some(.Hush) && press(s, .Next) == .Some(.Skip { by: 1 })
+    assert press(s, .Place { seconds: 100.0 }) == .Some(.Turn { part: 0.5 })
+    // The film comes before the music.
+    s.film = [Playing { item: lantern(), position: 20.0, length: 100.0 }]
+    let .Some(seen) = panel_of(s) else { assert false; return }
+    assert seen.title == "Lantern" && press(s, .Next) == .Some(.Jump { by: 30.0 }) && press(s, .Place { seconds: 25.0 }) == .Some(.Seek { part: 0.25 })
+    // The clock of the system moves by itself. A jump and a pause need a new text.
+    assert !panel_moved(seen, Panel { position: 24.0, ..seen.clone() }, 4.0)
+    assert panel_moved(seen, Panel { position: 54.0, ..seen.clone() }, 4.0) && panel_moved(seen, Panel { playing: false, ..seen.clone() }, 0.0)
+}

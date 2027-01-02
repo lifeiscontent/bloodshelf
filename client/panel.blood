@@ -1,0 +1,80 @@
+/// What the system shows about the media that plays, and what its media keys do.
+namespace bloodshelf_client
+
+@derive(Copy, Eq, Show)
+pub enum PanelKind { Film, Channel, Song }
+
+/// The panel of the system. `picture` is the place of the picture on the server.
+@derive(Eq, Show)
+pub struct Panel {
+    pub kind: PanelKind,
+    pub id: i64,
+    pub title: str,
+    pub under: str,
+    pub album: str = "",
+    pub picture: str,
+    /// The picture for a film without a poster.
+    pub spare: str = "",
+    /// In seconds. A channel has no length.
+    pub length: f64 = 0.0,
+    pub position: f64 = 0.0,
+    pub playing: bool,
+}
+
+/// A media key, or a button of the panel.
+@derive(Copy, Eq, Show)
+pub enum Press { Play, Pause, Toggle, Next, Before, Forward, Back, Place { seconds: f64 } }
+
+/// What plays now. A film comes before the music, because the music stops for it.
+pub fn panel_of(s: State) -> Option<Panel> {
+    if s.film.len() > 0 {
+        let f = s.film[0]
+        let i = f.item
+        if f.trouble.len() > 0 { return .None }
+        if f.channel != 0 {
+            let program = program_at(s, f.channel, s.now.to_i64())
+            return .Some(Panel { kind: .Channel, id: f.channel, title: if program is .Some(p) { p.title.clone() } else { i.title.clone() }, under: i.title.clone(), picture: "", playing: f.playing })
+        }
+        let episode = i.season.is_some()
+        return .Some(Panel {
+            kind: .Film, id: i.id, title: if episode { title_of(i) } else { i.title.clone() }, under: if episode { "${i.title}, ${place_of(i)}" } else { "" },
+            picture: if episode { still_key(i.id) } else { poster_key(i.id) }, spare: still_key(i.id), length: if f.length > 0.0 { f.length } else { i.duration_ms.to_f64() / 1000.0 }, position: f.position, playing: f.playing,
+        })
+    }
+    let .Some(t) = tune_now(s) else { return .None }
+    if s.ear[0].trouble.len() > 0 { return .None }
+    .Some(Panel {
+        kind: .Song, id: t.song.id, title: t.song.title.clone(), under: t.artist.clone(), album: t.album.clone(), picture: large_cover_key(t.record),
+        length: tune_length(t), position: s.ear[0].position, playing: s.ear[0].playing,
+    })
+}
+
+/// The panel moves its own clock while the media plays. Thus it needs a new text only when something else changed.
+/// `since` is the time after `old` in seconds.
+pub fn panel_moved(old: Panel, new: Panel, since: f64) -> bool {
+    let place = old.position + (if old.playing { since } else { 0.0 })
+    let same = Panel { position: old.position, ..new.clone() }
+    same != old || new.kind != .Channel && std.f64.abs(new.position - place) > 1.0
+}
+
+/// What the app does for a key. The result is `None` when the key has no use now.
+pub fn press(s: State, p: Press) -> Option<Msg> {
+    let .Some(now) = panel_of(s) else { return .None }
+    let song = now.kind == .Song
+    match p {
+        .Play if now.playing => .None,
+        .Pause if !now.playing => .None,
+        .Play | .Pause | .Toggle => .Some(if song { .Hush } else { .Toggle }),
+        .Next | .Before => {
+            let by: i64 = if p == .Next { 1 } else { -1 }
+            match now.kind { .Song => .Some(.Skip { by }), .Channel => .Some(.Zap { by }), .Film => .Some(.Jump { by: if by > 0 { 30.0 } else { -10.0 } }) }
+        },
+        .Forward => if now.kind == .Film { .Some(.Jump { by: 30.0 }) } else { .None },
+        .Back => if now.kind == .Film { .Some(.Jump { by: -10.0 }) } else { .None },
+        .Place { seconds } => {
+            if now.length <= 0.0 { return .None }
+            let part = std.f64.clamp(seconds / now.length, 0.0, 1.0).to_f32()
+            .Some(if song { .Turn { part } } else { .Seek { part } })
+        },
+    }
+}

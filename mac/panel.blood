@@ -1,0 +1,34 @@
+/// Shows the media that plays in the panel of macOS, and gets the media keys.
+namespace bloodshelf_mac
+
+/// What the panel shows, and since when.
+priv struct Shown { panel: Option<bloodshelf_client.Panel> = .None, at: f64 = 0.0 }
+
+/// Separates the parts of the text for `panel.m`.
+priv const PART: str = "\u{1f}"
+
+/// Brings the panel up to date. The address and the proof come first, thus a title cannot change them.
+priv fn show_panel(mut shown: Shown, s: bloodshelf_client.State, to: bloodshelf_client.Server) needs { Av } {
+    let .Some(p) = bloodshelf_client.panel_of(s) else {
+        if shown.panel.is_some() { Av.hide_panel(); shown.panel = .None }
+        return
+    }
+    if shown.panel is .Some(old) && !bloodshelf_client.panel_moved(old, p, s.now - shown.at) { return }
+    let picture = if p.picture.is_empty() { "" } else { "${to.at()}${p.picture}" }
+    let spare = if p.spare.is_empty() { "" } else { "${to.at()}${p.spare}" }
+    let text = "$picture$PART$spare$PART${to.cookie}$PART${p.title}$PART${p.under}$PART${p.album}"
+    let kind: i64 = match p.kind { .Film => 0, .Channel => 1, .Song => 2 }
+    Av.show_panel(std.bytes.of_str(text), kind, p.length, p.position, p.playing)
+    shown.at = s.now
+    shown.panel = .Some(move p)
+}
+
+/// The next key that the person pressed.
+priv fn next_press() -> Option<bloodshelf_client.Press> needs { Av } {
+    let place = 0.0
+    match Av.next_press(mut place) {
+        1 => .Some(.Play), 2 => .Some(.Pause), 3 => .Some(.Toggle), 4 => .Some(.Next), 5 => .Some(.Before), 6 => .Some(.Forward), 7 => .Some(.Back),
+        8 => .Some(.Place { seconds: place }),
+        _ => .None,
+    }
+}

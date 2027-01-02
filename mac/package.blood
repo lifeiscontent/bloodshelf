@@ -30,9 +30,9 @@ Package {
             "play", "pause", "rate", "setRate:", "timeControlStatus", "isPlaybackLikelyToKeepUp", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:", "seekableTimeRanges", "CMTimeRangeValue", "currentDate", "timeIntervalSince1970",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
             "dictionary", "VTPixelRotationSessionCreate", "VTSessionSetProperty", "VTPixelRotationSessionRotateImage", "VTPixelRotationSessionInvalidate", "CFRelease", "CVPixelBufferCreate", "CVBufferPropagateAttachments",
-            "media_air_show", "media_air_hide", "media_air_plays", "media_links_start", "media_links_next",
+            "media_air_show", "media_air_hide", "media_air_plays", "media_links_start", "media_links_next", "media_panel_show", "media_panel_hide", "media_panel_next",
             "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
         ]
-        macos: Link { c_sources: ["air.m", "links.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AVKit", "AppKit", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
+        macos: Link { c_sources: ["air.m", "links.m", "panel.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AVKit", "AppKit", "MediaPlayer", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
     }
 }

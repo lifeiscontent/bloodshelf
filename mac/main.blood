@@ -136,6 +136,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     // The sound that the player must change to, or a negative number.
     let sound: i64 = -1
     let shown_note = ""
+    let panel = Shown {}
     let traced = 0.0
     let aired = 0.0
     let step: u64 = 0
@@ -192,6 +193,14 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
         if size > 0 {
             bloodshelf_client.open_link(mut s, l, std.text.from_utf8_lossy(link[0..size]))
             w.invalidate()
+        }
+        // A test must not take the media keys from the person.
+        if !hidden {
+            show_panel(mut panel, s, l.to)
+            if next_press() is .Some(key) && bloodshelf_client.press(s, key) is .Some(m) {
+                let _ = bloodshelf_client.on(mut s, m, ui.Cmds.new<bloodshelf_client.Msg>())
+                w.invalidate()
+            }
         }
         bloodshelf_client.watch_way(mut s, mut l)
         bloodshelf_client.look(mut s, mut w)
@@ -397,6 +406,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     bloodshelf_client.save(mut s, mut l)
     bloodshelf_client.part(mut s, mut l)
     l.send(asks)
+    if panel.panel.is_some() { Av.hide_panel() }
     Vec.drain_with(move own) { move o => o.stop() }
     Vec.drain_with(move film) { move f => f.close() }
     Vec.drain_with(move songs) { move f => f.close() }
