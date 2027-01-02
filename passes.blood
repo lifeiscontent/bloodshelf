@@ -1,0 +1,63 @@
+/// A TV gets a film from the server by itself, and it cannot send the cookie of a person. Thus its address has a pass.
+/// An app makes the pass with the secret of its device. It opens one thing for some hours, and it stops when the device
+/// signs out. `pass_address` in `client/casting.blood` makes the same text.
+namespace bloodshelf
+
+/// The number of a route with a pass is this much more than the number of the same route without one.
+priv const PASS_ROUTES: u32 = 2000
+/// The clock of an app can be wrong by some hours.
+priv const MOST_PASS_SECONDS: i64 = 86_400
+
+@derive(sql.Row)
+priv struct Holder { device: i64, account: i64, person: i64, role: str, token: Vec<u8> }
+
+priv fn add_pass_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let film: [(str, u32); 8] = [
+        ("", 2), ("/card", 43), ("/film.m3u8", 20), ("/subtitles/{track}", 8), ("/subtitles/{track}/list.m3u8", 21), ("/picture/{part}", 14),
+        ("/converted/{lines}/{part}", 25), ("/sound/{track}/{part}", 15),
+    ]
+    for (rest, route) in film { b.add(.Get, "/pass/{pass}/media/{id}$rest", PASS_ROUTES + route)? }
+    b.add(.Get, "/pass/{pass}/media/{id}/aac/{track}/{part}", PASS_ROUTES + 16)?
+    b.add(.Get, "/pass/{pass}/live/{id}/film.m3u8", PASS_ROUTES + LIVE_ROUTE)?
+    b.add(.Get, "/pass/{pass}/live/{id}/picture/{part}", PASS_ROUTES + LIVE_PICTURE_ROUTE)?
+    b.add(.Get, "/pass/{pass}/live/{id}/converted/{lines}/{part}", PASS_ROUTES + LIVE_CONVERTED_ROUTE)?
+    b.add(.Get, "/pass/{pass}/live/{id}/sound/{track}/{part}", PASS_ROUTES + LIVE_SOUND_ROUTE)?
+    b.add(.Get, "/pass/{pass}/live/{id}/aac/{track}/{part}", PASS_ROUTES + LIVE_AAC_ROUTE)?
+    b.add(.Get, "/pass/{pass}/music/{id}", PASS_ROUTES + SONG_ROUTE)?
+    b.add(.Get, "/pass/{pass}/music/{id}/cover", PASS_ROUTES + COVER_ROUTE)?
+    b.add(.Get, "/pass/{pass}/music/{id}/aac/{part}", PASS_ROUTES + SONG_PART_ROUTE)?
+}
+
+/// The key is the stored hash of the secret of the device, thus the server keeps nothing more.
+priv fn pass_proof(key: Vec<u8>, until: i64, place: str) -> str { std.enc.hex_str(std.crypto.hmac_sha256(key, std.bytes.of_str("pass $until $place"))) }
+
+/// Finds whose pass this is. `place` is the thing that the request asks for, such as `media/3`.
+priv fn pass_holder(pass: str, place: str) -> Option<Visitor> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let parts = pass.split("-")
+    if parts.len() != 2 { return .None }
+    let end: Option<i64> = try std.num.parse_i64(parts[0])
+    let .Some(until) = end else { return .None }
+    let now = now_seconds()
+    if until < now || until > now + MOST_PASS_SECONDS { return .None }
+    for h in sql"SELECT d.id AS device, d.account, d.person, p.role, d.token FROM devices d JOIN people p ON p.id = d.person WHERE d.seen_at > ${now - IDLE_SECONDS} ORDER BY d.seen_at DESC".query_as<Holder>()? {
+        if !std.crypto.ct_eq(std.bytes.of_str(pass_proof(h.token, until, place)), std.bytes.of_str(parts[1])) { continue }
+        return .Some(Visitor { device: h.device, account: h.account, person: h.person, role: h.role.clone() })
+    }
+    .None
+}
+
+/// Reads the pass, and then makes the request equal to one without a pass.
+priv fn open_pass(mut req: http.Request) -> Option<Visitor> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let steps = std.text.from_utf8_lossy(req.path()).split("/")
+    let found = pass_holder(steps[2], "${steps[3]}/${steps[4]}")?
+    for n in 1..req.param_count.to_u64() { req.params[n - 1] = req.params[n] }
+    req.param_count -= 1
+    req.route_id -= PASS_ROUTES
+    found
+}
+
+/// The app itself also sends its cookie, thus it can play when its clock is wrong.
+priv fn first_visitor(move pass: Option<Visitor>, move cookie: Option<Visitor>) -> Option<Visitor> { if pass.is_some() { move pass } else { move cookie } }
+
+/// A Chromecast plays from a page of Google, thus each answer must permit other sites.
+priv fn for_a_tv(move res: http.Response) -> http.Response { res.with_header("Access-Control-Allow-Origin", "*") }

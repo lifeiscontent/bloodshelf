@@ -1,0 +1,41 @@
+/// The line to a TV, made with the network library of Apple. See `cast.m`.
+namespace bloodshelf_cast
+
+pub extern service AppleCast {
+    fn look(on: bool) = "media_cast_look"
+    fn found(mut out: [u8]) -> u64 = "media_cast_found"
+    fn call(name: [u8]) = "media_cast_call"
+    fn state() -> u32 = "media_cast_state"
+    fn say(bytes: [u8]) = "media_cast_say"
+    fn hear(mut out: [u8]) -> u64 = "media_cast_hear"
+    fn end() = "media_cast_end"
+    fn home(mut out: [u8]) -> u64 = "media_cast_home"
+    fn clock() -> i64 = "media_cast_clock"
+}
+
+priv fn text_in(space: [u8], size: u64) -> str { std.text.from_utf8_lossy(space[0..std.num.min(size, space.len())]) }
+
+pub layer AppleCaster: bloodshelf_client.Caster needs { AppleCast } {
+    fn look(on: bool) { AppleCast.look(on) }
+    fn found() -> str {
+        let space: Vec<u8> = Vec.filled(16_384, 0)
+        let size = AppleCast.found(mut space[0..])
+        // A list that does not fit would have half a name.
+        if size > space.len() { "" } else { text_in(space, size) }
+    }
+    fn call(name: str) { AppleCast.call(std.bytes.of_str(name)) }
+    fn line() -> bloodshelf_client.Wire { match AppleCast.state() { 1 => .Calling, 2 => .Open, 3 => .Lost, _ => .Off } }
+    fn say(bytes: Vec<u8>) { AppleCast.say(bytes) }
+    fn hear() -> Vec<u8> {
+        let space: Vec<u8> = Vec.filled(65_536, 0)
+        let size = AppleCast.hear(mut space[0..])
+        space[0..std.num.min(size, space.len())].to_vec()
+    }
+    fn end() { AppleCast.end() }
+    fn home() -> str {
+        let space: Vec<u8> = Vec.filled(64, 0)
+        let size = AppleCast.home(mut space[0..])
+        text_in(space, size)
+    }
+    fn clock() -> i64 { AppleCast.clock() }
+}

@@ -40,7 +40,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home, and on your TV.</string>
+<key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>
 PLIST

@@ -150,7 +150,10 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             let info = Segments.info(path)?
             let subtitles = list_subtitles(path)?
-            if req.route_id() == 20 { return playlist(film_list(info, subtitles, std.text.from_utf8_lossy(req.query()) == "screen=sdr", std.text.from_utf8_lossy(req.query()) == "words=pictures")) }
+            let wish = std.text.from_utf8_lossy(req.query())
+            // An app gives the subtitles to a TV itself, thus the list must not have them a second time.
+            if wish == "screen=tv" { subtitles.clear() }
+            if req.route_id() == 20 { return playlist(film_list(info, subtitles, wish == "screen=sdr", wish == "words=pictures")) }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
@@ -232,6 +235,7 @@ pub layer MediaServer: http.App needs { Copies, Live, http.Client, Reels, Files,
         add_playlist_routes(mut b)?
         add_tv_routes(mut b)?
         add_copy_routes(mut b)?
+        add_pass_routes(mut b)?
         add_photo_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?
@@ -269,6 +273,10 @@ pub layer MediaServer: http.App needs { Copies, Live, http.Client, Reels, Files,
         try {
             if is_foreign(req, is_open()?) { return http.Response.error_json(403, "foreign", "A different site sent this request.") }
             if req.route_id() == ASSET_ROUTE { return asset(req) }
+            if req.route_id() >= PASS_ROUTES {
+                let .Some(v) = first_visitor(open_pass(mut req)?, visitor(req.header("cookie") ?? "")?) else { return for_a_tv(http.Response.error_json(403, "no_pass", "This address is too old. Start again from the app.")) }
+                return for_a_tv(answer(req, v)?)
+            }
             if answer_stranger(req)? is .Some(res) { return res }
             let known = visitor(req.header("cookie") ?? "")?
             if is_page(req.route_id()) {

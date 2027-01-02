@@ -27,13 +27,13 @@ fi
 (cd .. && blood build bloodshelf_ios.main --target $target --emit staticlib --emit-header "$work/BloodApp.h" -o "$work/app.a")
 rm -rf "$app"
 mkdir -p "$app"
-for source in "$PWD/phone.m" "$ui/mac/metal_mac.m"; do
+for source in "$PWD/phone.m" "$PWD/../cast/cast.m" "$ui/mac/metal_mac.m"; do
     xcrun --sdk $sdk clang -target $clang -std=gnu2x -fobjc-arc -O2 -I "$work" -I "$ui" -I "$ui/mac" -c "$source" -o "$work/$(basename "$source").o" &
 done
 wait
 xcrun --sdk $sdk clang -target $clang -fobjc-arc "$work"/*.o "$work/app.a" -o "$app/bloodshelf" -dead_strip \
     -framework UIKit -framework AVKit -framework AVFoundation -framework MediaPlayer -framework CoreMedia -framework Metal -framework QuartzCore -framework CoreText \
-    -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework IOSurface -framework Foundation -framework UniformTypeIdentifiers
+    -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework IOSurface -framework Network -framework Security -framework Foundation -framework UniformTypeIdentifiers
 cp ../fonts/*.ttf ../fonts/OFL.txt "$app/"
 (cd .. && blood build bloodshelf_mac.icon.main -o "$work/icon")
 "$work/icon" "$work/icon.png"
@@ -67,7 +67,8 @@ cat >"$app/Info.plist" <<PLIST
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-<key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home, and on your TV.</string>
+<key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>UIApplicationSceneManifest</key><dict>
 <key>UIApplicationSupportsMultipleScenes</key><false/>

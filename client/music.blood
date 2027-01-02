@@ -96,7 +96,7 @@ priv fn strip_height(size: ui.Size) -> f32 { if is_phone(size) { 60.0 } else { 6
 
 /// The space at the bottom of a page for the phone and for the bar with the music.
 priv fn foot(s: State) -> f32 {
-    if s.ear.is_empty() || is_listening(s) { return s.under }
+    if s.ear.is_empty() && !has_remote(s) || is_listening(s) { return s.under }
     s.under + strip_height(s.size) + (if is_phone(s.size) { 6.0 } else { 16.0 })
 }
 

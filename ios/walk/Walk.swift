@@ -380,6 +380,47 @@ final class Walk: XCTestCase {
         picture("away list")
     }
 
+    /// Plays a film on a stand-in for a TV with the name "Test TV". The person "Ada" has the password in `PASSWORD`.
+    func testCast() throws {
+        let password = try XCTUnwrap(ProcessInfo.processInfo.environment["PASSWORD"])
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        XCTAssertTrue(part("Sign in").waitForExistence(timeout: 20))
+        sleep(2)
+        app.typeText("Ada\n")
+        sleep(1)
+        app.typeText(password + "\n")
+        XCTAssertTrue(part("Details").waitForExistence(timeout: 20))
+        touch("Details", whole: true)
+        sleep(2)
+        touch("Play on a TV")
+        XCTAssertTrue(part("Play on Test TV").waitForExistence(timeout: 20))
+        sleep(1)
+        picture("cast list")
+        touch("Play on Test TV")
+        sleep(6)
+        picture("cast remote")
+        touch("Skip 30 seconds")
+        sleep(2)
+        touch("Pause")
+        sleep(2)
+        picture("cast pause")
+        touch("Back")
+        sleep(2)
+        picture("cast strip")
+        touch("Show the remote control")
+        sleep(1)
+        touch("Stop the TV")
+        sleep(2)
+        picture("cast end")
+        // The player of the phone still plays films. Its address is now also good for a TV.
+        touch("Resume", whole: true)
+        sleep(6)
+        picture("cast phone")
+    }
+
     /// The server must have an album "Long beach" that starts with a home video.
     func testClips() {
         app.launch()

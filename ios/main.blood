@@ -27,6 +27,8 @@ extern service Phone {
     /// Gets a file for a download, also while the app sleeps. It does nothing when the phone gets this file already.
     fn fetch(file: [u8], address: [u8], cookie: [u8], mobile: bool) = "media_phone_fetch"
     fn unfetch(file: [u8]) = "media_phone_unfetch"
+    /// Sends the event `TICK` some times each second, also without a player.
+    fn hurry(on: bool) = "media_phone_hurry"
     fn is_tablet() -> bool = "media_phone_is_tablet"
 }
 
@@ -98,6 +100,8 @@ priv struct App {
     skips: str = ""
     /// The settings changed, and the phone must keep them.
     changed: bool = false
+    /// The phone sends ticks more often, because the app speaks with a TV.
+    quick: bool = false
 }
 
 /// Starts the app with the settings that `blood_ios_snapshot` wrote before. 0 is a failure.
@@ -181,9 +185,10 @@ priv fn swiped(mut a: App, mods: u32, dx: f32, dy: f32) -> bool {
 }
 
 /// Carries out what the pages ordered. The result is true when a field must get the keyboard.
-priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.WindowHost, Phone } {
+priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
     let to_field = false
     for o in std.mem.replace(mut a.s.orders, []) {
+        if bloodshelf_client.cast_order(mut a.s, mut a.line, o) { a.surface.window.invalidate(); continue }
         match bloodshelf_client.obey(mut a.s, album, mut a.line, o) {
             .KeepSettings => { a.changed = true },
             .FocusField => { to_field = true },
@@ -212,14 +217,14 @@ priv fn fetch(a: App, id: i64) needs { Phone } {
     Phone.fetch(std.bytes.of_str(d.file), std.bytes.of_str("${a.line.to.address}/media/$id/copy/${d.lines}/${d.sound}.mp4"), std.bytes.of_str(bloodshelf_client.cookies_of(a.line.to)), d.mobile)
 }
 
-priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { ui.WindowHost, Phone } {
+priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
     // The player of the phone is above the page, and it can also be a small picture that
     // stays there. Thus the person can use the pages.
     if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
     let name = if a.s.film.len() > 0 { bloodshelf_client.name_of(a.s.film[0].item) } else { "" }
     let here: Option<str> = if place.starts_with("media/") && a.s.film.len() > 0 { bloodshelf_client.local_film(a.s, a.s.film[0].item.id) } else { .None }
     if here is .Some(file) { Phone.play(std.bytes.of_str("file:$file"), [], std.bytes.of_str(name), from_ms, go) }
-    else { Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8${if place.starts_with("media/") { "?words=pictures" } else { "" }}"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go) }
+    else { Phone.play(std.bytes.of_str("${bloodshelf_client.player_address(a.s, a.line.to, place)}${if place.starts_with("media/") { "?words=pictures" } else { "" }}"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go) }
     a.steered = 0.0
     a.glance_at = 0.0
     // A field for a search would get the keyboard again, above the film.
@@ -312,7 +317,7 @@ priv fn tick(mut a: App, place: i32, about: i32) needs { Phone } {
     }
 }
 
-priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone } {
+priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) -> u32 needs { ui.WindowHost, Phone, bloodshelf_client.Caster } {
     let album = bloodshelf_client.Album { host: handle }
     let to_field = false
     a.s.now = ev.t_ns.to_f64() / 1_000_000_000.0
@@ -394,6 +399,9 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     bloodshelf_client.ask_missing(mut a.s, album, mut a.line)
     // Not only at a tick: without a player, the phone sends a tick only each five seconds.
     if bloodshelf_client.watch_tv(mut a.s, mut a.line) { a.surface.window.invalidate() }
+    if bloodshelf_client.watch_cast(mut a.s, mut a.line) { a.surface.window.invalidate() }
+    let quick = bloodshelf_client.is_casting(a.s) || a.s.cast.looking
+    if quick != a.quick { a.quick = quick; Phone.hurry(quick) }
     if bloodshelf_client.watch_downloads(mut a.s, mut a.line) { a.surface.window.invalidate() }
     for asked in move std.mem.replace(mut a.line.waiting, []) { Phone.work(std.hot.box_new_shared(move asked)) }
     a.surface.frame_with(a.s, handle, bloodshelf_client.draw)
@@ -411,11 +419,11 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
 
 /// One touch, key or frame. The result tells UIKit what the app needs next.
 @export("blood_ios_event")
-pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, calm: bool, payload: [u8]) -> u32 needs { ui.WindowHost, Phone } {
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, calm: bool, payload: [u8]) -> u32 needs { ui.WindowHost, Phone, bloodshelf_cast.AppleCast } {
     let got: Option<App> = std.hot.try_box_take<App>(handle)
     let .Some(app) = move got else { return 0 }
     app.surface.window.prefer(if calm { .Reduced } else { .Full })
-    let requests = step(mut app, handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, payload)
+    let requests = provide { bloodshelf_cast.AppleCaster } { step(mut app, handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, payload) }
     let _ = std.hot.try_box_put(handle, move app)
     requests
 }

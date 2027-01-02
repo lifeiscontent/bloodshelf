@@ -48,6 +48,7 @@ pub extern service Av {
     @objc("count") priv fn count(array: objc.Id<objc.AnyObj>) -> u64
     @objc("objectAtIndex:") priv fn at(array: objc.Id<objc.AnyObj>, n: u64) -> objc.Id<objc.AnyObj>
     @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select(item: objc.Id<objc.AnyObj>, option: objc.Id<objc.AnyObj>, group: objc.Id<objc.AnyObj>)
+    @objc("selectMediaOption:inMediaSelectionGroup:") priv fn select_none(item: objc.Id<objc.AnyObj>, none: Option<std.ffi.Ptr<u8>>, group: objc.Id<objc.AnyObj>)
     @objc("playerWithPlayerItem:") priv fn player(c: objc.ObjcClass, item: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
     @objc("setPreferredMaximumResolution:") priv fn limit_size(item: objc.Id<objc.AnyObj>, move size: objc.CgSize)
     @objc("play") priv fn play(p: objc.Id<objc.AnyObj>)
@@ -69,6 +70,9 @@ pub extern service Av {
     @objc("hasNewPixelBufferForItemTime:") priv fn has_pixels(o: objc.Id<objc.AnyObj>, move at: CmTime) -> bool
     @objc("copyPixelBufferForItemTime:itemTimeForDisplay:") priv fn copy_pixels(o: objc.Id<objc.AnyObj>, move at: CmTime, shown: Option<std.ffi.MutPtr<u8>>) -> Option<Pixels>
     priv fn set_mode(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    priv fn show_air(host: u64, p: objc.Id<objc.AnyObj>, right: f64, bottom: f64, size: f64) -> bool = "media_air_show"
+    priv fn hide_air(over: bool) = "media_air_hide"
+    priv fn plays_air(p: objc.Id<objc.AnyObj>) -> bool = "media_air_plays"
     priv fn host_time() -> f64 = "CACurrentMediaTime"
     priv fn run_loop(mode: objc.Id<objc.AnyObj>, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode"
     @objc("dictionary") priv fn no_options(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
@@ -208,6 +212,15 @@ priv fn open_url(url: objc.Id<objc.AnyObj>, cookie: std.ffi.CStr, turn: i64) -> 
     film
 }
 
+/// Shows the button for AirPlay in the window of `host`. The result is true while its list of TVs is open.
+pub fn Film.offer_air(f: Film, host: u64) -> bool needs { Av } {
+    let p = bloodshelf_client.AIR_PLACE
+    objc.with_id(f.player) { id => Av.show_air(host, id, p.0.to_f64(), p.1.to_f64(), p.2.to_f64()) }
+}
+pub fn hide_air_button(over: bool) needs { Av } { Av.hide_air(over) }
+/// A TV shows the film, and not this window.
+pub fn Film.is_on_air(f: Film) -> bool needs { Av } { objc.with_id(f.player) { p => Av.plays_air(p) } }
+
 pub fn Film.play(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.play(p) } }
 pub fn Film.pause(f: Film) needs { Av } { objc.with_id(f.player) { p => Av.pause(p) } }
 pub fn Film.is_playing(f: Film) -> bool needs { Av } { objc.with_id(f.player) { p => Av.rate(p) > 0.0f32 } }
@@ -233,20 +246,25 @@ pub fn Film.limit(f: Film, width: u64, height: u64) needs { Av } {
 }
 
 /// Plays the sound number `n` of the list of the server.
-pub fn Film.choose_sound(f: Film, n: u64) needs { Av, objc.AutoreleasePool } {
+pub fn Film.choose_sound(f: Film, n: u64) needs { Av, objc.AutoreleasePool } { f.choose(c"AVMediaCharacteristicAudible", .Some(n)) }
+
+/// Gives the subtitles number `n` to a TV. This window draws its words itself, thus it needs none from the player.
+pub fn Film.choose_words(f: Film, n: Option<u64>) needs { Av, objc.AutoreleasePool } { f.choose(c"AVMediaCharacteristicLegible", n) }
+
+priv fn Film.choose(f: Film, what: std.ffi.CStr, n: Option<u64>) needs { Av, objc.AutoreleasePool } {
     objc.with_id(f.item) { i =>
         let asset = Av.asset_of(i)
-        let kind = Av.string(Av.string_class(), c"AVMediaCharacteristicAudible")
+        let kind = Av.string(Av.string_class(), what)
         let found = Av.group(asset, kind)
         match move found {
             .None => {},
             .Some(group) => {
                 let options = Av.options(group)
-                if n < Av.count(options) {
-                    let option = Av.at(options, n)
+                if n is .Some(at) && at < Av.count(options) {
+                    let option = Av.at(options, at)
                     Av.select(i, option, group)
                     objc.end_autoreleased(move option)
-                }
+                } else if n.is_none() { Av.select_none(i, .None, group) }
                 objc.end_autoreleased(move options)
                 objc.end_autoreleased(move group)
             },

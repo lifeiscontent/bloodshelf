@@ -43,6 +43,8 @@ pub enum Question {
     /// Downloads a video, or episodes of its show. The next one removes a download.
     Fetch { id: i64, show: bool }
     Unfetch { id: i64, show: bool }
+    /// Chooses a TV for the video `id`.
+    Cast { id: i64 }
 }
 
 /// `part` is the number of the choice on the page that removes a show. On the page that follows a show, 1 is for all
@@ -125,6 +127,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
     let name = match q {
         .Unlock { id } | .Pin { id } | .Remove { id } | .Limits { id } => if find_person(s, id) is .Some(p) { p.name.clone() } else { "" },
         .Drop { n } => if n < s.account.removed.len() { name_of_removed(s.account.removed[n]) } else { "" },
+        .Cast { id } => if find_item(s.home, id) is .Some(i) { name_of(i) } else { "" },
         .Age { id } | .Discard { id } | .Fetch { id, .. } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
         .Unfetch { id, show } => if find_item(s.home, id) is .Some(i) { if show { i.title.clone() } else { download_name(i) } } else { "" },
@@ -136,6 +139,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Keep { .. } => Asks { title: "Add $name", lead: "", button: "Make playlist", labels: ["New playlist"], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
+        .Cast { .. } => Asks { title: "Play on a TV", lead: "$name plays on the TV, and this device is the remote control.", button: "", labels: [], hidden: false },
         .Fetch { id, show } => Asks { title: "Download ${if show { name } else if find_item(s.home, id) is .Some(i) { download_name(i) } else { name }}", lead: "You can then watch it without the server and without a network.", button: "Download", labels: [], hidden: false },
         .Unfetch { id, show } => Asks { title: "Remove the download?", lead: if show { "The episodes of $name go away from this device. They stay in the library." } else { "$name goes away from this device. It stays in the library.${if download_of(s, id) is .Some(d) { " Now: ${download_facts(d)}." } else { "" }}" }, button: "Remove", labels: [], hidden: false },
         .NameList { .. } => Asks { title: "Rename $name", lead: "", button: "Save", labels: ["Name"], hidden: false },
@@ -170,7 +174,7 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } => .None,
+        .Unlock { .. } | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } => .None,
         .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
         .NameList { id } => .Some(.NameList { id, name: one }),
         .DropList { id } => .Some(.DropList { id }),
@@ -285,6 +289,7 @@ priv fn turn_form(mut s: State, ask: Question) {
 priv fn submit(mut s: State) {
     if s.pages.is_empty() || s.form.busy { return }
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
+    if ask is .Cast { .. } { return }
     if ask is .Fetch { id, show } { s.pages.truncate(s.pages.len() - 1); add_downloads(mut s, id, show); return }
     if ask is .Unfetch { id, show } {
         s.pages.truncate(s.pages.len() - 1)
@@ -342,6 +347,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
             }
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
             if ask is .Fetch { id, show } { draw_wish(mut v, s, id, show, wide - inside * 2.0) }
+            if ask is .Cast { id } { draw_receivers(mut v, s, id) }
             if ask is .Keep { what } { draw_keep(mut v, s, what, wide - inside * 2.0) }
             for n in 0..a.labels.len() {
                 let (name, key, text) = if n == 0 { ("one-label", "one", s.form.one.clone()) } else { ("two-label", "two", s.form.two.clone()) }
@@ -358,6 +364,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                     return
                 }
                 button(mut v, "stop", "Cancel", .Other, .Back)
+                if a.button.is_empty() { return }
                 button(mut v, "go", if s.form.busy { "Wait" } else { a.button }, .Main, .Submit)
             }
         }

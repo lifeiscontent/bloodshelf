@@ -67,6 +67,9 @@ static NSURL *downloads(void) {
     return place;
 }
 
+// The app speaks with a TV.
+static BOOL hurry;
+
 // The media at `address`. The player sends the cookie with each request.
 static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
     NSDictionary *options = nil;
@@ -482,7 +485,7 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
     [NSTimer scheduledTimerWithTimeInterval:kTickEvery repeats:YES block:^(NSTimer *t) {
         if (!ticked) { [t invalidate]; return; }
         if (ticked.player) [ticked tick];
-        else if (++quiet % 20 == 0 && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        else if ((hurry || ++quiet % 20 == 0) && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
             [ticked.surface send:PhoneTick mods:0 a:-1 b:0 text:nil];
     }];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(woke)
@@ -749,6 +752,8 @@ void media_phone_listen(const uint8_t *lines, size_t lines_length, uint64_t at, 
 void media_phone_hush(bool go, int64_t to_ms) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music go:go to:to_ms]; }); }
 
 void media_phone_silence(void) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music stop]; }); }
+
+void media_phone_hurry(bool on) { dispatch_async(dispatch_get_main_queue(), ^{ hurry = on; }); }
 
 bool media_phone_is_tablet(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
 

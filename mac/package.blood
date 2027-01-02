@@ -4,6 +4,7 @@ Package {
     entry: "bloodshelf_mac.main"
     deps: [
         Dep { name: "bloodshelf_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloodshelf_cast", source: .Path { path: "../cast" }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         // The panel that asks for a directory.
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
@@ -24,8 +25,9 @@ Package {
             "play", "pause", "rate", "setRate:", "timeControlStatus", "isPlaybackLikelyToKeepUp", "status", "setVolume:", "currentTime", "duration", "seekToTime:toleranceBefore:toleranceAfter:", "seekableTimeRanges", "CMTimeRangeValue", "currentDate", "timeIntervalSince1970",
             "itemTimeForHostTime:", "hasNewPixelBufferForItemTime:", "copyPixelBufferForItemTime:itemTimeForDisplay:",
             "dictionary", "VTPixelRotationSessionCreate", "VTSessionSetProperty", "VTPixelRotationSessionRotateImage", "VTPixelRotationSessionInvalidate", "CFRelease", "CVPixelBufferCreate", "CVBufferPropagateAttachments",
+            "media_air_show", "media_air_hide", "media_air_plays",
             "chmod", "CACurrentMediaTime", "CFRunLoopRunInMode", "CVPixelBufferRelease", "CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CMTimeMakeWithSeconds", "CMTimeGetSeconds",
         ]
-        macos: Link { frameworks: ["AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
+        macos: Link { c_sources: ["air.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AVKit", "AppKit", "CoreMedia", "CoreVideo", "VideoToolbox", "QuartzCore", "CoreFoundation"] }
     }
 }

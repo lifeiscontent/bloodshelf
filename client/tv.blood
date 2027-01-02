@@ -265,7 +265,8 @@ pub fn watch_channel(mut s: State, id: i64) {
     s.queue = []
     if s.film.len() > 0 { s.orders.push(.Close) }
     s.orders.push(.Air { id })
-    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
+    let page: Page = if is_casting(s) { .Remote } else { .Player }
+    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != page { s.pages.push(page) }
     s.tv.air_at = 0.0
 }
 

@@ -53,7 +53,9 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
             if play.resume_ms > 0 { button_as(mut v, "again", "", "Start over", .Other, if phone { .Fill } else { .Hug }, high, .Play { id: play.id, fresh: true }) }
             if s.account.role != "guest" && !s.away {
                 let (word, viewing) = match viewing_of(s, i.id) { .Some(w) => (join_word(w), w.id), .None => ("Watch together", 0i64) }
-                button_as(mut v, "together", "person.2.fill", word, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing })
+                // A phone has no space for the words of two buttons.
+                if phone && play.resume_ms > 0 { icon_button(mut v, "together", word, "person.2.fill", high, if viewing != 0 { PINK } else { VEIL }, .Watch { id: play.id, viewing }) }
+                else { button_as(mut v, "together", "person.2.fill", word, .Other, if phone { .Fill } else { .Hug }, high, .Watch { id: play.id, viewing }) }
             }
             let show = i.season.is_some()
             if can_download(s) || download_of(s, i.id).is_some() || show {
@@ -61,6 +63,7 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
                 if phone { icon_button(mut v, "download", word, if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, high, VEIL, move get) } else { button_as(mut v, "download", if show { show_symbol(s, i.id) } else { download_symbol(s, i.id) }, word, .Other, .Hug, high, move get) }
             }
             if s.away { return }
+            if can_cast(s) { let cast: Msg = .Ask { ask: .Cast { id: play.id } }; if phone { icon_button(mut v, "cast", "Play on a TV", "tv", high, VEIL, move cast) } else { button_as(mut v, "cast", "tv", "Play on a TV", .Other, .Hug, high, move cast) } }
             let keep: Msg = .Ask { ask: .Keep { what: if i.season.is_some() { .Show { id: i.id } } else { .Video { id: i.id } } } }
             if phone { icon_button(mut v, "keep", "Add to playlist", "plus", high, VEIL, move keep) } else { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, move keep) }
         }

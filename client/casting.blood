@@ -1,0 +1,709 @@
+/// Plays a video on a TV with a Chromecast. The TV gets the video from the server itself, thus the app is only the remote
+/// control, and it can close. The messages are those of the CASTV2 protocol: a length of four bytes, and then a small
+/// protobuf with JSON inside.
+namespace bloodshelf_client
+
+/// The line to the TV.
+@derive(Copy, Eq, Show)
+pub enum Wire { Off, Calling, Open, Lost }
+
+/// What the system does for this. See `cast/cast.m`.
+pub service Caster {
+    fn look(on: bool);
+    /// A line for each TV, with its name on the network, a tab and the name that a person gave it.
+    fn found() -> str;
+    fn call(name: str);
+    fn line() -> Wire;
+    fn say(bytes: Vec<u8>);
+    fn hear() -> Vec<u8>;
+    fn end();
+    /// The address of this device on the network of the home.
+    fn home() -> str;
+    /// The seconds since 1970.
+    fn clock() -> i64;
+}
+
+pub layer NoCaster: Caster {
+    fn look(_on: bool) {}
+    fn found() -> str { "" }
+    fn call(_name: str) {}
+    fn line() -> Wire { .Off }
+    fn say(_bytes: Vec<u8>) {}
+    fn hear() -> Vec<u8> { [] }
+    fn end() {}
+    fn home() -> str { "" }
+    fn clock() -> i64 { 0 }
+}
+
+@derive(Eq, Show)
+pub struct Receiver { pub place: str, pub name: str }
+
+@derive(Copy, Eq, Show)
+pub enum CastStage { Off, Calling, Starting, On }
+
+/// The TV that plays, and what it told.
+pub struct Cast {
+    pub looking: bool = false,
+    pub looked_at: f64 = 0.0,
+    pub found: Vec<Receiver> = [],
+    pub tv: Receiver = Receiver { place: "", name: "" },
+    pub stage: CastStage = .Off,
+    /// The time when the app began to call, and the time of the last call.
+    pub since: f64 = 0.0,
+    pub called_at: f64 = 0.0,
+    /// The program on the TV, and the place that gets its messages.
+    pub session: str = "",
+    pub transport: str = "",
+    pub media: i64 = 0,
+    /// The number of the last message, and those of the last load and of the last new place.
+    pub number: i64 = 0,
+    pub load: i64 = 0,
+    pub jump: i64 = 0,
+    /// The video that must go to the TV: `media/3` or `live/3`, and its place.
+    pub next: str = "",
+    pub from: f64 = 0.0,
+    pub next_at: f64 = 0.0,
+    /// The place that the TV told last, and when.
+    pub at: f64 = 0.0,
+    pub at_time: f64 = 0.0,
+    pub moves: bool = false,
+    pub sounds: Vec<CastTrack> = [],
+    pub level: f64 = 1.0,
+    pub beat_at: f64 = 0.0,
+    pub heard_at: f64 = 0.0,
+    pub asked_at: f64 = 0.0,
+    pub saved_at: f64 = 0.0,
+    pub over_at: f64 = 0.0,
+    pub shown: i64 = -1,
+    pub rest: Vec<u8> = [],
+}
+
+/// The player that Google gives to each app. It needs no account.
+priv const PLAYER_APP: str = "CC1AD845"
+priv const TO_TV: str = "receiver-0"
+priv const CONNECTION: str = "urn:x-cast:com.google.cast.tp.connection"
+priv const HEARTBEAT: str = "urn:x-cast:com.google.cast.tp.heartbeat"
+priv const RECEIVER: str = "urn:x-cast:com.google.cast.receiver"
+priv const MEDIA: str = "urn:x-cast:com.google.cast.media"
+
+/// The seconds of a call without an answer, and of a line without a word.
+priv const CALL_TIME: f64 = 15.0
+priv const QUIET_TIME: f64 = 16.0
+priv const PASS_TIME: i64 = 43_200
+/// The largest message of the protocol.
+priv const MOST_MESSAGE: u64 = 65_536
+
+@derive(Eq, Show)
+priv struct Spoken { from: str, about: str, text: str }
+
+priv fn put_number(mut out: Vec<u8>, n: u64) {
+    let rest = n
+    while rest > 127 { out.push((rest & 127 | 128).to_u8()); rest = rest >> 7 }
+    out.push(rest.to_u8())
+}
+
+priv fn put_text(mut out: Vec<u8>, field: u8, text: str) {
+    out.push(field << 3 | 2)
+    put_number(mut out, text.len())
+    out.append_move(std.bytes.of_str(text))
+}
+
+/// A message in the form of the protocol.
+priv fn write_spoken(to: str, about: str, text: str) -> Vec<u8> {
+    // The version of the protocol is 0, and the kind of the content is 0 for text.
+    let body: Vec<u8> = [8, 0]
+    put_text(mut body, 2, "sender-0")
+    put_text(mut body, 3, to)
+    put_text(mut body, 4, about)
+    body.append_move([40, 0])
+    put_text(mut body, 6, text)
+    let n = body.len()
+    let out: Vec<u8> = [(n >> 24 & 255).to_u8(), (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()]
+    out.append_move(move body)
+    out
+}
+
+/// Reads a number at `at`, and moves `at` after it.
+priv fn take_number(bytes: [u8], mut at: u64) -> Option<u64> {
+    let out: u64 = 0
+    for n in 0..9u64 {
+        if at >= bytes.len() { return .None }
+        let b = bytes[at]
+        at += 1
+        out = out | (b & 127).to_u64() << n * 7
+        if b < 128 { return .Some(out) }
+    }
+    .None
+}
+
+priv fn read_spoken(body: [u8]) -> Option<Spoken> {
+    let out = Spoken { from: "", about: "", text: "" }
+    let at: u64 = 0
+    while at < body.len() {
+        let key = take_number(body, mut at)?
+        let n = take_number(body, mut at)?
+        if key & 7 == 0 { continue }
+        if key & 7 != 2 || n > body.len() - at { return .None }
+        let text = std.text.from_utf8_lossy(body[at..at + n])
+        match key >> 3 { 2 => { out.from = text }, 4 => { out.about = text }, 6 => { out.text = text }, _ => {} }
+        at += n
+    }
+    .Some(out)
+}
+
+/// Takes the complete messages from `rest`. `None` is a line that does not speak this protocol.
+priv fn take_spoken(mut rest: Vec<u8>) -> Option<Vec<Spoken>> {
+    let out: Vec<Spoken> = []
+    let at: u64 = 0
+    while rest.len() - at >= 4 {
+        let n = rest[at].to_u64() << 24 | rest[at + 1].to_u64() << 16 | rest[at + 2].to_u64() << 8 | rest[at + 3].to_u64()
+        if n > MOST_MESSAGE { return .None }
+        if rest.len() - at - 4 < n { break }
+        out.push(read_spoken(rest[at + 4..at + 4 + n])?)
+        at += 4 + n
+    }
+    rest = rest[at..].to_vec()
+    .Some(out)
+}
+
+@derive(std.Json)
+priv struct Kind0 { @std.Json(rename: "type") kind: str = "", @std.Json(rename: "requestId") number: i64 = 0 }
+
+@derive(std.Json)
+priv struct CastApp { @std.Json(rename: "appId") app: str = "", @std.Json(rename: "sessionId") session: str = "", @std.Json(rename: "transportId") transport: str = "" }
+
+@derive(std.Json)
+priv struct CastLevel { level: Option<f64> = .None }
+
+@derive(std.Json)
+priv struct TvStatus { applications: Vec<CastApp> = [], volume: CastLevel = CastLevel {} }
+
+@derive(std.Json)
+priv struct TvReply { status: TvStatus }
+
+@derive(std.Json, Eq, Show)
+pub struct CastTrack { @std.Json(rename: "trackId") pub id: i64, @std.Json(rename: "type") pub kind: str = "", pub name: Option<str> = .None }
+
+@derive(std.Json)
+priv struct CastMedia { duration: Option<f64> = .None, tracks: Option<Vec<CastTrack>> = .None }
+
+@derive(std.Json)
+priv struct MediaStatus {
+    @std.Json(rename: "mediaSessionId") id: i64,
+    @std.Json(rename: "playerState") state: str,
+    @std.Json(rename: "idleReason") reason: Option<str> = .None,
+    @std.Json(rename: "currentTime") at: f64 = 0.0,
+    media: Option<CastMedia> = .None,
+}
+
+@derive(std.Json)
+priv struct MediaReply { status: Vec<MediaStatus> = [] }
+
+pub fn is_casting(s: State) -> bool { s.cast.stage != .Off }
+
+/// The video can go to a TV.
+priv fn can_cast(s: State) -> bool { !s.away && s.together.id == 0 }
+
+/// The address of a thing on the server for a device that cannot send our cookie. `passes.blood` of the server checks it.
+/// The server knows only the hash of the secret, thus the hash is the key.
+pub fn pass_address(to: Server, home: str, place: str, now: i64) -> str {
+    let parts = to.cookie.split("=")
+    let secret = if parts.len() == 2 { parts[1].clone() } else { "" }
+    let until = now + PASS_TIME
+    let proof = std.crypto.hmac_sha256(std.crypto.sha256(std.bytes.of_str(secret)), std.bytes.of_str("pass $until $place"))
+    "${seen_address(to.address, home)}/pass/$until-${std.enc.hex_str(proof)}/$place"
+}
+
+/// The address that a player of Apple opens. That player can give it to a TV with AirPlay, and the TV has no cookie.
+pub fn player_address(s: State, to: Server, place: str) -> str needs { Caster } {
+    let plain = "${to.address}/$place/film.m3u8"
+    if to.cookie.is_empty() { return plain }
+    // A server that only this computer can use has no address for others.
+    let shared = s.own.folder.len() > 0 && s.own.shared
+    "${pass_address(to, if shared { Caster.home() } else { "" }, place, Caster.clock())}/film.m3u8"
+}
+
+/// The address of the server as other devices see it. `localhost` is a different computer for each of them.
+priv fn seen_address(address: str, home: str) -> str {
+    if home.is_empty() { return address.clone() }
+    address.replace("//localhost", "//$home").replace("//127.0.0.1", "//$home")
+}
+
+/// The reason why a TV cannot get a video from this server, or an empty text.
+priv fn cast_trouble(s: State, to: Server) -> str {
+    if to.cookie.is_empty() { return "Each device in the home could use this server. Add a password for you first, then a TV can play from it." }
+    if s.own.able && s.own.folder.len() > 0 && !s.own.shared { return "Only this Mac can use this server now. Choose “Let them watch” on your page first." }
+    ""
+}
+
+priv fn say(mut s: State, to: str, about: str, text: str) needs { Caster } { Caster.say(write_spoken(to, about, text)) }
+
+/// Sends a command, and gives its number.
+priv fn command(mut s: State, to: str, about: str, kind: str, more: str = "") -> i64 needs { Caster } {
+    s.cast.number += 1
+    say(mut s, to, about, "{\"type\":\"$kind\",\"requestId\":${s.cast.number}$more}")
+    s.cast.number
+}
+
+priv fn media_command(mut s: State, kind: str, more: str = "") -> i64 needs { Caster } {
+    if s.cast.media == 0 { return 0 }
+    let (to, id) = (s.cast.transport.clone(), s.cast.media)
+    command(mut s, to, MEDIA, kind, ",\"mediaSessionId\":$id$more")
+}
+
+/// Starts a video on the TV, or changes the one that is there.
+priv fn load_video(mut s: State, to: Server) needs { Caster } {
+    let f = s.film[0]
+    let place = s.cast.next.clone()
+    let start = pass_address(to, Caster.home(), place, Caster.clock())
+    let tracks: Vec<str> = []
+    for n in 0..f.subtitles.len() {
+        let t = f.subtitles[n]
+        tracks.push("{\"trackId\":${n + 1},\"type\":\"TEXT\",\"subtype\":\"SUBTITLES\",\"trackContentId\":${std.json.encode("$start/subtitles/${t.id}.vtt")},\"trackContentType\":\"text/vtt\",\"name\":${std.json.encode(t.name)},\"language\":${std.json.encode(if t.language.is_empty() { "und" } else { t.language })}}")
+    }
+    let live = f.channel != 0
+    let words = if f.item.season.is_some() { ",\"subtitle\":${std.json.encode(place_of(f.item))}" } else { "" }
+    let picture = if live { "" } else { ",\"images\":[{\"url\":${std.json.encode("$start/card")}}]" }
+    let media = "{\"contentId\":${std.json.encode("$start/film.m3u8?screen=tv")},\"contentType\":\"application/x-mpegURL\",\"streamType\":\"${if live { "LIVE" } else { "BUFFERED" }}\",\"hlsSegmentFormat\":\"fmp4\",\"hlsVideoSegmentFormat\":\"fmp4\",\"metadata\":{\"metadataType\":0,\"title\":${std.json.encode(f.item.title)}$words$picture},\"tracks\":[${std.text.join(tracks, ",")}]}"
+    let from = if live { "" } else { ",\"currentTime\":${s.cast.from}" }
+    let chosen = if f.words >= 0 { ",\"activeTrackIds\":[${f.words + 1}]" } else { "" }
+    let transport = s.cast.transport.clone()
+    s.cast.load = command(mut s, transport, MEDIA, "LOAD", ",\"media\":$media,\"autoplay\":true$from$chosen")
+    s.cast.media = 0
+    s.cast.next = ""
+    s.cast.over_at = 0.0
+    s.cast.sounds = []
+}
+
+/// Tells the TV which sound and which subtitles play.
+priv fn send_tracks(mut s: State) needs { Caster } {
+    if s.film.is_empty() || s.cast.media == 0 { return }
+    let all: Vec<str> = []
+    // The server gives each sound a name that starts with its number.
+    let start = "${s.film[0].sound + 1}. "
+    if s.cast.sounds.find_index({ t => (t.name ?? "").starts_with(start) }) is .Some(n) { all.push("${s.cast.sounds[n].id}") }
+    if s.film[0].words >= 0 { all.push("${s.film[0].words + 1}") }
+    let _ = media_command(mut s, "EDIT_TRACKS_INFO", ",\"activeTrackIds\":[${std.text.join(all, ",")}]")
+}
+
+/// The TV does not play for this app now.
+priv fn lose_tv(mut s: State, mut l: Line, why: str) needs { Caster } {
+    Caster.end()
+    save(mut s, mut l)
+    let found = std.mem.replace(mut s.cast.found, [])
+    s.cast = Cast { found, looking: s.cast.looking }
+    s.film.clear()
+    s.pages.retain({ p => p != .Remote })
+    if why.len() > 0 { s.told = why.clone(); s.told_at = s.now }
+}
+
+priv fn call_tv(mut s: State) needs { Caster } {
+    Caster.call(s.cast.tv.place)
+    s.cast.stage = .Calling
+    s.cast.called_at = s.now
+    s.cast.heard_at = s.now
+    s.cast.rest = []
+}
+
+/// Carries out an order with the TV. The result is false for an order that is not for the TV.
+pub fn cast_order(mut s: State, mut l: Line, o: Order) -> bool needs { Caster } {
+    if o is .Cast { n, id, from_ms } {
+        if n >= s.cast.found.len() { return true }
+        let why = cast_trouble(s, l.to)
+        if why.len() > 0 { s.form.note = why; return true }
+        let tv = Receiver { place: s.cast.found[n].place.clone(), name: s.cast.found[n].name.clone() }
+        if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { .. } { s.pages.truncate(s.pages.len() - 1) }
+        if is_casting(s) && s.cast.tv == tv { return true }
+        // The player of this device goes away.
+        if s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Player { s.pages.truncate(s.pages.len() - 1) }
+        if is_casting(s) { lose_tv(mut s, mut l, "") }
+        s.cast.tv = move tv
+        s.cast.since = s.now
+        call_tv(mut s)
+        start_at(mut s, id, from_ms)
+        return true
+    }
+    if !is_casting(s) { return false }
+    match o {
+        .Open { id, from_ms } => {
+            s.cast.next = "media/$id"
+            s.cast.next_at = s.now
+            s.cast.from = from_ms.to_f64() / 1000.0
+            l.ask(.Tracks { id })
+            l.ask(.Marks { id })
+        },
+        .OpenAir { id } => {
+            s.cast.next = "live/$id"
+            s.cast.next_at = 0.0
+            s.cast.from = 0.0
+        },
+        .Play => {
+            let _ = media_command(mut s, "PLAY")
+        },
+        .Pause => {
+            let _ = media_command(mut s, "PAUSE")
+            save(mut s, mut l)
+        },
+        .Seek { seconds } => {
+            s.cast.at = seconds
+            s.cast.at_time = s.now
+            s.cast.jump = media_command(mut s, "SEEK", ",\"currentTime\":$seconds")
+        },
+        .Sound { .. } | .Cues => send_tracks(mut s),
+        .Level { to } => {
+            s.cast.level = std.f64.clamp(to, 0.0, 1.0)
+            let _ = command(mut s, TO_TV, RECEIVER, "SET_VOLUME", ",\"volume\":{\"level\":${s.cast.level}}")
+        },
+        .Limit { .. } | .Volume { .. } => {},
+        .Close => {
+            let _ = media_command(mut s, "STOP")
+            save(mut s, mut l)
+            s.film.clear()
+            s.cast.media = 0
+            s.cast.next = ""
+        },
+        .CastOff => {
+            if s.cast.session.len() > 0 {
+                let session = std.json.encode(s.cast.session)
+                let _ = command(mut s, TO_TV, RECEIVER, "STOP", ",\"sessionId\":$session")
+            }
+            lose_tv(mut s, mut l, "")
+        },
+        .Watch { .. } => {
+            s.joining = false
+            s.told = "Stop the TV first, then watch together"
+            s.told_at = s.now
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Speaks with the TV. An app calls this in each turn of its loop. The result is true when
+/// the page looks different now.
+pub fn watch_cast(mut s: State, mut l: Line) -> bool needs { Caster } {
+    let changed = false
+    let looks = s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { ask: .Cast { .. } }
+    if looks != s.cast.looking { s.cast.looking = looks; Caster.look(looks) }
+    if looks && s.now - s.cast.looked_at > 0.4 {
+        s.cast.looked_at = s.now
+        let found = read_receivers(Caster.found())
+        if found != s.cast.found { s.cast.found = move found; changed = true }
+    }
+    if !is_casting(s) { return changed }
+    let wire = Caster.line()
+    if s.cast.stage == .Calling {
+        if wire == .Open {
+            say(mut s, TO_TV, CONNECTION, "{\"type\":\"CONNECT\"}")
+            // After a pause of the app, the TV can still play the same video.
+            if s.cast.session.is_empty() { let _ = command(mut s, TO_TV, RECEIVER, "LAUNCH", ",\"appId\":\"$PLAYER_APP\"") } else { let _ = command(mut s, TO_TV, RECEIVER, "GET_STATUS") }
+            s.cast.stage = .Starting
+            s.cast.heard_at = s.now
+            s.cast.beat_at = s.now
+        } else if s.now - s.cast.since > CALL_TIME {
+            let name = s.cast.tv.name.clone()
+            lose_tv(mut s, mut l, "$name does not answer")
+            return true
+        } else if wire == .Lost && s.now - s.cast.called_at > 1.5 { call_tv(mut s) }
+        return changed
+    }
+    if wire != .Open || s.now - s.cast.heard_at > QUIET_TIME {
+        s.cast.since = s.now
+        call_tv(mut s)
+        return true
+    }
+    if s.now - s.cast.beat_at > 5.0 {
+        s.cast.beat_at = s.now
+        say(mut s, TO_TV, HEARTBEAT, "{\"type\":\"PING\"}")
+    }
+    let more = Caster.hear()
+    if more.len() > 0 {
+        s.cast.heard_at = s.now
+        s.cast.rest.append_move(move more)
+        let .Some(all) = take_spoken(mut s.cast.rest) else {
+            lose_tv(mut s, mut l, "This TV speaks a different language")
+            return true
+        }
+        for m in all {
+            if !is_casting(s) { return true }
+            if take_word(mut s, mut l, m) { changed = true }
+        }
+    }
+    if s.cast.stage == .Starting && s.now - s.cast.since > CALL_TIME * 2.0 {
+        lose_tv(mut s, mut l, "The TV could not start its player")
+        return true
+    }
+    if s.cast.stage != .On { return changed }
+    if s.cast.next.len() > 0 && s.film.len() > 0 && (s.film[0].tracked || s.now - s.cast.next_at > 6.0) { load_video(mut s, l.to); return true }
+    if s.film.is_empty() { return changed }
+    if s.cast.over_at > 0.0 && s.now - s.cast.over_at > 6.0 {
+        // No episode came after this one.
+        s.film.clear()
+        s.pages.retain({ p => p != .Remote })
+        s.cast.over_at = 0.0
+        return true
+    }
+    if s.cast.media != 0 && s.now - s.cast.asked_at > 2.0 {
+        s.cast.asked_at = s.now
+        let _ = media_command(mut s, "GET_STATUS")
+    }
+    if s.cast.moves {
+        s.film[0].position = s.cast.at + s.now - s.cast.at_time
+        if s.film[0].length > 0.0 { s.film[0].position = s.film[0].position.min(s.film[0].length) }
+        if s.now - s.cast.saved_at > 10.0 { s.cast.saved_at = s.now; save(mut s, mut l) }
+    }
+    if s.cast.shown != s.film[0].position.to_i64() { s.cast.shown = s.film[0].position.to_i64(); changed = true }
+    changed
+}
+
+priv fn read_receivers(text: str) -> Vec<Receiver> {
+    let out: Vec<Receiver> = []
+    for line in text.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 2 { out.push(Receiver { place: parts[0].clone(), name: parts[1].clone() }) }
+    }
+    out
+}
+
+/// Reads one message of the TV.
+priv fn take_word(mut s: State, mut l: Line, m: Spoken) -> bool needs { Caster } {
+    let known: Option<Kind0> = try std.json.decode<Kind0>(m.text)
+    let .Some(k) = known else { return false }
+    match k.kind {
+        "PING" => {
+            say(mut s, m.from, HEARTBEAT, "{\"type\":\"PONG\"}")
+            false
+        },
+        "CLOSE" if m.from == s.cast.transport && m.from.len() > 0 => {
+            lose_tv(mut s, mut l, "The TV stopped")
+            true
+        },
+        "LAUNCH_ERROR" => {
+            lose_tv(mut s, mut l, "The TV could not start its player")
+            true
+        },
+        "LOAD_FAILED" | "LOAD_CANCELLED" if k.number == s.cast.load && s.film.len() > 0 => {
+            s.film[0].trouble = "The TV cannot play this video"
+            true
+        },
+        "RECEIVER_STATUS" => {
+            let read: Option<TvReply> = try std.json.decode<TvReply>(m.text)
+            if read is .Some(r) { take_tv_status(mut s, mut l, r.status) } else { false }
+        },
+        "MEDIA_STATUS" => {
+            let read: Option<MediaReply> = try std.json.decode<MediaReply>(m.text)
+            let .Some(r) = read else { return false }
+            let changed = false
+            for x in r.status { if is_casting(s) && take_media_status(mut s, mut l, k.number, x) { changed = true } }
+            changed
+        },
+        _ => false,
+    }
+}
+
+priv fn take_tv_status(mut s: State, mut l: Line, status: TvStatus) -> bool needs { Caster } {
+    if status.volume.level is .Some(level) { s.cast.level = level }
+    let ours: Option<u64> = status.applications.find_index({ a => a.app == PLAYER_APP && a.transport.len() > 0 && (s.cast.session.is_empty() || a.session == s.cast.session) })
+    let .Some(n) = ours else {
+        if s.cast.session.is_empty() { return true }
+        // A person started something different on the TV.
+        lose_tv(mut s, mut l, "The TV stopped")
+        return true
+    }
+    if s.cast.stage == .On { return true }
+    s.cast.session = status.applications[n].session.clone()
+    s.cast.transport = status.applications[n].transport.clone()
+    s.cast.stage = .On
+    let transport = s.cast.transport.clone()
+    say(mut s, transport, CONNECTION, "{\"type\":\"CONNECT\"}")
+    if s.cast.next.is_empty() { let _ = command(mut s, transport, MEDIA, "GET_STATUS") }
+    true
+}
+
+priv fn take_media_status(mut s: State, mut l: Line, number: i64, x: MediaStatus) -> bool needs { Caster } {
+    if s.film.is_empty() || s.cast.next.len() > 0 { return false }
+    // The TV can still speak of the video before this one.
+    if s.cast.media == 0 && s.cast.load != 0 && number != s.cast.load { return false }
+    if s.cast.media != 0 && x.id != s.cast.media { return false }
+    s.cast.media = x.id
+    if x.media is .Some(m) {
+        if (m.duration ?? 0.0) > 0.0 { s.film[0].length = m.duration ?? 0.0 }
+        if m.tracks is .Some(tracks) {
+            let first = s.cast.sounds.is_empty()
+            s.cast.sounds = [CastTrack { id: t.id, kind: t.kind.clone(), name: t.name.clone() } for t in tracks if t.kind == "AUDIO"]
+            if first && s.cast.sounds.len() > 0 && s.film[0].sound > 0 { send_tracks(mut s) }
+        }
+    }
+    if x.state == "IDLE" {
+        s.cast.moves = false
+        match x.reason ?? "" {
+            "FINISHED" if s.cast.over_at == 0.0 => {
+                s.cast.over_at = s.now
+                s.film[0].playing = false
+                s.film[0].position = s.film[0].length
+                save(mut s, mut l)
+                film_over(mut s, mut l)
+            },
+            "ERROR" => { s.film[0].trouble = "The TV cannot play this video" },
+            "CANCELLED" | "INTERRUPTED" => lose_tv(mut s, mut l, "The TV stopped"),
+            _ => {},
+        }
+        return true
+    }
+    s.film[0].ready = true
+    s.film[0].playing = x.state != "PAUSED"
+    s.cast.moves = x.state == "PLAYING"
+    // An answer from before the jump has the old place.
+    if number == 0 || number >= s.cast.jump {
+        s.cast.at = x.at
+        s.cast.at_time = s.now
+        s.film[0].position = x.at
+    }
+    true
+}
+
+/// The TVs to choose from.
+priv fn draw_receivers(mut v: ui.View<Msg>, s: State, id: i64) {
+    let high = 48.0f32
+    if s.cast.found.is_empty() {
+        v.row("none", ui.Box { h: .Fixed { pt: high }, align: .Center }) { mut v => write(mut v, "text", "Looking for TVs on this network...", face(MEDIUM, 15.0), QUIET) }
+        return
+    }
+    v.scroll("receivers", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(s.cast.found.len().to_f32(), 5.5) * high } }) { mut v =>
+        for n in 0..s.cast.found.len() {
+            let on = is_casting(s) && s.cast.tv == s.cast.found[n]
+            v.row_at("receiver", n, ui.Box { w: .Fill, h: .Fixed { pt: high }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), pressed_bg: .Some(VEIL2), radius: 10.0 }) }) { mut v =>
+                v.on_click(.CastTo { n, id })
+                v.describe_label("Play on ${s.cast.found[n].name}")
+                icon(mut v, "tv", 20.0, if on { PINK } else { TEXT })
+                write(mut v, "name", s.cast.found[n].name, face(MEDIUM, 16.0), INK)
+            }
+        }
+    }
+}
+
+/// What the TV does now, in one line.
+priv fn cast_word(s: State) -> str {
+    if s.film.len() > 0 && s.film[0].trouble.len() > 0 { return s.film[0].trouble.clone() }
+    let name = s.cast.tv.name
+    if s.cast.stage != .On || s.film.len() > 0 && !s.film[0].ready { return "Starting on $name" }
+    if s.film.len() > 0 && !s.film[0].playing { "Paused on $name" } else { "Playing on $name" }
+}
+
+priv fn has_remote(s: State) -> bool { is_casting(s) && s.film.len() > 0 && !(s.pages.len() > 0 && s.pages[s.pages.len() - 1] == .Remote) }
+
+/// The bar at the bottom of each page while a TV plays.
+priv fn draw_cast_strip(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let f = s.film[0]
+    let phone = is_phone(size)
+    let high = strip_height(size)
+    let wide = if phone { size.w - 16.0 } else { std.f32.min(size.w - 48.0, 560.0) }
+    v.col("cast-place", ui.Box { justify: .End, align: .Center, pad: insets(0.0, 0.0, 0.0, if phone { std.f32.max(s.under - 2.0, 8.0) } else { 16.0 + s.under }), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(LIFT2), radius: 16.0, shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.55, fade_enter: true, fade_exit: true })
+        v.row("cast", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, align: .Center, gap: 10.0, pad: insets(18.0, 0.0, 10.0, 0.0), style: st }) { mut v =>
+            let words = wide - 118.0
+            v.row("video", ui.Box { w: .Fixed { pt: words + 36.0 }, h: .Fixed { pt: high }, align: .Center, gap: 14.0 }) { mut v =>
+                v.on_click(.Remote)
+                v.describe_label("Show the remote control")
+                icon(mut v, "tv", 22.0, PINK)
+                v.col("words", ui.Box { w: .Fixed { pt: words }, gap: 1.0 }) { mut v =>
+                    line_of(mut v, "name", name_of(f.item), words, face(BOLD, 14.5), INK)
+                    line_of(mut v, "state", cast_word(s), words, face(REGULAR, 13.0), QUIET)
+                }
+            }
+            icon_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, 44.0, CLEAR, .Toggle)
+        }
+    }
+}
+
+priv fn cast_line(mut v: ui.View<Msg>, key: str, name: str, part: f32, long: f32, is_level: bool) {
+    v.row(key, ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        v.describe_label(name)
+        v.canvas("line", ui.Size { w: long, h: 36.0 }, { mut c, _t =>
+            c.line(.{ x: 2.0, y: 18.0 }, .{ x: long - 2.0, y: 18.0 }, ui.canvas.StrokeStyle { ink: ui.Color.srgb(255, 255, 255, 0.2), width: 5.0, caps: ui.CAP_ROUND })
+            if part > 0.0 { c.line(.{ x: 2.0, y: 18.0 }, .{ x: 2.0 + (long - 4.0) * part, y: 18.0 }, ui.canvas.StrokeStyle { ink: PINK, width: 5.0, caps: ui.CAP_ROUND }) }
+            c.arc(.{ x: 7.0 + (long - 14.0) * part, y: 18.0 }, 3.5, 0.0, 6.2832, ui.canvas.StrokeStyle { ink: INK, width: 7.0 })
+        })
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Left, .. } => {
+                let to = std.f32.clamp((e.x - e.rect.x) / e.rect.w, 0.0, 1.0)
+                .Send(if is_level { .Do { order: .Level { to: to.to_f64() } } } else { .Seek { part: to } })
+            },
+            _ => .Pass,
+        } })
+    }
+}
+
+priv fn cast_poster(mut v: ui.View<Msg>, s: State, i: Item, high: f32) {
+    let tall = picture_of(s, poster_key(poster_id(s, i)))
+    let wide = picture_of(s, still_key(i.id))
+    // Many videos have no poster, but almost all have a picture from inside.
+    let (w, picture) = if tall.is_none() && !wide.is_none() { (high * 16.0 / 9.0, wide) } else { (high / 1.5, tall) }
+    v.stack("poster", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(GROUND, tint_of(i.title), 0.6)), radius: 10.0, clip_children: true, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 }) }) { mut v =>
+        if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: 10.0, fade_enter: true })) }
+    }
+}
+
+/// The page with the remote control.
+priv fn draw_remote(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if s.film.is_empty() { return }
+    let f = s.film[0]
+    let phone = is_phone(size)
+    let side = side_of(size)
+    if f.channel == 0 { backdrop(mut v, s, f.item.id, size) }
+    let wide = std.f32.min(size.w - side * 2.0, 460.0)
+    v.scroll("remote", ui.Box.fill()) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, align: .Center, pad: insets(side, s.over + BAR + (if phone { 8.0 } else { 24.0 }), side, 40.0 + s.under) }) { mut v =>
+            v.col("body", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
+                if f.channel == 0 {
+                    let high = std.f32.min(std.f32.clamp(size.h * 0.32, 150.0, 320.0), wide * 9.0 / 16.0)
+                    v.row("poster-place", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 0.0, 0.0, 20.0) }) { mut v => cast_poster(mut v, s, f.item, high) }
+                }
+                line_of(mut v, "name", if f.channel != 0 && program_at(s, f.channel, (s.now + s.tv.apart).to_i64()) is .Some(p) { p.title } else { f.item.title }, wide, face(BOLD, if phone { 24.0 } else { 26.0 }), INK)
+                if f.item.season.is_some() { line_of(mut v, "place", "${place_of(f.item)}${if f.item.episode_name.is_empty() { "" } else { ", ${f.item.episode_name}" }}", wide, face(MEDIUM, 16.0), TEXT) }
+                v.row("state", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    icon(mut v, "tv", 16.0, PINK)
+                    line_of(mut v, "text", cast_word(s), wide - 30.0, face(MEDIUM, 15.0), QUIET)
+                }
+                if f.channel == 0 {
+                    let part = if f.length > 0.0 { std.f64.clamp(f.position / f.length, 0.0, 1.0).to_f32() } else { 0.0f32 }
+                    cast_line(mut v, "seek", "Place in the video", part, wide, false)
+                    v.row("times", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
+                        clock(mut v, "from", f.position, .Start)
+                        v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                        clock(mut v, "to", f.length, .End)
+                    }
+                }
+                let (small, main) = if phone { (58.0f32, 76.0f32) } else { (48.0f32, 62.0f32) }
+                v.row("keys", ui.Box { w: .Fixed { pt: wide }, align: .Center, justify: .Center, gap: 18.0, pad: insets(0.0, 8.0, 0.0, 8.0) }) { mut v =>
+                    if f.channel == 0 { icon_button(mut v, "rewind", "Go back 10 seconds", "gobackward.10", small, CLEAR, .Jump { by: -10.0 }) }
+                    icon_button(mut v, "toggle", if f.playing { "Pause" } else { "Play" }, if f.playing { "pause.fill" } else { "play.fill" }, main, VEIL2, .Toggle)
+                    if f.channel == 0 { icon_button(mut v, "skip", "Skip 30 seconds", "goforward.30", small, CLEAR, .Jump { by: 30.0 }) }
+                }
+                for x in skips_at(s, f.position) { v.row(x.name, ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 0.0, 0.0, 10.0) }) { mut v => button(mut v, "go", x.name, .Main, .LeaveOut { to: x.to }) } }
+                v.row("volume", ui.Box { w: .Fixed { pt: wide }, align: .Center, gap: 12.0 }) { mut v =>
+                    icon(mut v, "speaker.fill", 15.0, QUIET)
+                    cast_line(mut v, "level", "Volume of the TV", s.cast.level.to_f32(), wide - 60.0, true)
+                    icon(mut v, "speaker.wave.2.fill", 17.0, QUIET)
+                }
+                if f.sounds.len() > 1 {
+                    label(mut v, "sounds-label", "Sound")
+                    v.spacer("sounds-gap", .Fixed { pt: 1.0 }, .Fixed { pt: 7.0 })
+                    buttons(mut v, "sounds", [Button { text: f.sounds[n].name.clone(), msg: .Sound { n }, on: n == f.sound } for n in 0..f.sounds.len()], wide)
+                }
+                if f.subtitles.len() > 0 {
+                    v.spacer("subtitles-room", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+                    label(mut v, "subtitles-label", "Subtitles")
+                    v.spacer("subtitles-gap", .Fixed { pt: 1.0 }, .Fixed { pt: 7.0 })
+                    let all: Vec<Button> = [Button { text: "Off", msg: .Subtitles { n: -1 }, on: f.words < 0 }]
+                    for n in 0..f.subtitles.len() { all.push(Button { text: f.subtitles[n].name.clone(), msg: .Subtitles { n: n.to_i64() }, on: f.words == n.to_i64() }) }
+                    buttons(mut v, "subtitles", all, wide)
+                }
+                v.row("stop", ui.Box { w: .Fixed { pt: wide }, justify: .Center, pad: insets(0.0, 24.0, 0.0, 0.0) }) { mut v => button_as(mut v, "off", "xmark", "Stop the TV", .Other, .Hug, if phone { 48.0 } else { 40.0 }, .Do { order: .CastOff }) }
+            }
+        }
+    }
+    v.key(.Space, ui.Mods {}, .Toggle)
+    v.key(.Left, ui.Mods {}, .Jump { by: -10.0 })
+    v.key(.Right, ui.Mods {}, .Jump { by: 30.0 })
+}

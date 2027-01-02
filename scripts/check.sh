@@ -12,6 +12,7 @@ if [ "$(uname)" = Darwin ]; then
     blood lint wma
     blood lint wmv
     blood lint subpics
+    blood check bloodshelf_cast
     blood check bloodshelf_mac
     blood check bloodshelf_ios
 fi

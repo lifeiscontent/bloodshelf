@@ -1,0 +1,12 @@
+/// Finds the TVs of the home that can play from an address, for the apps of Apple. `bloodshelf_client` speaks with them.
+Package {
+    name: "bloodshelf_cast"
+    deps: [
+        Dep { name: "bloodshelf_client", source: .Path { path: "../client" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {
+        symbols: ["media_cast_*"]
+        // `scripts/bundle-ios.sh` compiles the same file for the phone.
+        macos: Link { c_sources: ["cast.m"], c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["Foundation", "Network", "Security"] }
+    }
+}

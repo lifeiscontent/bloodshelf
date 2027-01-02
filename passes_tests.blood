@@ -1,0 +1,41 @@
+namespace bloodshelf
+
+test "a TV plays one film with a pass until its device signs out" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("K7QF-29XM-T4B0", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/one.mp4", b"film")?
+        put_video("/v/one.mp4", "Harbour")?
+        let s = http.TestServer.new()?
+        let made = s.call(ask(.Post, "/api/setup", "", "{\"token\":\"K7QF-29XM-T4B0\",\"name\":\"Ada\",\"password\":\"$PASSWORD\"}"))
+        let cookie = made.headers_all("set-cookie")[0].split(";")[0].clone()
+        let until = now_seconds() + 60
+        let start = "/pass/$until-${pass_proof(token_hash(cookie.split("=")[1]), until, "media/1")}/"
+
+        let res = s.get("${start}media/1")
+        assert res.status == 200 && res.body == b"film" && res.header("access-control-allow-origin") == .Some("*")
+        // It does not open a different film, a different kind of media, or a changed proof.
+        assert s.get("${start}media/2").status == 403
+        assert s.get("${start}music/1").status == 403
+        assert s.get("${start.replace("-", "-1")}media/1").status == 403
+        assert s.get("${start}media/1/card").status == 200
+
+        assert s.call(ask(.Post, "/api/logout", cookie, "")).status == 204
+        assert s.get("${start}media/1").status == 403
+    }
+}
+
+test "a pass has an end" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, GuardLive("", false) } {
+        open_library()?
+        let .Some(v) = visitor(cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?))? else { fail std.NotFound {} }
+        let key = sql"SELECT token FROM devices WHERE id = ${v.device}".scalar<Vec<u8>>()?
+        for (age, good) in [(60i64, true), (-60i64, false), (MOST_PASS_SECONDS + 60, false)] {
+            let until = now_seconds() + age
+            assert pass_holder("$until-${pass_proof(key, until, "media/1")}", "media/1")?.is_some() == good
+        }
+    }
+}

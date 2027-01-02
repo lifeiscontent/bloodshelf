@@ -512,6 +512,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             .Player
         },
         .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
+        .Cast { .. } | .CastOff | .Level { .. } => .Nothing,
     }
 }
 

@@ -3,7 +3,7 @@
 namespace bloodshelf_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Remote, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
 
 @derive(Copy, Eq, Show)
 pub enum Menu { None, Genre, Sort }
@@ -167,11 +167,15 @@ pub enum Msg {
     LeaveOut { to: Target }
     Chapter { by: i64 }
     Change1 { deed: Deed }
+    /// Plays the video `id` on the TV `n` of the list.
+    CastTo { n: u64, id: i64 }
+    /// Shows the remote control of the TV.
+    Remote
 }
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 } }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -207,6 +211,10 @@ pub struct Playing {
     pub marks: Marks = Marks {},
     /// The channel that plays, or 0 for a video of the library.
     pub channel: i64 = 0,
+    /// A TV shows the film with AirPlay, and this window does not.
+    pub on_air: bool = false,
+    /// The app knows the sounds and the subtitles.
+    pub tracked: bool = false,
     /// The time of the day of the picture on the screen, and the ends of what the player can play. See `air_place`.
     pub at: f64 = 0.0,
     pub early: f64 = 0.0,
@@ -386,6 +394,7 @@ pub struct State {
     /// The photo on the full window, or nothing.
     pub viewer: Vec<Viewer> = [],
     pub tv: Tv = Tv {},
+    pub cast: Cast = Cast {},
     pub together: Together = Together {},
     /// The viewings that the person can join, and the time of the next question about them.
     pub viewings: Vec<OpenViewing> = [],
@@ -533,6 +542,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                     for i in g.first * g.columns..std.num.min(g.end * g.columns, s.works.len()) { out.push((poster_key(s.works[i].id), .Poster)) }
                 }
             },
+            .Remote => { if s.film.len() > 0 { out.push((glow_key(s.film[0].item.id), .Glow)); out.push((poster_key(poster_id(s, s.film[0].item)), .Poster)); out.push((still_key(s.film[0].item.id), .Wide)) } },
             .Player | .Account | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {},
         }
     }
@@ -666,7 +676,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if stage_at(s) is .Some(at) { out.push(s.shelves[at.0].works[at.1].id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Remote | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {} }
     }
     out
 }
@@ -789,6 +799,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             record_now(mut s, channel)
             wake(mut s)
         },
+        .CastTo { n, id } => {
+            let here = s.film.len() > 0 && s.film[0].item.id == id
+            let from_ms = if here { (s.film[0].position * 1000.0).to_i64() } else if find_item(s.home, id) is .Some(i) { i.resume_ms } else { 0i64 }
+            s.orders.push(.Cast { n, id, from_ms })
+        },
+        .Remote => { if has_remote(s) { s.pages.push(.Remote) } },
         .Change1 { deed } => send_deed(mut s, deed.clone()),
         .Jump { by } => {
             if s.film.len() > 0 {
@@ -1103,8 +1119,9 @@ priv fn limit_quality(mut s: State) {
 /// Puts the tracks of the open film into the player, with the languages of the film before it.
 pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>, move qualities: Vec<Quality>) {
     if s.film.is_empty() { return }
+    s.film[0].tracked = true
     let here = download_of(s, s.film[0].item.id)
-    if here is .Some(d) && d.done {
+    if here is .Some(d) && d.done && !is_casting(s) {
         // The file has one sound, and its pictures stay as they are.
         s.film[0].sounds = if d.sound_name.is_empty() { [] } else { [Track { id: "", language: "", name: d.sound_name.clone() }] }
         // The player of a phone has only the words in the file, and the pictures of subtitles are not on this device.
@@ -1115,7 +1132,8 @@ pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Tr
         return
     }
     s.film[0].sounds = move sounds
-    s.film[0].subtitles = move subtitles
+    // A TV shows only text.
+    s.film[0].subtitles = if is_casting(s) { [t.clone() for t in subtitles if !t.pictures] } else { move subtitles }
     s.film[0].qualities = move qualities
     if s.lines > 0 { limit_quality(mut s) }
     if s.sound_language.len() > 0 {
@@ -1146,7 +1164,8 @@ priv fn start_at(mut s: State, id: i64, from_ms: i64) {
     silence(mut s)
     s.film = [Playing { item, position: from_ms.to_f64() / 1000.0, woke: s.now }]
     s.orders.push(.Open { id, from_ms })
-    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { s.pages.push(.Player) }
+    let page: Page = if is_casting(s) { .Remote } else { .Player }
+    if s.pages.is_empty() || s.pages[s.pages.len() - 1] != page { s.pages.push(page) }
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
@@ -1171,6 +1190,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Some(.Listening) => draw_listening(mut v, s, size),
             .None => if s.shelves.is_empty() { draw_empty(mut v, s, size) } else { draw_tonight(mut v, s, size) },
             .Some(.Details { id }) | .Some(.Show { id }) => draw_details(mut v, s, id, size),
+            .Some(.Remote) => draw_remote(mut v, s, size),
             .Some(.Account) => draw_account(mut v, s, size),
             .Some(.Form { ask }) => draw_form(mut v, s, ask, size),
             .Some(.Match { .. }) => draw_match(mut v, s, size),
@@ -1180,7 +1200,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if page == .Some(.Photo) { return }
         if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }
-        draw_strip(mut v, s, size)
+        if s.ear.is_empty() && has_remote(s) { draw_cast_strip(mut v, s, size) } else { draw_strip(mut v, s, size) }
         draw_bar(mut v, s, size, page)
         if page.is_none() { draw_away(mut v, s, size) }
         draw_told(mut v, s)

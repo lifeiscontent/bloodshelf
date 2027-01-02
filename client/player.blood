@@ -2,6 +2,11 @@
 namespace bloodshelf_client
 
 priv const PLAYER_SIDE: f32 = 32.0
+priv const KEY: f32 = 40.0
+priv const KEY_GAP: f32 = 8.0
+/// The place of the button for AirPlay: from the right, from below, and its size. It is a part of the system and not of
+/// this page, and it is to the left of the two last buttons.
+pub const AIR_PLACE: (f32, f32, f32) = (PLAYER_SIDE + (KEY + KEY_GAP) * 2.0, 18.0, KEY)
 
 priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
     let lines = s.lines
@@ -13,7 +18,7 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
             _ => .Pass,
         } })
         if f.channel != 0 && (!f.ready || f.trouble.len() > 0) { draw_tuning(mut v, s, f, size); return }
-        if f.ready {
+        if f.on_air { draw_on_air(mut v) } else if f.ready {
             // The film keeps its shape.
             let shape = f.width.to_f32() / std.f32.max(f.height.to_f32(), 1.0)
             let w = std.f32.min(size.w, size.h * shape)
@@ -41,6 +46,13 @@ priv fn draw_player(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Full)
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Mute)
     v.key(.Char { ch: 'c' }, ui.Mods {}, .Captions)
+}
+
+priv fn draw_on_air(mut v: ui.View<Msg>) {
+    v.col("on-air", ui.Box { align: .Center, justify: .Center, gap: 16.0, ..ui.Box.fill() }) { mut v =>
+        icon(mut v, "tv", 64.0, QUIET)
+        write(mut v, "text", "Playing with AirPlay", face(BOLD, 22.0), INK)
+    }
 }
 
 /// Draws the subtitles. They go up when the controls are on the screen.
@@ -184,8 +196,27 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                 if chapter_at(f.marks.chapters, f.position) is .Some(n) { write(mut v, "chapter", f.marks.chapters[n].title, face(MEDIUM, 14.0), TEXT) }
                 v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
                 if f.sounds.len() > 1 || f.subtitles.len() > 0 || f.qualities.len() > 0 { key_button(mut v, "choices", "Sound, subtitles and quality", if f.words >= 0 { "captions.bubble.fill" } else { "captions.bubble" }, .Choices) }
+                v.spacer("air", .Fixed { pt: KEY }, .Fixed { pt: KEY })
+                if can_cast(s) { key_button(mut v, "cast", "Play on a TV", "tv", .Ask { ask: .Cast { id: f.item.id } }) }
                 key_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .Full)
             }
         }
     }
+}
+
+/// The number of the chosen subtitles among those that are text. A TV with AirPlay gets only these.
+pub fn air_words(s: State) -> Option<u64> {
+    if s.film.is_empty() || !s.film[0].on_air || s.film[0].words < 0 { return .None }
+    let at = s.film[0].words.to_u64()
+    if s.film[0].subtitles[at].pictures { return .None }
+    let before: u64 = 0
+    for n in 0..at { if !s.film[0].subtitles[n].pictures { before += 1 } }
+    .Some(before)
+}
+
+/// The button for AirPlay is on the screen, because the controls of a film are.
+pub fn shows_air(s: State) -> bool {
+    if s.film.is_empty() || s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Player { return false }
+    let f = s.film[0]
+    f.channel == 0 && can_cast(s) && !s.cast.looking && !(f.quiet && f.playing && !f.choices && f.trouble.is_empty())
 }

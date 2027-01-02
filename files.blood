@@ -80,6 +80,6 @@ pub layer MediaExchange: http.Exchange needs { http.App, Files } {
 
 priv fn head_of(res: http.Response) -> http.ResponseHead fails { http.InvalidHeader } {
     let head = http.ResponseHead.new(res.status).with_content_type(res.content_type)?
-    for name in ["Accept-Ranges", "Content-Range"] { if res.header(name) is .Some(value) { head = head.with_header(name, value)? } }
+    for name in ["Accept-Ranges", "Content-Range", "Access-Control-Allow-Origin"] { if res.header(name) is .Some(value) { head = head.with_header(name, value)? } }
     head
 }

@@ -274,8 +274,8 @@ priv fn one_line(text: str) -> str { text.replace("\r", "").replace("\n\n", " ")
 /// The bar at the top: the places of the app, the search and the person.
 priv fn draw_bar(mut v: ui.View<Msg>, s: State, size: ui.Size, page: Option<Page>) {
     let phone = is_phone(size)
-    let sub = page is .Some(.Album { .. }) || page is .Some(.Program { .. }) || page is .Some(.Channel { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. }) || page is .Some(.Form { .. }) || page is .Some(.Match { .. }) || s.pages.len() > 1
-    let over = (page is .None && !at_music(s) && !at_photos(s) && !at_tv(s)) || page is .Some(.Program { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Details { .. }) || page is .Some(.Show { .. })
+    let sub = page is .Some(.Album { .. }) || page is .Some(.Program { .. }) || page is .Some(.Channel { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Remote) || page is .Some(.Details { .. }) || page is .Some(.Show { .. }) || page is .Some(.Form { .. }) || page is .Some(.Match { .. }) || s.pages.len() > 1
+    let over = (page is .None && !at_music(s) && !at_photos(s) && !at_tv(s)) || page is .Some(.Program { .. }) || page is .Some(.Record { .. }) || page is .Some(.Playlist { .. }) || page is .Some(.Listening) || page is .Some(.Remote) || page is .Some(.Details { .. }) || page is .Some(.Show { .. })
     // A picture can be light, thus a shade goes from the bar down to the picture.
     if over {
         let shade = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(GROUND.with_alpha(0.0)), gradient: .Some(ui.Gradient { from: GROUND.with_alpha(0.93), to: GROUND.with_alpha(0.0), vertical: true }) })

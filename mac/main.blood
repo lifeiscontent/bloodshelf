@@ -47,7 +47,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, MacFiles, bloodshelf_client.StoreIn("$data/Downloads"),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, MacFiles, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
     } {
         let args = std.os.args()
         run(Start {
@@ -60,7 +60,7 @@ pub fn main() -> u8 {
 }
 
 /// Runs the app until the window closes, or until the script ends.
-pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bloodshelf_client.Files, bloodshelf_client.Store } {
+pub fn run(start: Start) -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.Host, http.Client, bloodshelf_client.Files, bloodshelf_client.Store, bloodshelf_client.Caster } {
     let asks: std.sync.Channel<bloodshelf_client.Asked> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<bloodshelf_client.Answered> = std.sync.Channel.new(0)
     let looks: std.sync.Channel<Look> = std.sync.Channel.new(0)
@@ -99,7 +99,7 @@ priv fn open_window(hidden: bool, size: ui.Size, fonts: str) -> ui.Window needs 
     sh
 }
 
-priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, answers: std.sync.Channel<bloodshelf_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host } {
+priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, answers: std.sync.Channel<bloodshelf_client.Answered>, looks: std.sync.Channel<Look>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, objc.ObjcArc, objc.AutoreleasePool, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ui.desktop.Host, bloodshelf_client.Caster } {
     let hidden = start.hidden
     let script = start.script
     let sh = open_window(hidden, start.size, find_fonts())
@@ -125,6 +125,9 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let songs: Vec<Film> = Vec.new_linear<Film>()
     let saved = 0.0
     let to_field = false
+    let air_used = false
+    let air_open = false
+    let air_words: Option<u64> = .None
     // The sound that the player must change to, or a negative number.
     let sound: i64 = -1
     let shown_note = ""
@@ -145,7 +148,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(if s.film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, bloodshelf_client.draw, bloodshelf_client.on)
+            sh.poll_inputs_with(if film.is_empty() { 16u64 } else { 6u64 }, mut into, mut w, mut s, text, bloodshelf_client.draw, bloodshelf_client.on)
         }
         if !open { break }
         s.now = host_now()
@@ -185,11 +188,17 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
         bloodshelf_client.ask_missing(mut s, album, mut l)
         if s.orders.len() > 0 { w.invalidate() }
         for o in std.mem.replace(mut s.orders, []) {
+            if bloodshelf_client.cast_order(mut s, mut l, o) {
+                // The TV plays now, and not this window.
+                if bloodshelf_client.is_casting(s) && film.len() > 0 { close_all(mut film); sh.clear_external(bloodshelf_client.FILM) }
+                w.invalidate()
+                continue
+            }
             match o {
                 .Open { id, from_ms } => {
                     close_all(mut film)
                     let turn = if s.film.len() > 0 { s.film[0].item.turn } else { 0 }
-                    let (from, proof) = if bloodshelf_client.local_film(s, id) is .Some(name) { (bloodshelf_client.file_address("${start.data}/Downloads", name), "") } else { ("${l.to.address}/media/$id/film.m3u8", l.to.cookie.clone()) }
+                    let (from, proof) = if bloodshelf_client.local_film(s, id) is .Some(name) { (bloodshelf_client.file_address("${start.data}/Downloads", name), "") } else { (bloodshelf_client.player_address(s, l.to, "media/$id"), l.to.cookie.clone()) }
                     if Film.open(from, proof, turn) is .Some(f) { film.push_linear(move f) }
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }
@@ -203,7 +212,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 },
                 .OpenAir { id } => {
                     close_all(mut film)
-                    if Film.open("${l.to.address}/live/$id/film.m3u8", l.to.cookie, 0) is .Some(f) { film.push_linear(move f) }
+                    if Film.open(bloodshelf_client.player_address(s, l.to, "live/$id"), l.to.cookie, 0) is .Some(f) { film.push_linear(move f) }
                     if film.len() > 0 {
                         if script.len() > 0 { film[0].set_volume(0.0f32) }
                         film[0].play()
@@ -279,6 +288,20 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 s.film[0].position = film[0].position()
                 w.invalidate()
             }
+            let on_air = film[0].is_on_air()
+            if on_air != s.film[0].on_air { s.film[0].on_air = on_air; w.invalidate() }
+            let words = bloodshelf_client.air_words(s)
+            if words != air_words && film[0].is_ready() { air_words = words; film[0].choose_words(words) }
+            if on_air && std.f64.abs(film[0].position() - s.film[0].position) > 0.2 {
+                s.film[0].ready = true
+                s.film[0].position = film[0].position()
+                w.invalidate()
+            }
+            // The button is in the line of the controls. Its list must not go away while the person reads it.
+            let shown = bloodshelf_client.shows_air(s)
+            if shown || air_open { air_open = film[0].offer_air(sh.core.host_handle()) } else { hide_air_button(false) }
+            air_used = true
+            if air_open { s.film[0].woke = s.now }
             if sound >= 0 && film[0].is_ready() {
                 film[0].choose_sound(sound.to_u64())
                 sound = -1
@@ -310,8 +333,10 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 w.invalidate()
             }
         }
+        if air_used && (film.is_empty() || s.film.is_empty()) { hide_air_button(true); air_used = false; air_open = false; air_words = .None }
         if bloodshelf_client.slide(mut s) { w.invalidate() }
         if bloodshelf_client.watch_tv(mut s, mut l) { w.invalidate() }
+        if bloodshelf_client.watch_cast(mut s, mut l) { w.invalidate() }
         if bloodshelf_client.watch_downloads(mut s, mut l) { w.invalidate() }
         if follow_song(mut s, mut l, script.len() > 0, mut songs) { w.invalidate() }
         let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }

@@ -22,6 +22,7 @@
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
+/// With `SHOTS_CAST`, it plays on the first TV of the list. Use this only with a stand-in for a TV.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
 
@@ -37,7 +38,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodshelf_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles, bloodshelf_client.StoreIn("$data/Downloads"),
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles, bloodshelf_client.StoreIn("$data/Downloads"), bloodshelf_cast.AppleCast, bloodshelf_cast.AppleCaster,
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -176,6 +177,25 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/down-home.png" },
             ][0..].to_vec() }
             script.append_move(move steps)
+        } else if std.sys.Env.var("SHOTS_CAST") is .Some(kind) {
+            script.append_move([
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/cast-film.png", msg: .Some(.Ask { ask: .Cast { id: film ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/cast-ask.png" },
+            ])
+            if kind == "play" { script.append_move([
+                bloodshelf_mac.Step { seconds: 0.5, msg: .Some(.CastTo { n: 0, id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/cast-remote.png", msg: .Some(.Seek { part: 0.5 }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Subtitles { n: 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Sound { n: 1 }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.Do { order: .Level { to: 0.3 } }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/cast-seek.png", msg: .Some(.Toggle) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/cast-pause.png", msg: .Some(.Tonight) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/cast-home.png", msg: .Some(.Play { id: show ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/cast-episode.png", msg: .Some(.Seek { part: 0.97 }) },
+                bloodshelf_mac.Step { seconds: 12.0, shot: "$dir/cast-next.png", msg: .Some(.Do { order: .CastOff }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/cast-end.png" },
+            ]) }
         } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
             for step in [
                 bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
