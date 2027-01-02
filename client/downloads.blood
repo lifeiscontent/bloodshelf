@@ -1,0 +1,607 @@
+/// Keeps videos on this device, for the time when the server does not answer.
+///
+/// The server makes one file of a video. The app gets this file, and it also keeps what the pages need: the pictures,
+/// the words and the marks. Each thing has its own file, thus the threads of the app do not disturb each other.
+namespace bloodshelf_client
+
+/// The directory for the downloads of this device. A name has no slash.
+pub shareable service Store {
+    fn read(name: str) -> Option<Vec<u8>>
+    /// Replaces a file. The result is false when the device has no space.
+    fn write(name: str, data: Vec<u8>) -> bool
+    /// Puts bytes into a file, from `at`.
+    fn put(name: str, at: u64, data: Vec<u8>) -> bool
+    /// The size is 0 when the file does not exist.
+    fn size(name: str) -> u64
+    fn rename(from: str, to: str)
+    fn drop(name: str)
+    /// The files with a name that starts with `start`.
+    fn names(start: str) -> Vec<str>
+}
+
+pub layer NoStore: Store {
+    fn read(_name: str) -> Option<Vec<u8>> { .None }
+    fn write(_name: str, _data: Vec<u8>) -> bool { false }
+    fn put(_name: str, _at: u64, _data: Vec<u8>) -> bool { false }
+    fn size(_name: str) -> u64 { 0 }
+    fn rename(_from: str, _to: str) {}
+    fn drop(_name: str) {}
+    fn names(_start: str) -> Vec<str> { [] }
+}
+
+pub layer StoreIn(directory: str): Store needs { std.sys.Fs } {
+    fn read(name: str) -> Option<Vec<u8>> { try std.sys.Fs.read(std.path.join(directory, name)) }
+    fn write(name: str, data: Vec<u8>) -> bool {
+        let to = std.path.join(directory, name)
+        let done: Option<()> = try {
+            std.sys.Fs.make_dir_all(directory)?
+            std.sys.Fs.write("$to.new", data)?
+            std.sys.Fs.rename("$to.new", to)?
+        }
+        done.is_some()
+    }
+    fn put(name: str, at: u64, data: Vec<u8>) -> bool {
+        let done: Option<()> = try put_part(std.path.join(directory, name), at, data)
+        done.is_some()
+    }
+    fn size(name: str) -> u64 {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(directory, name))
+        if found is .Some(s) { s.len } else { 0 }
+    }
+    fn rename(from: str, to: str) { std.sys.Fs.rename(std.path.join(directory, from), std.path.join(directory, to)) ?? () }
+    fn drop(name: str) { std.sys.Fs.remove(std.path.join(directory, name)) ?? () }
+    fn names(start: str) -> Vec<str> {
+        let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(directory)
+        [e.name.clone() for e in found ?? [] if e.name.starts_with(start)]
+    }
+}
+
+priv fn put_part(path: str, at: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, at, data)?
+}
+
+/// A video that is on this device, or that comes to it.
+@derive(std.Json, Eq, Show)
+pub struct Download {
+    /// The video as the server told it last. Without the server, the pages show this.
+    pub item: Item,
+    /// The size that the person wants, by its lines. 0 is the original.
+    pub lines: u64 = 0,
+    /// The language that the person wants to hear.
+    pub language: str = "",
+    /// A phone can use the mobile network for it.
+    pub mobile: bool = false,
+    /// The name of the file with the video.
+    pub file: str = "",
+    /// The app knows which sound the file gets, and it has the pictures and the words.
+    pub chosen: bool = false,
+    pub sound: i64 = -1,
+    pub sound_name: str = "",
+    /// The size of the file is 0 until the server made it.
+    pub size: u64 = 0,
+    pub at: u64 = 0,
+    /// How much the server made, from 0 to 1.
+    pub part: f64 = 0.0,
+    /// The bytes of one question. They become more when the network is fast.
+    pub piece: u64 = 1_000_000,
+    pub done: bool = false,
+    pub failed: bool = false,
+    /// Why it failed.
+    pub note: str = "",
+}
+
+/// What the person wants to download. The next time starts with the same choices.
+@derive(Eq, Show)
+pub struct Wish {
+    pub lines: u64 = 0,
+    pub language: str = "",
+    pub mobile: bool = false,
+    /// The sounds of the video on the page, one for each language.
+    pub sounds: Vec<Track> = [],
+}
+
+@derive(std.Json)
+priv struct CopyState { ready: bool, part: f64, size: u64, trouble: str }
+
+/// A position that the server does not know yet.
+@derive(std.Json, Copy)
+priv struct LatePosition { position_ms: i64, at: i64 }
+
+priv const LEAST_PIECE: u64 = 250_000
+priv const MOST_PIECE: u64 = 8_000_000
+/// The app shows the progress after this time.
+priv const STEP_NS: u64 = 1_200_000_000
+/// The seconds until the app asks a server again that did not answer.
+priv const TRY_EVERY: f64 = 6.0
+/// The app shows the downloads when the server does not answer in this number of seconds.
+priv const PATIENCE: f64 = 3.0
+
+/// The start of the names of all files for this person on this server. A different person does not see them.
+priv fn owner_of(to: Server) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${to.address} ${to.person}")))[0..12].clone() }
+
+priv fn start_of(to: Server, id: i64) -> str { "${owner_of(to)}-$id-" }
+
+/// The name of the file with the video `id`.
+pub fn download_file(to: Server, id: i64) -> str { "${start_of(to, id)}film.mp4" }
+
+/// The name of the file for an answer of the server, or nothing when the answer is not about one video.
+priv fn page_file(to: Server, path: str) -> Option<str> {
+    let clean = path.split("?")[0].clone()
+    let parts = clean.split("/")
+    let at: u64 = if clean.starts_with("/media/") { 2 } else if clean.starts_with("/api/items/") { 3 } else { return .None }
+    let id: Option<i64> = try std.num.parse_i64(if at < parts.len() { parts[at] } else { "" })
+    .Some("${start_of(to, id?)}page-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))[0..16]}")
+}
+
+/// An answer that the app kept.
+priv fn kept_page(to: Server, path: str) -> Option<http.ClientResponse> needs { Store } {
+    let body = Store.read(page_file(to, path)?)?
+    .Some(http.ClientResponse { status: 200, body: move body })
+}
+
+/// Keeps what the pages of this video need.
+priv fn keep_pages(to: Server, id: i64) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
+    let paths = ["/api/items/$id/details", "/api/items/$id/marks", "/api/items/$id/stream", "/api/items/$id/subtitles", poster_key(id), wide_key(id), still_key(id)][0..].to_vec()
+    for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? { if !t.pictures { paths.push("/media/$id/subtitles/${t.id}") } }
+    for path in paths {
+        let res = send(to, http.ClientRequest.get("${to.address}$path"))?
+        if res.status == 200 && page_file(to, path) is .Some(name) { let _ = Store.write(name, res.body.clone()) }
+    }
+}
+
+priv fn write_download(to: Server, d: Download) -> bool needs { Store } { Store.write("${start_of(to, d.item.id)}copy.json", std.bytes.of_str(std.json.encode(d))) }
+
+/// The downloads of this person, the first one first.
+priv fn read_downloads(to: Server) -> Vec<Download> needs { Store } {
+    let out: Vec<Download> = []
+    for name in Store.names(owner_of(to)) {
+        if !name.ends_with("-copy.json") { continue }
+        let text: Option<str> = try std.text.from_utf8(Store.read(name) ?? [])
+        let found: Option<Download> = try std.json.decode<Download>(text ?? "")
+        let .Some(d) = found else { continue }
+        out.push(d.clone())
+    }
+    out.sort_by({ a, b => a.item.id.cmp(b.item.id) })
+    out
+}
+
+/// Chooses the pictures and the sound. The server cannot make each size of each video.
+priv fn choose_copy(to: Server, mut d: Download) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
+    let info = get(to, "/api/items/${d.item.id}/stream")?.json<Stream>()?
+    let smaller: Vec<Quality> = [q for q in info.qualities if q.height < info.height]
+    // The players of Apple do not play all pictures as they are.
+    let plays = ["avc1", "avc3", "hvc1", "hev1"].any({ x => info.mime.contains(x) })
+    d.lines = if limit_of(smaller, d.lines) is .Some(q) { q.lines } else if !plays && info.qualities.len() > 0 { info.qualities[0].lines } else { 0 }
+    let sounds: Vec<SoundTrack> = [t.clone() for t in info.sounds if t.mime.len() > 0 || t.converts]
+    if sounds.len() > 0 {
+        let n = sounds.find_index({ t => t.language == d.language }) ?? 0
+        d.sound = sounds[n].id
+        d.sound_name = track_name(sounds[n].language, sounds[n].title, "Sound ${n + 1}")
+    }
+}
+
+priv fn fail_download(mut d: Download, note: str) {
+    d.failed = true
+    d.note = note.clone()
+}
+
+/// Brings a download forward for a short time. On a phone, the system gets the file, because it also works while the
+/// app sleeps. Then `fetches` is true, and this only tells how far the server is.
+priv fn step_download(to: Server, move d: Download, fetches: bool) -> Download needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    let id = d.item.id
+    d.file = download_file(to, id)
+    let part = "${start_of(to, id)}part"
+    if Store.size(d.file) > 0 {
+        d.done = true
+        d.size = Store.size(d.file)
+        d.at = d.size
+        let _ = write_download(to, d)
+        return d
+    }
+    if !d.chosen {
+        choose_copy(to, mut d)?
+        keep_pages(to, id)?
+        d.chosen = true
+        if !write_download(to, d) { fail_download(mut d, "This device has no space.") }
+        return d
+    }
+    let place = "${d.lines}/${d.sound}"
+    if d.size == 0 {
+        let res = send(to, http.ClientRequest.put("${to.address}/api/items/$id/copy/$place"))?
+        if res.status != 200 { fail_download(mut d, problem_of(res)); return d }
+        let now = res.json<CopyState>()?
+        if now.trouble.len() > 0 { fail_download(mut d, "The server cannot make this file: ${now.trouble}."); return d }
+        d.part = now.part
+        if !now.ready { std.sys.Clock.sleep(std.time.seconds(1)); return d }
+        d.size = now.size
+        // A part of an older file has no value.
+        d.at = Store.size(part)
+        if d.at > d.size { Store.drop(part); d.at = 0 }
+        return d
+    }
+    if fetches { return d }
+    let t = std.time.Timer.start()
+    while t.elapsed_ns() < STEP_NS {
+        let before = t.elapsed_ns()
+        let end = std.num.min(d.at + d.piece, d.size)
+        let res = send(to, http.ClientRequest.get("${to.address}/media/$id/copy/$place").with_header("Range", "bytes=${d.at}-${end - 1}")?.with_max_response_bytes(MOST_PIECE))?
+        // The server can forget a file that nobody asked for. It then makes the file again.
+        if res.status != 206 || !(res.header("Content-Range") ?? "").ends_with("/${d.size}") || res.body.len() != end - d.at {
+            Store.drop(part)
+            d.size = 0
+            d.at = 0
+            return d
+        }
+        if !Store.put(part, d.at, res.body) { fail_download(mut d, "This device has no space."); return d }
+        d.at = end
+        if t.elapsed_ns() - before < STEP_NS / 2 { d.piece = std.num.min(d.piece * 2, MOST_PIECE) } else if t.elapsed_ns() - before > STEP_NS * 3 { d.piece = std.num.max(d.piece / 2, LEAST_PIECE) }
+        if d.at == d.size {
+            Store.rename(part, d.file)
+            d.done = true
+            let _ = write_download(to, d)
+            return d
+        }
+    }
+    d
+}
+
+/// Removes all files of a download. The server stops to make its file.
+priv fn forget_download(to: Server, d: Download) needs { http.Client, Store } {
+    for name in Store.names(start_of(to, d.item.id)) { if !name.ends_with("-late") { Store.drop(name) } }
+    if !d.done && d.chosen { let _: Option<http.ClientResponse> = try send(to, http.ClientRequest.delete("${to.address}/api/items/${d.item.id}/copy/${d.lines}/${d.sound}")) }
+}
+
+/// Keeps a position for the server.
+priv fn keep_late(to: Server, id: i64, position_ms: i64) needs { Store, std.sys.Clock } {
+    let _ = Store.write("${start_of(to, id)}late", std.bytes.of_str(std.json.encode(LatePosition { position_ms, at: std.sys.Clock.wall().ns / 1_000_000_000 })))
+}
+
+/// Gives the server the positions that it does not know.
+priv fn send_late(to: Server) needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    for name in Store.names(owner_of(to)) {
+        if !name.ends_with("-late") { continue }
+        let text: Option<str> = try std.text.from_utf8(Store.read(name) ?? [])
+        let found: Option<LatePosition> = try std.json.decode<LatePosition>(text ?? "")
+        if found is .Some(p) {
+            let ago = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - p.at, 0)
+            let res = send(to, http.ClientRequest.put("${to.address}/api/items/${name.split("-")[1]}/position").with_json_body(std.json.encode(Position { position_ms: p.position_ms, ago })))?
+            // The video can be gone. All other troubles can end.
+            if res.status >= 300 && res.status != 404 { continue }
+        }
+        Store.drop(name)
+    }
+}
+
+/// The library that is on this device.
+priv fn home_of(all: [Download]) -> Home {
+    let out = Home {}
+    let items: Vec<Item> = [d.item.clone() for d in all if d.done]
+    items.sort_by({ a, b => (a.title.lower(), a.season ?? 0, a.episode ?? 0).cmp((b.title.lower(), b.season ?? 0, b.episode ?? 0)) })
+    for i in items {
+        if i.resume_ms > 0 && !i.home { out.up_next.push(i.clone()) }
+        if i.home { out.clips.push(i.clone()); continue }
+        if i.season.is_none() { out.films.push(i.clone()); continue }
+        let n = out.shows.len()
+        if n > 0 && out.shows[n - 1].title == i.title { out.shows[n - 1].episodes.push(i.clone()) } else { out.shows.push(Series { title: i.title.clone(), episodes: [i.clone()] }) }
+    }
+    out
+}
+
+pub fn download_of(s: State, id: i64) -> Option<Download> {
+    for d in s.downloads { if d.item.id == id { return .Some(d.clone()) } }
+    .None
+}
+
+/// The name of the file when the video `id` is on this device.
+pub fn local_film(s: State, id: i64) -> Option<str> {
+    let d = download_of(s, id)?
+    if d.done { .Some(d.file.clone()) } else { .None }
+}
+
+/// The address of a file for the player.
+pub fn file_address(directory: str, name: str) -> str {
+    let out = "file://"
+    for part in "$directory/$name".split("/") {
+        if part.is_empty() { continue }
+        out.push("/")
+        std.url.encode_component(mut out, part)
+    }
+    out
+}
+
+/// The server in the app uses files of this computer, thus a second file has no use.
+priv fn can_download(s: State) -> bool { !s.away && s.own.folder.is_empty() }
+
+/// Shows the downloads in place of the library.
+pub fn go_away(mut s: State, mut l: Line) -> bool {
+    if s.loaded || s.sign.closed || !s.downloads.any({ d => d.done }) { return false }
+    s.away = true
+    l.to.away = true
+    s.loaded = true
+    s.sign = Sign { address: l.to.address.clone() }
+    s.home_at = s.now + TRY_EVERY
+    take_home(mut s, home_of(s.downloads))
+    true
+}
+
+/// The server answers again. The result is true when the app was away.
+priv fn come_back(mut s: State, mut l: Line) -> bool {
+    if !s.away { return false }
+    s.away = false
+    l.to.away = false
+    s.step_at = 0.0
+    // The app did not ask for the pictures that are not on this device.
+    for key in s.pictures.keys() {
+        let found: Option<Loaded> = try s.pictures.get(key)
+        if found is .Some(p) && p.image.is_none() { let _ = s.pictures.remove(key) }
+    }
+    l.asked = std.Set.new()
+    for key in s.pictures.keys() { let _ = l.asked.insert(key.clone()) }
+    true
+}
+
+/// Gives the downloads what the server tells about their videos.
+priv fn refresh_downloads(mut s: State, mut l: Line) {
+    for n in 0..s.downloads.len() {
+        if find_item(s.home, s.downloads[n].item.id) is .Some(i) && i != s.downloads[n].item {
+            s.downloads[n].item = move i
+            if s.downloads[n].chosen { l.ask(.Note { download: s.downloads[n].clone() }) }
+        }
+    }
+}
+
+/// Puts the position into the library on this device. The server does this for the other one.
+priv fn save_here(mut s: State, mut l: Line, id: i64, position_ms: i64) {
+    let .Some(n) = s.downloads.find_index({ d => d.item.id == id }) else { return }
+    let all = s.downloads[n].item.duration_ms
+    // These are the rules of the server: see `resume.blood`.
+    if position_ms < 30_000 && s.downloads[n].item.finished { return }
+    s.downloads[n].item.position_ms = position_ms
+    s.downloads[n].item.finished = all > 0 && position_ms >= all - std.num.min(all / 20, 180_000)
+    s.downloads[n].item.resume_ms = if position_ms < 30_000 || s.downloads[n].item.finished { 0 } else { position_ms - 5_000 }
+    l.ask(.Note { download: s.downloads[n].clone() })
+    if s.away { take_home(mut s, home_of(s.downloads)) }
+}
+
+/// Starts the next step, and looks if the server answers again. Call it often.
+pub fn watch_downloads(mut s: State, mut l: Line) -> bool {
+    if s.asked_at == 0.0 { s.asked_at = s.now }
+    if !s.loaded { return s.now - s.asked_at > PATIENCE && go_away(mut s, mut l) }
+    if s.away {
+        if s.now >= s.home_at { s.home_at = s.now + 30.0; l.ask(.Home) }
+        return false
+    }
+    if s.stepping || s.now < s.step_at { return false }
+    // First all videos get their pictures and words, because a phone can get the files while the app sleeps.
+    let next = s.downloads.find_index({ d => !d.done && !d.failed && !d.chosen })
+    if next.is_none() { next = s.downloads.find_index({ d => !d.done && !d.failed && (!s.fetches || d.size == 0) }) }
+    if next is .Some(n) {
+        s.stepping = true
+        l.ask(.Step { download: s.downloads[n].clone(), fetches: s.fetches })
+    }
+    false
+}
+
+priv fn take_step(mut s: State, mut l: Line, now: Download, away: bool) {
+    s.stepping = false
+    let .Some(n) = s.downloads.find_index({ d => d.item.id == now.item.id }) else {
+        // The person removed it while the app worked.
+        l.ask(.Forget { download: now.clone() })
+        return
+    }
+    if away {
+        // A large piece can need too much time when the network becomes slow.
+        s.downloads[n].piece = std.num.max(s.downloads[n].piece / 4, LEAST_PIECE)
+        s.step_at = s.now + TRY_EVERY
+        return
+    }
+    let was = s.downloads[n].clone()
+    if was.done { return }
+    let item = was.item.clone()
+    s.downloads[n] = now.clone()
+    s.downloads[n].item = item
+    // The system of a phone can tell a later place than the server.
+    if s.fetches && was.size > 0 && !now.done { s.downloads[n].size = was.size; s.downloads[n].at = was.at }
+    // The phone asks for the file at once, and again when it is ready. It knows if it gets the file already.
+    if s.fetches && !now.failed && !now.done && (now.chosen && !was.chosen || now.size > 0 && was.size == 0) { s.orders.push(.Fetch { id: now.item.id }) }
+    if now.done { tell_person(mut s, "${download_name(now.item)} is on this device"); fill_shelves(mut s) }
+    if now.failed { tell_person(mut s, "${download_name(now.item)} did not download") }
+}
+
+priv fn take_downloads(mut s: State, move all: Vec<Download>) {
+    s.downloads = move all
+    fill_shelves(mut s)
+    for d in s.downloads { if d.chosen && !d.done && !d.failed { s.orders.push(.Fetch { id: d.item.id }) } }
+}
+
+/// What the system of a phone tells about a file.
+@derive(Copy, Eq, Show)
+pub enum Fetched { Goes { thousandths: u64 }, Done, Failed { status: i64 } }
+
+pub fn fetched(mut s: State, mut l: Line, file: str, now: Fetched) {
+    let .Some(n) = s.downloads.find_index({ d => d.file == file && !d.done }) else { return }
+    match now {
+        .Goes { thousandths } => { s.downloads[n].size = 1000; s.downloads[n].at = std.num.min(thousandths, 999) },
+        // The next step finds the file.
+        .Done => l.ask(.Step { download: s.downloads[n].clone(), fetches: true }),
+        .Failed { status } => {
+            s.downloads[n].size = 0
+            s.downloads[n].at = 0
+            // The network stopped it. The next step asks the server, and starts it again.
+            if status == 0 { s.step_at = s.now + TRY_EVERY; return }
+            fail_download(mut s.downloads[n], if status == 409 { "The server cannot make this file." } else if status == 404 { "The video is not on the server any more." } else if status < 0 { "This device has no space." } else { "The server did not give the file." })
+            tell_person(mut s, "${download_name(s.downloads[n].item)} did not download")
+        },
+    }
+}
+
+priv fn download_name(i: Item) -> str { if i.season.is_some() { "${i.title}, episode ${i.episode ?? 0}" } else { i.title.clone() } }
+
+/// The episodes that the person can choose on the page of a show.
+priv struct Pick { name: str, ids: Vec<i64> }
+
+priv fn picks_of(s: State, id: i64) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    let .Some(show) = find_show(s.home, id) else { return out }
+    let open: Vec<Item> = [e.clone() for e in show.episodes if download_of(s, e.id).is_none()]
+    let new: Vec<i64> = [e.id for e in open if !e.finished]
+    if new.len() > 3 { out.push(Pick { name: "The next 3 episodes", ids: new[0..3].to_vec() }) }
+    if new.len() > 0 && new.len() < open.len() { out.push(Pick { name: if new.len() == 1 { "1 that you did not watch" } else { "${new.len()} that you did not watch" }, ids: new }) }
+    let last: i64 = -1
+    for e in open {
+        let n = e.season ?? 0
+        if n == last { continue }
+        last = n
+        let ids: Vec<i64> = [x.id for x in open if (x.season ?? 0) == n]
+        if ids.len() < open.len() { out.push(Pick { name: "${if n == 0 { "Specials" } else { "Season $n" }} (${ids.len()})", ids }) }
+    }
+    if open.len() > 0 { out.push(Pick { name: if open.len() == 1 { "1 episode" } else { "All ${open.len()} episodes" }, ids: [e.id for e in open] }) }
+    out
+}
+
+/// Puts the choice of the page `Form` into the queue.
+priv fn add_downloads(mut s: State, id: i64, show: bool) {
+    let ids: Vec<i64> = [id]
+    if show {
+        let picks = picks_of(s, id)
+        if picks.is_empty() { return }
+        ids = picks[std.num.min(s.form.part, picks.len() - 1)].ids.clone()
+    }
+    for x in ids {
+        if download_of(s, x).is_some() { continue }
+        if find_item(s.home, x) is .Some(item) { s.downloads.push(Download { item, lines: s.wish.lines, language: s.wish.language.clone(), mobile: s.wish.mobile }) }
+    }
+    tell_person(mut s, if ids.len() == 1 { "The download starts" } else { "${ids.len()} downloads start" })
+}
+
+priv fn drop_download(mut s: State, id: i64) {
+    let .Some(d) = download_of(s, id) else { return }
+    s.downloads.retain({ x => x.item.id != id })
+    s.forgotten.push(d)
+    s.orders.push(.Unfetch { id })
+    if s.away { take_home(mut s, home_of(s.downloads)) } else { fill_shelves(mut s) }
+}
+
+/// Makes the shelves of the first page. The downloads have their own shelf.
+pub fn fill_shelves(mut s: State) {
+    let open = if s.shelf < s.shelves.len() { s.shelves[s.shelf].name.clone() } else { "" }
+    let all: Vec<Shelf> = if s.away { [] } else { shelves_of(s.home) }
+    let here: Vec<Work> = works_of(home_of(s.downloads))
+    if here.len() > 0 {
+        let mine = Shelf { name: "On this device", works: move here }
+        let rest = move all
+        all = []
+        let placed = false
+        for x in move rest {
+            if !placed && x.name != "Keep watching" { placed = true; all.push(Shelf { name: mine.name.clone(), works: mine.works.clone() }) }
+            all.push(move x)
+        }
+        if !placed { all.push(move mine) }
+    }
+    s.shelves = move all
+    s.shelf = s.shelves.find_index({ x => x.name == open }) ?? 0
+}
+
+/// How far a download is, from 0 to 1. The server needs some of the time.
+priv fn share_of(d: Download) -> f64 { if d.done { 1.0 } else if d.size > 0 { d.at.to_f64() / d.size.to_f64() } else { 0.0 } }
+
+priv fn download_facts(d: Download) -> str {
+    if d.failed { return d.note.clone() }
+    if d.done { return "${size_text(d.size)}, ${if d.lines > 0 { "${d.lines}p" } else { "original quality" }}" }
+    if d.size > 0 { return "${(share_of(d) * 100.0).to_i64()}% is here" }
+    if d.part > 0.0 { "The server makes the file: ${(d.part * 100.0).to_i64()}%" } else { "Waits" }
+}
+
+/// The button on the page of a video.
+priv fn download_word(s: State, i: Item, show: bool) -> str {
+    if show && find_show(s.home, i.id) is .Some(x) {
+        let here = x.episodes.count({ e => local_film(s, e.id).is_some() })
+        let some = x.episodes.count({ e => download_of(s, e.id).is_some() })
+        return if some > here { "Downloading ${here + 1} of $some" } else if here > 0 { "$here downloaded" } else { "Download" }
+    }
+    let .Some(d) = download_of(s, i.id) else { return "Download" }
+    if d.done { "Downloaded" } else if d.failed { "Download failed" } else if d.size > 0 { "Downloading ${(share_of(d) * 100.0).to_i64()}%" } else { "Downloading" }
+}
+
+priv fn download_symbol(s: State, id: i64) -> str {
+    let .Some(d) = download_of(s, id) else { return "arrow.down" }
+    if d.done { "checkmark.circle.fill" } else if d.failed { "exclamationmark.circle" } else { "arrow.down.circle.fill" }
+}
+
+priv fn show_symbol(s: State, id: i64) -> str {
+    let .Some(x) = find_show(s.home, id) else { return "arrow.down" }
+    if x.episodes.all({ e => local_film(s, e.id).is_some() }) { "checkmark.circle.fill" } else if x.episodes.any({ e => download_of(s, e.id) is .Some(d) && !d.done }) { "arrow.down.circle.fill" } else { "arrow.down" }
+}
+
+/// A video that has a download already shows how far it is. The page of a show can always add more.
+priv fn download_msg(s: State, id: i64, show: bool) -> Msg {
+    if !show && download_of(s, id).is_some() || show && picks_of(s, id).is_empty() { .Ask { ask: .Unfetch { id, show } } } else { .Ask { ask: .Fetch { id, show } } }
+}
+
+/// The choices on the page `Form` for a download.
+priv fn draw_wish(mut v: ui.View<Msg>, s: State, id: i64, show: bool, wide: f32) {
+    if show {
+        let picks = picks_of(s, id)
+        if picks.len() > 1 {
+            label(mut v, "picks-label", "Episodes")
+            buttons(mut v, "picks", [Button { text: picks[n].name.clone(), msg: .Part { n }, on: n == s.form.part } for n in 0..picks.len()], wide)
+        }
+    }
+    let .Some(i) = find_item(s.home, id) else { return }
+    let sizes: Vec<Button> = [Button { text: "Original", msg: .WishLines { lines: 0 }, on: s.wish.lines == 0 }]
+    for lines in [1080u64, 720, 480] { if lines.to_i64() < i.height { sizes.push(Button { text: "${lines}p", msg: .WishLines { lines }, on: s.wish.lines == lines }) } }
+    if sizes.len() > 1 {
+        label(mut v, "sizes-label", "Quality")
+        buttons(mut v, "sizes", sizes, wide)
+        prose(mut v, "sizes-help", if s.wish.lines == 0 { "The original needs the most space." } else { "The server makes a smaller file first. This needs some time." }, 13.5, QUIET)
+    }
+    if s.wish.sounds.len() > 1 {
+        label(mut v, "sounds-label", "Sound")
+        buttons(mut v, "sounds", [Button { text: t.name.clone(), msg: .WishSound { language: t.language.clone() }, on: t.language == s.wish.language } for t in s.wish.sounds], wide)
+    }
+    if s.fetches {
+        label(mut v, "network-label", "Network")
+        buttons(mut v, "network", [Button { text: "Wi-Fi only", msg: .WishMobile { yes: false }, on: !s.wish.mobile }, Button { text: "Mobile data too", msg: .WishMobile { yes: true }, on: s.wish.mobile }], wide)
+    }
+}
+
+/// The languages that the person can choose. The choice stays when the video has it.
+priv fn take_wish(mut s: State, sounds: [Track]) {
+    s.wish.sounds.clear()
+    for t in sounds { if !s.wish.sounds.any({ x => x.language == t.language }) { s.wish.sounds.push(t.clone()) } }
+    if s.wish.language.is_empty() { s.wish.language = s.sound_language.clone() }
+    if !s.wish.sounds.any({ x => x.language == s.wish.language }) { s.wish.language = if s.wish.sounds.len() > 0 { s.wish.sounds[0].language.clone() } else { "" } }
+}
+
+/// The downloads on the account page. Those that the app works on come first.
+priv fn download_rows(s: State) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for done in [false, true] {
+        for d in s.downloads {
+            if d.done != done { continue }
+            let all: Vec<Button> = if d.failed { [Button { text: "Try again", msg: .FetchAgain { id: d.item.id } }] } else { [] }
+            all.push(Button { text: if done { "Remove" } else { "Cancel" }, msg: .Unfetch { id: d.item.id } })
+            out.push(Row { name: download_name(d.item), facts: download_facts(d), all: move all, part: if !done && d.size > 0 { share_of(d).to_f32() } else { -1.0 } })
+        }
+    }
+    out
+}
+
+priv fn downloads_title(s: State) -> str {
+    let all: u64 = 0
+    for d in s.downloads { if d.done { all += d.size } }
+    if all > 0 { "Downloads (${size_text(all)})" } else { "Downloads" }
+}
+
+/// Tells why the library is small now.
+priv fn draw_away(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    if !s.away { return }
+    v.col("away-place", ui.Box { align: .Center, pad: insets(20.0, s.over + BAR + 6.0, 20.0, 0.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(LIFT2), radius: 10.0, fade_enter: true })
+        v.row("away", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: st }) { mut v =>
+            write(mut v, "text", if is_phone(size) { "No server. These are your downloads." } else { "The server does not answer. These are the downloads on this device." }, face(MEDIUM, 13.5), INK)
+        }
+    }
+}

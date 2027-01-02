@@ -8,7 +8,11 @@ priv const WINDOW: u64 = 2_097_152
 priv struct Chosen { id: i64 }
 
 @derive(std.Json, Copy)
-priv struct Position { position_ms: i64 }
+priv struct Position {
+    position_ms: i64,
+    /// The seconds since the person was there. A device without the server tells it later.
+    ago: i64 = 0,
+}
 
 priv fn item_id(req: http.Request) -> Option<i64> {
     let .Some(raw) = req.param(0) else { return .None }
@@ -60,7 +64,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, L
                 return http.Response.error_json(400, "bad_position", "The position must be 0 or more.")
             }
             if item_path(id, v.person)?.is_none() { return not_found() }
-            if save_position(id, v.person, p.position_ms)? { http.Response.no_content() } else { not_found() }
+            if save_position(id, v.person, p.position_ms, std.num.max(p.ago, 0))? { http.Response.no_content() } else { not_found() }
         },
         4 | 5 | 6 => {
             let .Some(id) = item_id(req) else { return not_found() }

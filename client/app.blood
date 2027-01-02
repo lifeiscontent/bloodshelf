@@ -74,6 +74,12 @@ pub enum Msg {
     /// The part of a show on the page `Form`.
     Part { n: u64 }
     Account
+    /// What the person wants to download. The next two start it again and remove it.
+    WishLines { lines: u64 }
+    WishSound { language: str }
+    WishMobile { yes: bool }
+    FetchAgain { id: i64 }
+    Unfetch { id: i64 }
     /// Opens the page `Form`.
     Ask { ask: Question }
     Do { order: Order }
@@ -165,7 +171,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over }
+pub enum Order { Folder, Share, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -288,6 +294,20 @@ pub struct State {
     pub me: i64 = 0,
     pub home: Home = Home {},
     pub loaded: bool = false,
+    /// The server does not answer, and the library has only the downloads. `home_at` is the time of the next question,
+    /// and `asked_at` is the time of the first one.
+    pub away: bool = false,
+    pub home_at: f64 = 0.0,
+    pub asked_at: f64 = 0.0,
+    /// The videos on this device, those that come to it, and those that must go away.
+    pub downloads: Vec<Download> = [],
+    pub forgotten: Vec<Download> = [],
+    pub wish: Wish = Wish {},
+    /// The app works on a download now. `step_at` is the time of the next step after a trouble.
+    pub stepping: bool = false,
+    pub step_at: f64 = 0.0,
+    /// The system gets the files, and not the app.
+    pub fetches: bool = false,
     pub pictures: std.Map<str, Loaded> = std.Map.new(),
     pub abouts: std.Map<i64, About> = std.Map.new(),
     /// The ids of the videos of each actor that the person chose.
@@ -613,7 +633,7 @@ priv fn renew_wall(mut s: State) {
 /// Puts a new library on the pages.
 pub fn take_home(mut s: State, move home: Home) {
     s.home = move home
-    s.shelves = shelves_of(s.home)
+    fill_shelves(mut s)
     fill_wall(mut s)
     fill_lists(mut s)
 }
@@ -892,8 +912,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Ask { ask } => {
             if ask is .Age { id } && find_item(s.home, id) is .Some(i) { s.account.limits = Limits { age: i.age } }
             open_form(mut s, ask)
+            if ask is .Fetch { id, .. } { s.wish.sounds.clear(); s.orders.push(.Wish { id }) }
         },
         .Do { order } => s.orders.push(order),
+        .WishLines { lines } => { s.wish.lines = lines },
+        .WishSound { language } => { s.wish.language = language.clone() },
+        .WishMobile { yes } => { s.wish.mobile = yes },
+        .FetchAgain { id } => {
+            if s.downloads.find_index({ d => d.item.id == id }) is .Some(n) { s.downloads[n].failed = false; s.downloads[n].chosen = false; s.downloads[n].size = 0; s.step_at = 0.0 }
+        },
+        .Unfetch { id } => drop_download(mut s, id),
         .Code { text } => { s.sign.code = text.clone() },
         .Way { way } => {
             s.sign.way = way
@@ -1075,6 +1103,17 @@ priv fn limit_quality(mut s: State) {
 /// Puts the tracks of the open film into the player, with the languages of the film before it.
 pub fn take_tracks(mut s: State, move sounds: Vec<Track>, move subtitles: Vec<Track>, move qualities: Vec<Quality>) {
     if s.film.is_empty() { return }
+    let here = download_of(s, s.film[0].item.id)
+    if here is .Some(d) && d.done {
+        // The file has one sound, and its pictures stay as they are.
+        s.film[0].sounds = if d.sound_name.is_empty() { [] } else { [Track { id: "", language: "", name: d.sound_name.clone() }] }
+        // The player of a phone has only the words in the file, and the pictures of subtitles are not on this device.
+        s.film[0].subtitles = [t.clone() for t in subtitles if !t.pictures || !s.away && !s.fetches]
+        if s.words_language.len() > 0 && !s.fetches {
+            for n in 0..s.film[0].subtitles.len() { if s.film[0].subtitles[n].language == s.words_language { choose_words(mut s, n.to_i64()); break } }
+        }
+        return
+    }
     s.film[0].sounds = move sounds
     s.film[0].subtitles = move subtitles
     s.film[0].qualities = move qualities
@@ -1143,6 +1182,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if page == .Some(.Player) { v.key(.Escape, ui.Mods {}, .Back); return }
         draw_strip(mut v, s, size)
         draw_bar(mut v, s, size, page)
+        if page.is_none() { draw_away(mut v, s, size) }
         draw_told(mut v, s)
         if s.menu != .None { draw_menu(mut v, s, size) }
         if page.is_some() { v.key(.Escape, ui.Mods {}, if s.menu == .None { .Back } else { .Menu { open: s.menu } }) }

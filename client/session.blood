@@ -50,16 +50,24 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     l.asked = std.Set.new()
     l.to.turn += 1
     l.to.person = s.me
+    l.to.away = false
+    s.away = false
+    s.asked_at = s.now
+    s.downloads.clear()
+    s.stepping = false
+    l.ask(.Downloads)
 }
 
 /// Puts an answer of the server into the state. The result is true when the settings are different.
 pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool needs { ui.WindowHost } {
     match move a {
         .Home { home } => {
+            let back = come_back(mut s, mut l)
             take_home(mut s, move home)
+            refresh_downloads(mut s, mut l)
             // The page of a film that is gone has nothing to show.
             s.pages.retain({ p => match p { .Details { id } | .Show { id } | .Match { id } => find_item(s.home, id).is_some(), _ => true } })
-            let new = !s.loaded
+            let new = !s.loaded || back
             s.loaded = true
             s.sign = Sign { address: l.to.address.clone() }
             if new {
@@ -81,6 +89,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.has_password = me.has_password
             s.account.has_pin = me.has_pin
             s.account.has_second = me.has_second
+            if other { l.ask(.Downloads) }
             return other
         },
         .Changed { id } => {
@@ -208,7 +217,13 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             let _ = s.casts.put(move name, move ids)
             fill_wall(mut s)
         },
-        .Tracks { id, sounds, subtitles, qualities } => { if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
+        .Downloads { list } => {
+            take_downloads(mut s, move list)
+            // The server can fail before this answer comes.
+            if s.sign.open { let _ = go_away(mut s, mut l) }
+        },
+        .Stepped { download, away } => take_step(mut s, mut l, download, away),
+        .Tracks { id, sounds, subtitles, qualities } => { if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { ask: .Fetch { .. } } { take_wish(mut s, sounds) } else if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
         .Marks { id, marks } => { if s.film.len() > 0 && s.film[0].item.id == id { s.film[0].marks = move marks } },
         .Cues { id, track, cues } => {
             if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
@@ -271,7 +286,8 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             }
             if s.form.busy { s.form = Form { note: text.clone() } }
             // A library that is on the screen stays there while the server is away.
-            if !s.loaded { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
+            if s.away { s.home_at = s.now + TRY_EVERY }
+            if !s.loaded && !go_away(mut s, mut l) { s.sign = Sign { open: true, closed: s.sign.closed, way: s.sign.way, coded: s.sign.coded, code: s.sign.code.clone(), address: l.to.address.clone(), name: s.sign.name.clone(), password: s.sign.password.clone(), note: move text } }
         },
     }
     false
@@ -356,9 +372,11 @@ pub fn look(mut s: State, mut w: ui.Scene<Msg>) {
     w.invalidate()
 }
 
-pub fn save(s: State, mut l: Line) {
+pub fn save(mut s: State, mut l: Line) {
     if s.film.is_empty() || !s.film[0].ready || s.film[0].channel != 0 { return }
-    l.ask(.Save { id: s.film[0].item.id, position_ms: (s.film[0].position * 1000.0).to_i64() })
+    let (id, position_ms) = (s.film[0].item.id, (s.film[0].position * 1000.0).to_i64())
+    l.ask(.Save { id, position_ms })
+    save_here(mut s, mut l, id, position_ms)
 }
 
 /// What the app must still do after `obey`.
@@ -480,9 +498,18 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             .Nothing
         },
         .Over => {
-            save(s, mut l)
+            save(mut s, mut l)
             film_over(mut s, mut l)
             .Nothing
+        },
+        .Wish { id } => {
+            l.ask(.Tracks { id })
+            .Nothing
+        },
+        .Fetch { .. } => .Player,
+        .Unfetch { .. } => {
+            for d in move std.mem.replace(mut s.forgotten, []) { l.ask(.Forget { download: move d }) }
+            .Player
         },
         .Folder | .Share | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
     }

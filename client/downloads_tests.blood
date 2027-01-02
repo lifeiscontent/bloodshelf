@@ -1,0 +1,42 @@
+namespace bloodshelf_client
+
+priv fn piece_of(id: i64, title: str, episode: i64) -> Download {
+    Download { done: true, item: Item { id, title: title.clone(), year: .None, season: if episode > 0 { .Some(1) } else { .None }, episode: if episode > 0 { .Some(episode) } else { .None }, duration_ms: 600_000, height: 1080, position_ms: 0, resume_ms: 0, finished: false, episode_name: "", episode_plot: "", genres: "", collection: "", rating: 0.0 } }
+}
+
+priv fn line_for_test() -> Line { Line { to: Server { address: "http://s", person: 1 }, asked: std.Set.new() } }
+
+test "without the server, the library has the complete downloads, and a position stays" {
+    let (s, l) = (State { now: 9.0 }, line_for_test())
+    let half = piece_of(8, "Copper", 0)
+    half.done = false
+    s.downloads = [half.clone()]
+    assert !go_away(mut s, mut l)
+    s.downloads = [piece_of(5, "Low Tide", 2), half, piece_of(4, "Low Tide", 1), piece_of(2, "Harbour", 0)]
+    assert go_away(mut s, mut l) && l.to.away
+    assert [i.id for i in s.home.films] == [2] && [e.id for e in s.home.shows[0].episodes] == [4, 5]
+    save_here(mut s, mut l, 4, 300_000)
+    assert [(i.id, i.resume_ms) for i in s.home.up_next] == [(4, 295_000)]
+    // The next episode comes without a question for the server.
+    s.film = [Playing { item: s.home.shows[0].episodes[0].clone() }]
+    film_over(mut s, mut l)
+    assert s.film[0].item.id == 5
+}
+
+test "a person sees only their own downloads, and the pages of a video work without the server" {
+    provide { std.sys.MemFs, StoreIn("/d"), http.Client.Stub(.empty()) } {
+        let ada = Server { address: "http://s", person: 1, away: true }
+        assert write_download(ada, piece_of(2, "Harbour", 0))
+        assert Store.write(page_file(ada, "/media/2/backdrop") ?? "", [7])
+        assert [d.item.title.clone() for d in read_downloads(ada)] == ["Harbour"]
+        assert get(ada, "/media/2/backdrop?tall")?.body == [7]
+        assert read_downloads(Server { address: "http://s", person: 2 }).is_empty()
+        assert kept_page(Server { address: "http://s", person: 2 }, "/media/2/backdrop").is_none()
+        forget_download(ada, piece_of(2, "Harbour", 0))
+        assert Store.names("").is_empty()
+    }
+}
+
+test "the address of a file has no spaces" {
+    assert file_address("/Users/ada/Library/Application Support/Bloodshelf", "a-1-film.mp4") == "file:///Users/ada/Library/Application%20Support/Bloodshelf/a-1-film.mp4"
+}

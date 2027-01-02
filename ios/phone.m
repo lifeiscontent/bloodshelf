@@ -9,13 +9,13 @@
 #import <MediaPlayer/MediaPlayer.h>
 
 // The events of main.blood.
-enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords, PhoneNext };
+enum { PhoneSpace = 1001, PhoneClosed, PhoneMoved, PhoneEnded, PhoneAnswer, PhoneTick, PhoneSong, PhoneHeard, PhoneWords, PhoneNext, PhoneFetched };
 // The times between two reports of the position, in seconds.
 static const double kReportEvery = 5, kTickEvery = 0.25;
 // The time after which the person heard a song. A short song needs only its half.
 static const double kHeardAfter = 15;
 
-@class Player, Jukebox, Cuts;
+@class Player, Jukebox, Cuts, Fetcher;
 
 @interface PagesController : UIViewController <AVPlayerViewControllerDelegate>
 @property(nonatomic) BloodSurface *surface;
@@ -30,6 +30,7 @@ static const double kHeardAfter = 15;
 @property(nonatomic) Cuts *cuts;
 - (void)closed;
 - (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text;
+- (void)tell:(uint32_t)kind at:(int32_t)a and:(int32_t)b text:(NSData *)text;
 @end
 
 @interface Player : AVPlayerViewController
@@ -52,6 +53,19 @@ static int32_t milliseconds(CMTime t) {
 }
 
 static NSURLSession *network(void);
+
+// The directory of the downloads. The server has all of them, thus they do not go into the backup of the phone.
+static NSURL *downloads(void) {
+    static NSURL *place;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *home = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+        place = [home URLByAppendingPathComponent:@"Downloads" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:place withIntermediateDirectories:YES attributes:nil error:nil];
+        [place setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    });
+    return place;
+}
 
 // The media at `address`. The player sends the cookie with each request.
 static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
@@ -488,9 +502,11 @@ uint64_t blood_ui_font(uint64_t h, uint64_t face, const uint8_t *name, uint64_t 
 }
 
 // Gives an event to the pages. It waits while the pages sleep.
-- (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text {
+- (void)tell:(uint32_t)kind at:(int32_t)ms text:(NSData *)text { [self tell:kind at:ms and:0 text:text]; }
+
+- (void)tell:(uint32_t)kind at:(int32_t)a and:(int32_t)b text:(NSData *)text {
     __weak typeof(self) me = self;
-    [_late addObject:^BOOL { return [me.surface send:kind mods:0 a:ms b:0 text:text]; }];
+    [_late addObject:^BOOL { return [me.surface send:kind mods:0 a:a b:b text:text]; }];
     [self flush];
 }
 
@@ -687,7 +703,8 @@ static NSString *text(const uint8_t *bytes, size_t length) {
 
 void media_phone_play(const uint8_t *address, size_t address_length, const uint8_t *cookie, size_t cookie_length,
                       const uint8_t *title, size_t title_length, int64_t from_ms, bool go) {
-    NSURL *url = [NSURL URLWithString:text(address, address_length)];
+    NSString *place = text(address, address_length);
+    NSURL *url = [place hasPrefix:@"file:"] ? [downloads() URLByAppendingPathComponent:[place substringFromIndex:5]] : [NSURL URLWithString:place];
     NSString *proof = text(cookie, cookie_length), *name = text(title, title_length);
     dispatch_async(dispatch_get_main_queue(), ^{ if (url) [shown play:url cookie:proof title:name from:from_ms go:go]; });
 }
@@ -859,6 +876,135 @@ void media_phone_drop(uint32_t question) {
     @synchronized(all) { [all removeObjectForKey:@(question)]; }
 }
 
+// Gets the files of the downloads. The system does this work, thus it goes on while the app sleeps.
+@interface Fetcher : NSObject <NSURLSessionDownloadDelegate>
+@property(nonatomic) NSURLSession *session;
+// The system waits for this after it woke the app.
+@property(nonatomic, copy) void (^slept)(void);
+// The last thousandth that the pages know, for each file.
+@property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *told;
+@end
+
+static NSString *const kFetcher = @"com.seriouslyseriousllc.bloodshelf.downloads";
+// The server makes the file before it answers. This is longer than the server waits.
+static const double kFetchWait = 2000;
+
+@implementation Fetcher
++ (Fetcher *)shared {
+    static Fetcher *one;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        one = [Fetcher new];
+        one.told = [NSMutableDictionary new];
+        NSURLSessionConfiguration *c = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:kFetcher];
+        c.HTTPShouldSetCookies = NO;
+        c.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        c.timeoutIntervalForRequest = kFetchWait;
+        c.sessionSendsLaunchEvents = YES;
+        // All answers come to the main queue.
+        one.session = [NSURLSession sessionWithConfiguration:c delegate:one delegateQueue:NSOperationQueue.mainQueue];
+    });
+    return one;
+}
+
+- (void)fetch:(NSURLRequest *)ask as:(NSString *)file {
+    [_session getAllTasksWithCompletionHandler:^(NSArray<NSURLSessionTask *> *tasks) {
+        for (NSURLSessionTask *t in tasks) {
+            if (![t.taskDescription isEqualToString:file] || t.state == NSURLSessionTaskStateCompleted || t.state == NSURLSessionTaskStateCanceling) continue;
+            // The proof of the person can be a new one.
+            if ([t.originalRequest.URL isEqual:ask.URL] && [[t.originalRequest valueForHTTPHeaderField:@"Cookie"] isEqualToString:[ask valueForHTTPHeaderField:@"Cookie"]]) return;
+            [t cancel];
+        }
+        NSURLSessionDownloadTask *t = [self.session downloadTaskWithRequest:ask];
+        t.taskDescription = file;
+        [t resume];
+    }];
+}
+
+- (void)stop:(NSString *)file {
+    [_session getAllTasksWithCompletionHandler:^(NSArray<NSURLSessionTask *> *tasks) {
+        for (NSURLSessionTask *t in tasks) if ([t.taskDescription isEqualToString:file]) [t cancel];
+    }];
+}
+
+- (void)tell:(NSString *)file about:(int32_t)what at:(int32_t)a {
+    [shown tell:PhoneFetched at:a and:what text:[file dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didWriteData:(int64_t)some
+    totalBytesWritten:(int64_t)written totalBytesExpectedToWrite:(int64_t)all {
+    (void)session; (void)some;
+    if (all <= 0 || ((NSHTTPURLResponse *)task.response).statusCode != 200) return;
+    int32_t now = (int32_t)(written * 1000 / all);
+    NSString *file = task.taskDescription;
+    // The pages get the late events after they wake, thus only the last one has a value.
+    if (!file || [_told[file] intValue] / 10 == now / 10 || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+    _told[file] = @(now);
+    [self tell:file about:0 at:now];
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)place {
+    (void)session;
+    NSString *file = task.taskDescription;
+    NSInteger status = ((NSHTTPURLResponse *)task.response).statusCode;
+    [_told removeObjectForKey:file];
+    // The server needs more time.
+    if (status == 503) { [self fetch:task.originalRequest as:file]; return; }
+    if (status != 200) { [self tell:file about:2 at:(int32_t)status]; return; }
+    NSURL *to = [downloads() URLByAppendingPathComponent:file];
+    [NSFileManager.defaultManager removeItemAtURL:to error:nil];
+    BOOL moved = [NSFileManager.defaultManager moveItemAtURL:place toURL:to error:nil];
+    [self tell:file about:moved ? 1 : 2 at:moved ? 0 : -1];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session;
+    if (!error || error.code == NSURLErrorCancelled) return;
+    NSString *file = task.taskDescription;
+    NSLog(@"A download stopped: %@", error);
+    [_told removeObjectForKey:file];
+    BOOL full = error.code == NSURLErrorCannotWriteToFile || ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == ENOSPC);
+    NSData *rest = error.userInfo[NSURLSessionDownloadTaskResumeData];
+    if (rest && !full) {
+        NSURLSessionDownloadTask *again = [_session downloadTaskWithResumeData:rest];
+        again.taskDescription = file;
+        again.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:10];
+        [again resume];
+        return;
+    }
+    [self tell:file about:2 at:full ? -1 : 0];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))done { (void)session; (void)task; (void)response; (void)request; done(nil); }
+
+- (void)URLSessionDidFinishEventsForBackgroundURLSession:(NSURLSession *)session {
+    (void)session;
+    if (_slept) _slept();
+    _slept = nil;
+}
+@end
+
+void media_phone_fetch(const uint8_t *file, size_t file_length, const uint8_t *address, size_t address_length, const uint8_t *cookie, size_t cookie_length, bool mobile) {
+    NSString *name = text(file, file_length);
+    NSURL *url = [NSURL URLWithString:text(address, address_length)];
+    if (!url) return;
+    NSMutableURLRequest *ask = [NSMutableURLRequest requestWithURL:url];
+    [ask setValue:text(cookie, cookie_length) forHTTPHeaderField:@"Cookie"];
+    ask.allowsCellularAccess = mobile;
+    ask.timeoutInterval = kFetchWait;
+    [Fetcher.shared fetch:ask as:name];
+}
+
+void media_phone_unfetch(const uint8_t *file, size_t length) { [Fetcher.shared stop:text(file, length)]; }
+
+uint64_t media_phone_downloads(uint8_t *out, size_t length) {
+    NSData *bytes = [downloads().path dataUsingEncoding:NSUTF8StringEncoding];
+    if (bytes.length > length) return 0;
+    [bytes getBytes:out length:bytes.length];
+    return bytes.length;
+}
+
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic) UIWindow *window;
 @end
@@ -874,6 +1020,16 @@ void media_phone_drop(uint32_t question) {
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @end
 @implementation AppDelegate
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    (void)app; (void)options;
+    // The files that came while the app was away.
+    (void)Fetcher.shared;
+    return YES;
+}
+- (void)application:(UIApplication *)app handleEventsForBackgroundURLSession:(NSString *)name completionHandler:(void (^)(void))done {
+    (void)app; (void)name;
+    Fetcher.shared.slept = done;
+}
 @end
 
 int main(int argc, char **argv) {

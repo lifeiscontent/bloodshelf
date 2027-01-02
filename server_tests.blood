@@ -27,7 +27,7 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
         for p in ["/v/bad.mp4: no moov box", "/v/later.rmvb: the server does not know this kind of file"] { assert report.problems.contains(p) }
         assert scan("/v")?.changed == 0
         let id = list_items(1)?[0].id
-        assert save_position(id, 1, 5000)?
+        assert save_position(id, 1, 5000, 0)?
 
         std.sys.Fs.remove("/v/sub/Alien.1979.mp4")?
         let _ = scan("/v")?
@@ -38,6 +38,12 @@ test "a second scan keeps the position, and a file that comes back keeps it too"
         assert list_items(1)?[0].id == id
         assert list_items(1)?[0].title == "Alien"
         assert sql"SELECT position_ms FROM watched".scalar<i64>()? == 5000
+        // A device without the server tells its position later. It does not replace a newer one.
+        assert save_position(id, 1, 9000, 60)?
+        assert sql"SELECT position_ms FROM watched".scalar<i64>()? == 5000
+        let _ = sql"UPDATE watched SET watched_at = unixepoch() - 90".exec()?
+        assert save_position(id, 1, 9000, 60)?
+        assert sql"SELECT position_ms FROM watched WHERE watched_at <= unixepoch() - 60".scalar<i64>()? == 9000
     }
 }
 

@@ -14,7 +14,7 @@ test "a film that comes back has its files and its watch history" {
         for n in ["Alien.en.srt", "Alien.nfo", "Alien.2.en.srt", "poster.jpg"] { std.sys.Fs.write("/v/Alien/$n", [1])? }
         let _ = scan("/v")?
         let id = sql"SELECT id FROM items WHERE path = '/v/Alien/Alien.mp4'".scalar<i64>()?
-        assert save_position(id, 1, 5000)?
+        assert save_position(id, 1, 5000, 0)?
 
         assert remove_items(id, "one")? == .Done
         // The other film keeps its subtitles.

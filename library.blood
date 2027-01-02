@@ -372,12 +372,16 @@ pub fn item_path(id: i64, person: i64) -> Option<str> needs { sql.Db } fails { s
 priv struct Watched {
     position_ms: i64,
     duration_ms: i64,
+    /// The seconds since the saved position.
+    since: i64,
 }
 
-/// Saves a watch position. See `position_to_save`. The result is false when the item does not exist.
-pub fn save_position(id: i64, person: i64, position_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT COALESCE(w.position_ms, 0) AS position_ms, duration_ms FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person WHERE items.id = $id".query_as<Watched>()?
+/// Saves a watch position from `ago` seconds before. See `position_to_save`. A newer one from a different device stays.
+/// The result is false when the item does not exist.
+pub fn save_position(id: i64, person: i64, position_ms: i64, ago: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT COALESCE(w.position_ms, 0) AS position_ms, duration_ms, unixepoch() - COALESCE(w.watched_at, 0) AS since FROM items LEFT JOIN watched w ON w.item = items.id AND w.person = $person WHERE items.id = $id".query_as<Watched>()?
     if rows.len() == 0 { return false }
+    if ago > rows[0].since { return true }
     let position = position_to_save(rows[0].position_ms, position_ms, rows[0].duration_ms)
-    sql"INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at) VALUES($person, $id, $position, unixepoch())".exec()? > 0
+    sql"INSERT OR REPLACE INTO watched(person, item, position_ms, watched_at) VALUES($person, $id, $position, unixepoch() - $ago)".exec()? > 0
 }

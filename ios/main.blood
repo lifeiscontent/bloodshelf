@@ -24,6 +24,9 @@ extern service Phone {
     fn queue(lines: [u8], at: u64) = "media_phone_queue"
     /// 0 is no repeat, 1 repeats all songs, and 2 repeats one song.
     fn again(how: u32) = "media_phone_again"
+    /// Gets a file for a download, also while the app sleeps. It does nothing when the phone gets this file already.
+    fn fetch(file: [u8], address: [u8], cookie: [u8], mobile: bool) = "media_phone_fetch"
+    fn unfetch(file: [u8]) = "media_phone_unfetch"
     fn is_tablet() -> bool = "media_phone_is_tablet"
 }
 
@@ -53,6 +56,19 @@ priv const WORDS: u32 = 1009
 
 /// The person wants the next episode now. The player goes to a different place without the app.
 priv const NEXT: u32 = 1010
+
+/// What happens to the file of a download. The text is its name. `b` is 0 for a part of it, and `a` is that part in
+/// thousandths. `b` is 1 when the file is here. `b` is 2 for a failure, and `a` is the status of the server, or -1 when the
+/// phone has no space.
+priv const FETCHED: u32 = 1011
+
+/// The directory of the downloads. `phone.m` keeps it out of the backup.
+priv fn downloads_place() -> str needs { Network } {
+    let space: Vec<u8> = Vec.filled(4096, 0)
+    let size = std.num.min(Network.downloads(mut space[0..]), 4096)
+    let text: Option<str> = try std.text.from_utf8(space[0..size].to_vec())
+    text ?? ""
+}
 
 /// The direction of the finger that moves now.
 @derive(Copy, Eq)
@@ -90,11 +106,11 @@ pub fn open(kept: [u8]) -> u64 {
     let text: Option<str> = try std.text.from_utf8(kept.to_vec())
     let found: Option<bloodshelf_client.Settings> = try std.json.decode<bloodshelf_client.Settings>(text ?? "")
     let settings = found ?? bloodshelf_client.Settings {}
-    let s = bloodshelf_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 }, touch: true }
+    let s = bloodshelf_client.State { me: settings.person, size: ui.Size { w: 1.0, h: 1.0 }, touch: true, fetches: true }
     s.sign.address = settings.address.clone()
     let line = bloodshelf_client.Line { to: bloodshelf_client.Server { address: settings.address.clone(), cookie: settings.cookie.clone(), person: settings.person, device: "iPhone app" }, asked: std.Set.new() }
     // Without an address, there is no server to ask.
-    if settings.address.is_empty() { s.sign.open = true } else { line.ask(.Home) }
+    if settings.address.is_empty() { s.sign.open = true } else { line.ask(.Home); line.ask(.Downloads) }
     std.hot.box_new(App { s: move s, line: move line, surface: ui.ios.Surface.new<bloodshelf_client.Msg>(256, ui.tokens.Theme.Dark) })
 }
 
@@ -116,7 +132,7 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
 pub fn work(ticket: u64) -> u64 {
     let got: Option<bloodshelf_client.Asked> = std.hot.try_box_into_inner<bloodshelf_client.Asked>(ticket)
     let .Some(asked) = move got else { return 0 }
-    provide { PhoneClient, bloodshelf_client.NoFiles, std.sys.Clock.Live } {
+    provide { std.sys.Host, PhoneClient, bloodshelf_client.NoFiles, bloodshelf_client.StoreIn(provide { Network } { downloads_place() }) } {
         if bloodshelf_client.answer_to(move asked) is .Some(found) { std.hot.box_new_shared(move found) } else { 0u64 }
     }
 }
@@ -178,6 +194,8 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
                 if o is .Open { id, .. } { a.words = -1; a.line.ask(.Tracks { id }); a.line.ask(.Marks { id }) }
                 match o {
                     .Open { id, from_ms } => play(mut a, "media/$id", from_ms, a.s.together.id == 0),
+                    .Fetch { id } => fetch(a, id),
+                    .Unfetch { id } => Phone.unfetch(std.bytes.of_str(bloodshelf_client.download_file(a.line.to, id))),
                     .OpenAir { id } => play(mut a, "live/$id", 0, true),
                     _ => {},
                 }
@@ -188,12 +206,20 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
     to_field
 }
 
+/// The server answers when it made the file, thus the phone can ask before that time and the app can sleep.
+priv fn fetch(a: App, id: i64) needs { Phone } {
+    let .Some(d) = bloodshelf_client.download_of(a.s, id) else { return }
+    Phone.fetch(std.bytes.of_str(d.file), std.bytes.of_str("${a.line.to.address}/media/$id/copy/${d.lines}/${d.sound}.mp4"), std.bytes.of_str(bloodshelf_client.cookies_of(a.line.to)), d.mobile)
+}
+
 priv fn play(mut a: App, place: str, from_ms: i64, go: bool) needs { ui.WindowHost, Phone } {
     // The player of the phone is above the page, and it can also be a small picture that
     // stays there. Thus the person can use the pages.
     if a.s.pages.len() > 0 && a.s.pages[a.s.pages.len() - 1] == .Player { a.s.pages.truncate(a.s.pages.len() - 1) }
     let name = if a.s.film.len() > 0 { bloodshelf_client.name_of(a.s.film[0].item) } else { "" }
-    Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8${if place.starts_with("media/") { "?words=pictures" } else { "" }}"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go)
+    let here: Option<str> = if place.starts_with("media/") && a.s.film.len() > 0 { bloodshelf_client.local_film(a.s, a.s.film[0].item.id) } else { .None }
+    if here is .Some(file) { Phone.play(std.bytes.of_str("file:$file"), [], std.bytes.of_str(name), from_ms, go) }
+    else { Phone.play(std.bytes.of_str("${a.line.to.address}/$place/film.m3u8${if place.starts_with("media/") { "?words=pictures" } else { "" }}"), std.bytes.of_str(a.line.to.cookie), std.bytes.of_str(name), from_ms, go) }
     a.steered = 0.0
     a.glance_at = 0.0
     // A field for a search would get the keyboard again, above the film.
@@ -323,16 +349,20 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
         a.words = ev.a.to_i64()
     } else if ev.kind == MOVED {
         at_position(mut a, ev.a)
-        bloodshelf_client.save(a.s, mut a.line)
+        bloodshelf_client.save(mut a.s, mut a.line)
     } else if ev.kind == NEXT {
         ui.dispatch_with(mut a.surface.window, mut a.s, bloodshelf_client.Msg.LeaveOut { to: .NextPart }, bloodshelf_client.draw, bloodshelf_client.on)
+    } else if ev.kind == FETCHED {
+        let file: Option<str> = try std.text.from_utf8(payload.to_vec())
+        bloodshelf_client.fetched(mut a.s, mut a.line, file ?? "", if ev.b == 0 { .Goes { thousandths: std.num.max(ev.a, 0).to_u64() } } else if ev.b == 1 { .Done } else { .Failed { status: ev.a.to_i64() } })
+        a.surface.window.invalidate()
     } else if ev.kind == ENDED {
         at_position(mut a, ev.a)
-        bloodshelf_client.save(a.s, mut a.line)
+        bloodshelf_client.save(mut a.s, mut a.line)
         bloodshelf_client.film_over(mut a.s, mut a.line)
     } else if ev.kind == CLOSED {
         at_position(mut a, ev.a)
-        bloodshelf_client.save(a.s, mut a.line)
+        bloodshelf_client.save(mut a.s, mut a.line)
         bloodshelf_client.part(mut a.s, mut a.line)
         a.s.film.clear()
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
@@ -364,6 +394,7 @@ priv fn step(mut a: App, handle: u64, ev: ui.engine.HostEvent, payload: [u8]) ->
     bloodshelf_client.ask_missing(mut a.s, album, mut a.line)
     // Not only at a tick: without a player, the phone sends a tick only each five seconds.
     if bloodshelf_client.watch_tv(mut a.s, mut a.line) { a.surface.window.invalidate() }
+    if bloodshelf_client.watch_downloads(mut a.s, mut a.line) { a.surface.window.invalidate() }
     for asked in move std.mem.replace(mut a.line.waiting, []) { Phone.work(std.hot.box_new_shared(move asked)) }
     a.surface.frame_with(a.s, handle, bloodshelf_client.draw)
     if to_field {

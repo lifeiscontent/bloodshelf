@@ -45,7 +45,7 @@ priv struct Details { plot: str, actors: Vec<Actor>, makers: str, from_tmdb: boo
 pub struct About { pub plot: str = "", pub actors: Vec<str> = [], pub makers: str = "", pub from_tmdb: bool = false }
 
 @derive(std.Json, Copy)
-priv struct Position { position_ms: i64 }
+priv struct Position { position_ms: i64, ago: i64 = 0 }
 
 @derive(std.Json, Eq, Show)
 pub struct Person {
@@ -112,10 +112,10 @@ priv struct Knock { token: str, name: str, password: str, device: str }
 priv struct Change { id: i64, secret: str }
 
 @derive(std.Json)
-priv struct SoundTrack { language: str, title: str, mime: str, converts: bool }
+priv struct SoundTrack { id: i64, language: str, title: str, mime: str, converts: bool }
 
 @derive(std.Json)
-priv struct Stream { sounds: Vec<SoundTrack>, height: u64, qualities: Vec<Quality> }
+priv struct Stream { mime: str, sounds: Vec<SoundTrack>, height: u64, qualities: Vec<Quality> }
 
 /// A size that the server can change the pictures to.
 @derive(std.Json, Copy, Eq, Show)
@@ -186,6 +186,8 @@ pub struct Server {
     pub device: str = "",
     /// The number of this choice. Answers for an earlier choice are too late.
     pub turn: u64 = 0,
+    /// The server does not answer, and the app shows its downloads.
+    pub away: bool = false,
 }
 
 pub struct Asked { pub to: Server, pub ask: Ask }
@@ -272,6 +274,13 @@ pub enum Ask {
     Others { id: i64, title: str }
     /// Opens a channel, or tells how far it is. `pause` is for a question that comes again.
     Air { id: i64, pause: bool }
+    /// The videos on this device.
+    Downloads
+    /// Brings a download forward. See `step_download`.
+    Step { download: Download, fetches: bool }
+    /// Keeps what changed about a download.
+    Note { download: Download }
+    Forget { download: Download }
 }
 
 pub enum Answer {
@@ -327,6 +336,9 @@ pub enum Answer {
     Programs { words: str, found: Vec<TvProgram> }
     Others { id: i64, found: Vec<TvProgram> }
     Air { id: i64, tuning: Tuning }
+    Downloads { list: Vec<Download> }
+    /// `away` is true when the server did not answer.
+    Stepped { download: Download, away: bool }
     Trouble { text: str }
 }
 
@@ -347,14 +359,24 @@ test "a name is a server in the home, and https stays" {
     assert full_address("https://films.example.com/") == "https://films.example.com"
 }
 
-priv fn send(to: Server, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    let cookies = "bloodshelf_person=${to.person}"
-    if to.cookie.len() > 0 { cookies = "${to.cookie}; $cookies" }
-    http.Client.execute(req.with_header("Cookie", cookies)?.with_timeout(http.ClientTimeout { total_ms: 20_000 }))?
+/// What tells the server who asks.
+pub fn cookies_of(to: Server) -> str {
+    if to.cookie.is_empty() { "bloodshelf_person=${to.person}" } else { "${to.cookie}; bloodshelf_person=${to.person}" }
 }
 
-priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
-    send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()?
+priv fn send(to: Server, move req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    http.Client.execute(req.with_header("Cookie", cookies_of(to))?.with_timeout(http.ClientTimeout { total_ms: 20_000 }))?
+}
+
+/// Gets an answer. When the server does not give it, a download can have it.
+priv fn get(to: Server, path: str) -> http.ClientResponse needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
+    if to.away {
+        let .Some(page) = kept_page(to, path) else { fail http.ClientError.Request { method: .Get, url: path.clone(), kind: .Connect { detail: "" } } }
+        return page
+    }
+    let .Some(page) = kept_page(to, path) else { return send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()? }
+    let got: Option<http.ClientResponse> = try { send(to, http.ClientRequest.get("${to.address}$path"))?.filter_status_ok()? }
+    got ?? page
 }
 
 /// Changes the accounts.
@@ -538,10 +560,12 @@ priv fn smooth(v: f32, from: f32, to: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-priv fn home(to: Server) -> Answer needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+priv fn home(to: Server) -> Answer needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    // The library then has the positions of this device.
+    send_late(to)?
     let res = send(to, http.ClientRequest.get("${to.address}/api/home"))?
     if res.status == 401 {
-        return .Closed { note: "", second: false, setup: get(to, "/api/me")?.json<Me>()?.state == "setup" }
+        return .Closed { note: "", second: false, setup: send(to, http.ClientRequest.get("${to.address}/api/me"))?.json<Me>()?.state == "setup" }
     }
     .Home { home: res.filter_status_ok()?.json<Home>()? }
 }
@@ -561,7 +585,7 @@ priv fn moment_of(to: Server, id: i64, told: bool, move req: http.ClientRequest)
     .Moment { moment, trip: (std.sys.Clock.now() - from).to_f64() / 1_000_000_000.0, told }
 }
 
-priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, Files, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, Files, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     match a {
         .Home => .Some(home(to)?),
         .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
@@ -682,8 +706,22 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             let res = send(to, http.ClientRequest.post("${to.address}/api/tv/channels/$id/tune"))?
             .Some(.Air { id, tuning: if res.status == 200 { res.json<Tuning>()? } else { Tuning { ready: false, trouble: problem_of(res) } } })
         },
+        .Downloads => .Some(.Downloads { list: read_downloads(to) }),
+        .Step { download, fetches } => .Some(.Stepped { download: step_download(to, download.clone(), fetches)?, away: false }),
+        .Note { download } => {
+            let _ = write_download(to, download)
+            .None
+        },
+        .Forget { download } => {
+            forget_download(to, download)
+            .None
+        },
         .Save { id, position_ms } => {
+            if to.away { keep_late(to, id, position_ms); return .None }
+            // The server can go away at any time. The answer removes this.
+            if Store.size("${start_of(to, id)}copy.json") > 0 { keep_late(to, id, position_ms) }
             let _ = send(to, http.ClientRequest.put("${to.address}/api/items/$id/position").with_json_body(std.json.encode(Position { position_ms })))?.filter_status_ok()?
+            Store.drop("${start_of(to, id)}late")
             // The first page shows the new position.
             .Some(home(to)?)
         },
@@ -693,7 +731,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
 /// The milliseconds between two questions about a channel that opens.
 priv const AIR_PAUSE: i64 = 350
 
-priv fn programs_with(to: Server, words: str) -> Vec<TvProgram> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+priv fn programs_with(to: Server, words: str) -> Vec<TvProgram> needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
     let path = "/api/tv/programs/"
     // A path cannot have a slash in one of its parts.
     std.url.encode_component(mut path, words.split("/")[0])
@@ -757,11 +795,12 @@ priv fn make_logo(data: [u8]) -> (u64, u64, Vec<u8>) {
 }
 
 /// Asks the server one question. There is no answer when its absence does not matter.
-pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, std.sys.Clock } {
+pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, Store, std.sys.Clock } {
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
+    let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }
@@ -780,6 +819,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
         // One picture that is absent is not a trouble.
         .None => if about.len() > 0 { .Some(.Picture { key: about, width: 0, height: 0, pixels: [] }) }
             else if small { .None }
+            else if steps is .Some(d) { .Some(.Stepped { download: d.clone(), away: true }) }
             else if together { .Some(.Missed) }
             else if airs != 0 { .Some(.Air { id: airs, tuning: Tuning { ready: false, trouble: "the server does not answer" } }) }
             // The server can come back while the person looks for their other device.
@@ -792,7 +832,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
 }
 
 /// Answers the questions of the window until `asks` closes.
-pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client, Files, std.sys.Clock } {
+pub fn work(asks: std.sync.Channel<Asked>, answers: std.sync.Channel<Answered>) needs { http.Client, Files, Store, std.sys.Clock } {
     loop {
         let next: Option<Asked> = try asks.recv()
         let .Some(a) = move next else { return }

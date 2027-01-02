@@ -150,7 +150,7 @@ priv fn controls(mut v: ui.View<Msg>, s: State, f: Playing, size: ui.Size) {
                     icon(mut v, "person.2.fill", 16.0, PINK)
                     write(mut v, "names", names, face(BOLD, 14.0), INK)
                 }
-            } else if s.account.role != "guest" && f.channel == 0 { key_button(mut v, "together", "Watch together", "person.2.fill", .Watch { id: f.item.id, viewing: 0 }) }
+            } else if s.account.role != "guest" && f.channel == 0 && !s.away { key_button(mut v, "together", "Watch together", "person.2.fill", .Watch { id: f.item.id, viewing: 0 }) }
         }
         v.rect("middle", ui.Box.fill())
         let bottom = v.style(ui.Style { bg: .Some(none), gradient: .Some(ui.Gradient { from: none, to: shade, vertical: true }) })

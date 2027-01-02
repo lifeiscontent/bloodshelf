@@ -12,6 +12,8 @@ shareable extern service Network {
     /// Gives the next part of the answer. The result is 0 at its end.
     fn read(question: u32, mut out: [u8]) -> u64 = "media_phone_read"
     fn drop(question: u32) = "media_phone_drop"
+    /// Gives the directory for the downloads. The result is its size.
+    fn downloads(mut out: [u8]) -> u64 = "media_phone_downloads"
 }
 
 /// The certificate of the server is not correct. Other failures are lower than 0 too.

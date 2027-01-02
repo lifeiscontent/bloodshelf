@@ -20,6 +20,8 @@
 /// with `watch` it joins and then only watches. Each app writes where its film is.
 /// With `SHOTS_WORDS`, which is a part of the film from 0 to 1, it shows the first subtitles there.
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
+/// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
+/// them without the server.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
 
@@ -31,10 +33,11 @@ priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoo
 
 pub fn main() -> u8 {
     let root = provide { std.sys.Host } { std.sys.Env.var("SHOTS_ROOT") ?? "" }
+    let data = provide { std.sys.Host } { std.sys.Env.var("SHOTS_DATA") ?? "" }
     provide {
         std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodshelf_mac.Av, objc.Runtime, objc.ArcRuntime, objc.TryRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
         Roots(root), std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles,
+        ui.desktop.DesktopSys, ui.desktop.Host.Live, bloodshelf_mac.MacFiles, bloodshelf_client.StoreIn("$data/Downloads"),
     } {
         let args = std.os.args()
         if args.len() < 4 { return 2 }
@@ -147,6 +150,32 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/skip-credits.png", letter: .Some('s') },
                 bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/skip-next.png", msg: .Some(.Back) },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_DOWNLOADS") is .Some(kind) {
+            let steps = if kind == "away" { [
+                bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/away-home.png", msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/away-film.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Seek { part: 0.5 }) },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Subtitles { n: 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Choices) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/away-play.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/away-after.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/away-show.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/away-account.png", msg: .Some(.Tonight) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/away-end.png" },
+            ][0..].to_vec() } else { [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/down-film.png", msg: .Some(.Ask { ask: .Fetch { id: film ?? 0, show: false } }) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.WishLines { lines: 480 }) },
+                bloodshelf_mac.Step { seconds: 0.6, shot: "$dir/down-ask.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 4.0, shot: "$dir/down-goes.png", msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, msg: .Some(.Ask { ask: .Fetch { id: show ?? 0, show: true } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/down-episodes.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/down-show.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/down-account.png" },
+                bloodshelf_mac.Step { seconds: 40.0, shot: "$dir/down-done.png", msg: .Some(.Tonight) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/down-home.png" },
+            ][0..].to_vec() }
+            script.append_move(move steps)
         } else if std.sys.Env.var("SHOTS_REMOVE") is .Some(_) {
             for step in [
                 bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
@@ -405,6 +434,6 @@ pub fn main() -> u8 {
             bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/people.png", msg: .Some(.Person { id: 2 }) },
             bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/person.png" },
         ][0..] { script.push(step.clone()) } }
-        bloodshelf_mac.run(bloodshelf_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bloodshelf_mac.find_parts(), data: std.sys.Env.var("SHOTS_DATA") ?? "", folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, trace: std.sys.Env.var("SHOTS_TOGETHER").is_some(), size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
+        bloodshelf_mac.run(bloodshelf_mac.Start { address: args[0].clone(), settings: std.sys.Env.var("SHOTS_SETTINGS") ?? "", parts: bloodshelf_mac.find_parts(), data: data.clone(), folder, films: std.sys.Env.var("SHOTS_FILMS") ?? "", script, hidden: args.len() == 4, trace: std.sys.Env.var("SHOTS_TOGETHER").is_some(), size: if std.sys.Env.var("SHOTS_PHONE") is .Some(_) { ui.Size { w: 402.0, h: 874.0 } } else { ui.Size { w: 1180.0, h: 760.0 } } })
     }
 }

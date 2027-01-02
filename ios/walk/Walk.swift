@@ -335,6 +335,51 @@ final class Walk: XCTestCase {
         picture("next episode")
     }
 
+    /// Downloads the film "Long Beach". Then the server must stop, and the app must stay for `testAway`.
+    func testDownloads() throws {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Long Beach")
+        sleep(2)
+        picture("film")
+        touch("Download")
+        sleep(2)
+        touch("480p", whole: true)
+        sleep(1)
+        picture("wish")
+        touch("Download", whole: true)
+        sleep(3)
+        picture("goes")
+        XCTAssertTrue(part("Downloaded").waitForExistence(timeout: 90))
+        picture("done")
+    }
+
+    /// The server is away, and the phone has the film of `testDownloads`.
+    func testAway() throws {
+        app.launch()
+        XCTAssertTrue(part("No server").waitForExistence(timeout: 20))
+        sleep(2)
+        picture("away")
+        touch("Play", whole: true)
+        sleep(6)
+        picture("away film")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        sleep(1)
+        picture("away player")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.6)
+        sleep(2)
+        press("Close Button")
+        sleep(2)
+        picture("away after")
+        touch("Downloads", whole: true)
+        sleep(1)
+        picture("away list")
+    }
+
     /// The server must have an album "Long beach" that starts with a home video.
     func testClips() {
         app.launch()
