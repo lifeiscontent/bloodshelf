@@ -117,7 +117,7 @@ priv fn home_in(res: http.TestRes) -> Option<TvHome> { try std.json.decode_bytes
 test "only the owner changes the channels, and a guest gets no TV" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), MediaServer, MediaExchange,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?
         let source = tv_for_test()?
@@ -163,7 +163,7 @@ priv fn later(d: [u8], ticks: i64) -> Vec<u8> {
 }
 
 test "a broadcast becomes pieces that start with a key picture, and a channel is ready after some seconds of them" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, LiveIn("/live") } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, LiveIn("/live"), CopiesIn("/copies") } {
         std.sys.Fs.make_dir_all("/live")?
         let station = Station { id: 7, name: "Harbour One", address: "", source: 1, most: 1 }
         assert Live.tune(station, false) == Tuning { ready: false }

@@ -1,0 +1,23 @@
+namespace bloodshelf
+
+test "subtitles that are there together become one sample, and a time without words has an empty one" {
+    let cues = [Cue { start_ms: 1000, end_ms: 4000, text: "One" }, Cue { start_ms: 3000, end_ms: 5000, text: "Two" }, Cue { start_ms: 7000, end_ms: 8000, text: "Three" }]
+    assert text_samples(cues) == [(1000u64, ""), (2000u64, "One"), (1000u64, "One\nTwo"), (1000u64, "Two"), (2000u64, ""), (1000u64, "Three")]
+}
+
+test "a copy stays in the queue until the last person leaves it, and a copy with trouble does not stop the next one" {
+    provide { CopiesIn("/copies") } {
+        let kind = CopyKind { lines: 480, sound: 1 }
+        assert Copies.join("a", "/v/a.mkv", kind, 1) == CopyState {}
+        let _ = Copies.join("a", "/v/a.mkv", kind, 2)
+        let _ = Copies.join("b", "/v/b.mkv", kind, 1)
+        Copies.leave("a", 1)
+        assert Copies.tell("a", 0.5, "")
+        assert Copies.join("a", "/v/a.mkv", kind, 2).part == 0.5
+        assert Copies.tell("a", 0.0, "The disk is full.")
+        assert Copies.first() is .Some((file, _, _)) && file == "b"
+        Copies.leave("b", 1)
+        assert !Copies.tell("b", 0.1, "")
+        assert Copies.first().is_none()
+    }
+}

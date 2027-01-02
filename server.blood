@@ -43,7 +43,7 @@ priv fn stream(path: str, kind: str, req: http.Request) -> http.Response needs {
     if whole { res } else { res.with_header(PART_HEADER, "${Files.start(path, from, end)}") }
 }
 
-priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
+priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Copies, Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {
     match req.route_id() {
         1 => http.Response.json(200, list_items(v.person)?),
         2 => {
@@ -181,6 +181,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Live, htt
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE => answer_music(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,
+        COPY_ROUTE | COPY_FILE_ROUTE | NO_COPY_ROUTE => answer_copy(req, v)?,
         ALBUMS_ROUTE | ALBUM_ROUTE | PHOTO_ROUTE | SMALL_PHOTO_ROUTE | LARGE_PHOTO_ROUTE => answer_photos(req, v)?,
         PLAYLISTS_ROUTE | NEW_PLAYLIST_ROUTE | PLAYLIST_ROUTE | MORE_ROUTE | NO_PLAYLIST_ROUTE => answer_playlists(req, v)?,
         VIEWINGS_ROUTE | JOIN_VIEWING_ROUTE | SAY_ROUTE => answer_together(req, v)?,
@@ -213,7 +214,7 @@ priv fn segment_response(move bytes: Vec<u8>) -> http.Response {
     http.Response.bytes(200, move bytes).with_header("Content-Type", "video/mp4")
 }
 
-pub layer MediaServer: http.App needs { Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp, Shelf, crypto.Crypto } {
+pub layer MediaServer: http.App needs { Copies, Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, sql.Db, Segments, Guard, Matches, WebApp, Shelf, crypto.Crypto } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_account_routes(mut b)?
         add_web_routes(mut b)?
@@ -226,6 +227,7 @@ pub layer MediaServer: http.App needs { Live, http.Client, Reels, Files, Togethe
         b.add(.Put, "/api/items/{id}/home", CLIP_ROUTE)?
         add_playlist_routes(mut b)?
         add_tv_routes(mut b)?
+        add_copy_routes(mut b)?
         add_photo_routes(mut b)?
         b.add(.Get, "/api/items", 1)?
         b.add(.Get, "/media/{id}", 2)?

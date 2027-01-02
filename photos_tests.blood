@@ -41,7 +41,7 @@ test "a file name can have the date" {
 test "photos become albums, the pictures of films do not, and a person sees only their libraries" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), MediaServer, MediaExchange,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?
         for dir in ["/v/Photos/2024/Harbour", "/v/Films/Tide", "/v/Songs/Scans"] { std.sys.Fs.make_dir_all(dir)? }

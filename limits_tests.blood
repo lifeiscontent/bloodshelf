@@ -18,7 +18,7 @@ test "ratings of different countries become ages" {
 test "a person with limits cannot see or play the other films, and cannot go around the limits" {
     provide {
         std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, TogetherLive, ReelsLive, SegmentsLive,
-        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), MediaServer, MediaExchange,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
     } {
         open_library()?
         for (path, title) in [("/v/Kids/a.mp4", "Ant"), ("/v/Kids/b.mp4", "Bee"), ("/v/Cat/c.mp4", "Cat"), ("/v/d.mp4", "Dog"), ("/v/Late/e.mp4", "Eel"), ("/v/Late/f.mp4", "Fox")] { put_video(path, title)? }
@@ -46,7 +46,7 @@ test "a person with limits cannot see or play the other films, and cannot go aro
 
         // The kid watches on the device of Ada.
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
-        for path in ["/media/$fox", "/media/$fox/film.m3u8", "/media/$fox/picture/0", "/media/$fox/poster", "/api/items/$fox/details", "/api/items/$fox/stream"] { assert s.call(ask(.Get, path, ada, "")).status == 404 }
+        for path in ["/media/$fox", "/media/$fox/film.m3u8", "/media/$fox/picture/0", "/media/$fox/poster", "/api/items/$fox/details", "/api/items/$fox/stream", "/media/$fox/copy/0/-1.mp4"] { assert s.call(ask(.Get, path, ada, "")).status == 404 }
         // Ada watches Fox with other people. The kid does not see that, and cannot join.
         let .Some(viewing) = Together.join(0, fox, 0, 1, "Ada") else { fail std.NotFound {} }
         assert std.text.from_utf8_lossy(s.call(ask(.Get, "/api/together", ada, "")).body) == "[]"
@@ -55,6 +55,7 @@ test "a person with limits cannot see or play the other films, and cannot go aro
         assert s.call(ask(.Put, at, ada, "{\"age\":-1,\"all\":true}")).status == 403
         assert s.call(ask(.Put, "/api/items/$fox/age", ada, "{\"age\":0}")).status == 403
         assert s.call(ask(.Delete, "/api/items/$fox/one", ada, "")).status == 403
+        assert s.call(ask(.Put, "/api/items/$fox/copy/0/-1", ada, "")).status == 404
         assert s.call(ask(.Get, "/api/removed", ada, "")).status == 403
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1}")).status == 403
         assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":1,\"secret\":\"$PASSWORD\"}")).status == 204

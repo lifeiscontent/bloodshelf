@@ -1,0 +1,333 @@
+/// Makes one MP4 file of a video, which a person keeps on a device and plays without the server.
+///
+/// The file has the pictures, as they are or smaller, and one sound. It is made of the parts that the players get: the
+/// two headers become one, and the parts of the pictures and of the sound follow each other.
+namespace bloodshelf
+
+priv const COPY_ROUTE: u32 = 117
+priv const COPY_FILE_ROUTE: u32 = 118
+priv const NO_COPY_ROUTE: u32 = 119
+
+/// A copy that nobody asked for in this time goes away.
+priv const OLD_COPY_NS: i64 = 3 * 24 * 3600 * 1_000_000_000
+/// A phone can ask for the file before it is ready, because its app sleeps soon. The answer waits this number of seconds.
+priv const COPY_WAIT: u64 = 1800
+
+/// Which copy: `lines` is 0 for the original pictures, and `sound` is the number of the track, or -1 for no sound.
+@derive(std.Json, Copy, Eq, Show)
+pub struct CopyKind { pub lines: u64, pub sound: i64 }
+
+/// `part` goes from 0 to 1. `trouble` tells why there is no copy.
+@derive(std.Json, Eq, Show)
+pub struct CopyState { pub ready: bool = false, pub part: f64 = 0.0, pub size: u64 = 0, pub trouble: str = "" }
+
+priv struct CopyJob { file: str, path: str, kind: CopyKind, persons: Vec<i64>, part: f64 = 0.0, trouble: str = "" }
+
+/// The copies that the server makes, one at a time.
+pub shareable service Copies {
+    fn root() -> str
+    /// Puts a copy in the queue for `person`, or tells how far it is. The result is `None` when nobody must make it.
+    fn join(file: str, path: str, kind: CopyKind, person: i64) -> CopyState
+    fn leave(file: str, person: i64)
+    /// The first copy in the queue that has no trouble.
+    fn first() -> Option<(str, str, CopyKind)>
+    /// The result is false when nobody wants this copy any more.
+    fn tell(file: str, part: f64, trouble: str) -> bool
+    fn finish(file: str)
+}
+
+pub layer CopiesIn(directory: str): Copies {
+    let jobs: std.sync.Shared<std.sync.Mutex<Vec<CopyJob>>> = std.sync.Shared.new_mutex<Vec<CopyJob>>([])
+    fn root() -> str { directory.clone() }
+    fn join(file: str, path: str, kind: CopyKind, person: i64) -> CopyState {
+        std.sync.Shared.with_mutex(jobs, { mut all =>
+            if all.find_index({ j => j.file == file }) is .Some(n) {
+                if !all[n].persons.contains(person) { all[n].persons.push(person) }
+                CopyState { part: all[n].part, trouble: all[n].trouble.clone() }
+            } else {
+                all.push(CopyJob { file: file.clone(), path: path.clone(), kind, persons: [person] })
+                CopyState {}
+            }
+        })
+    }
+    fn leave(file: str, person: i64) {
+        std.sync.Shared.with_mutex(jobs, { mut all =>
+            if all.find_index({ j => j.file == file }) is .Some(n) {
+                let rest: Vec<i64> = [p for p in all[n].persons if p != person]
+                all[n].persons = move rest
+                if all[n].persons.is_empty() { all.retain({ j => j.file != file }) }
+            }
+        })
+    }
+    fn first() -> Option<(str, str, CopyKind)> {
+        std.sync.Shared.with_mutex(jobs, { mut all =>
+            if all.find_index({ j => j.trouble.is_empty() }) is .Some(n) { .Some((all[n].file.clone(), all[n].path.clone(), all[n].kind)) } else { .None }
+        })
+    }
+    fn tell(file: str, part: f64, trouble: str) -> bool {
+        std.sync.Shared.with_mutex(jobs, { mut all =>
+            if all.find_index({ j => j.file == file }) is .Some(n) { all[n].part = part; all[n].trouble = trouble.clone(); true } else { false }
+        })
+    }
+    fn finish(file: str) {
+        std.sync.Shared.with_mutex(jobs, { mut all => if all.find_index({ j => j.file == file }) is .Some(n) { all.retain({ j => j.file != file }) } })
+    }
+}
+
+/// Finds a box inside other boxes. The names are from the outside to the inside.
+priv fn box_in(d: [u8], names: [str]) -> Option<Mp4Box> {
+    let (from, to) = (0u64, d.len())
+    let found: Option<Mp4Box> = .None
+    for name in names {
+        let got: Option<Option<Mp4Box>> = try find_box(d, from, to, std.bytes.load_u32_be(std.bytes.of_str(name), 0))
+        let .Some(.Some(b)) = got else { return .None }
+        from = b.body
+        to = b.end
+        found = .Some(b)
+    }
+    found
+}
+
+/// A box with its header.
+priv fn whole_box(d: [u8], names: [str]) -> Option<Vec<u8>> {
+    let b = box_in(d, names)?
+    .Some(d[b.body - 8..b.end].to_vec())
+}
+
+/// Takes the track and its defaults out of the header for the sound. It becomes track 2.
+priv fn sound_track(sound: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let trak = whole_box(sound, ["moov", "trak"])?
+    let id = box_in(trak, ["trak", "tkhd"])?.body
+    trak.put_u32_be(id + (if trak[id] == 1 { 20 } else { 12 }), 2)
+    let trex = whole_box(sound, ["moov", "mvex", "trex"])?
+    trex.put_u32_be(12, 2)
+    .Some((trak, trex))
+}
+
+/// Puts more tracks, with their defaults, into the header for the pictures.
+priv fn join_heads(pictures: [u8], traks: [u8], defaults: [u8], next: u32) -> Option<Vec<u8>> {
+    let moov = box_in(pictures, ["moov"])?
+    let mvex = box_in(pictures, ["moov", "mvex"])?
+    let out: Vec<u8> = pictures[0..mvex.body - 8].to_vec()
+    // The next free number of a track is the last field of `mvhd`.
+    let mvhd = box_in(pictures, ["moov", "mvhd"])?
+    out.put_u32_be(mvhd.end - 4, next)
+    out.push_bytes(traks)
+    let at = out.len()
+    out.push_bytes(pictures[mvex.body - 8..mvex.end])
+    out.put_u32_be(at, (mvex.end - mvex.body + 8 + defaults.len()).to_u32())
+    out.push_bytes(defaults)
+    out.push_bytes(pictures[mvex.end..moov.end])
+    out.put_u32_be(moov.body - 8, (out.len() - (moov.body - 8)).to_u32())
+    .Some(move out)
+}
+
+/// The look of the words in a text track: white, in the middle, at the bottom. 3GPP TS 26.245, 5.16.
+priv const TEXT_LOOK: [u8; 56] = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 16, 255, 255, 255, 255, 0, 0, 0, 18, 102, 116, 97, 98, 0, 1, 0, 1, 5, 65, 114, 105, 97, 108]
+/// A text track has times in milliseconds.
+priv const TEXT_SCALE: u64 = 1000
+
+/// Cuts the time where words come or go. A track has one sample at a time, but two subtitles can be there together. A
+/// sample without words is a time without subtitles.
+priv fn text_samples(cues: [Cue]) -> Vec<(u64, str)> {
+    let times: Vec<i64> = [0]
+    for c in cues { if c.end_ms > c.start_ms && c.start_ms >= 0 { times.push(c.start_ms); times.push(c.end_ms) } }
+    times.sort()
+    let out: Vec<(u64, str)> = []
+    for n in 1..times.len() {
+        let (from, to) = (times[n - 1], times[n])
+        if from == to { continue }
+        out.push(((to - from).to_u64(), std.text.join([c.text.clone() for c in cues if c.start_ms <= from && c.end_ms >= to], "\n")))
+    }
+    out
+}
+
+/// Makes a track with subtitles: its box for the header, its defaults, and one fragment with all its words.
+priv fn text_track(track: u32, language: str, cues: [Cue]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let samples = text_samples(cues)
+    let id = track.to_u64()
+    // The player shows the track only when the person wants it, thus it is not enabled. All text tracks are in the group 3.
+    let head = mp4_box("tkhd", [words([2, 0, 0, id, 0, 0, 0, 0, 3, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000, 0, 0])])
+    let media = mp4_box("mdia", [
+        // 0x55c4 is no language. The next box has the real one.
+        mp4_box("mdhd", [words([0, 0, 0, TEXT_SCALE, 0, 0x55c4_0000])]),
+        mp4_box("elng", [words([0]), std.bytes.of_str(if language.is_empty() { "und" } else { language }), [0u8]]),
+        mp4_box("hdlr", [words([0, 0, 0x7362_746c, 0, 0, 0]), [0u8]]),
+        mp4_box("minf", [
+            mp4_box("nmhd", [words([0])]),
+            mp4_box("dinf", [mp4_box("dref", [words([0, 1]), mp4_box("url ", [words([1])])])]),
+            mp4_box("stbl", [
+                mp4_box("stsd", [words([0, 1]), mp4_box("tx3g", [TEXT_LOOK.to_vec()])]),
+                mp4_box("stts", [words([0, 0])]), mp4_box("stsc", [words([0, 0])]), mp4_box("stsz", [words([0, 0, 0])]), mp4_box("stco", [words([0, 0])]),
+            ]),
+        ]),
+    ])
+    let table: Vec<u64> = [0x301, samples.len(), 0]
+    let data: Vec<u8> = []
+    for s in samples {
+        let text = std.bytes.of_str(s.1)
+        let size = std.num.min(text.len(), 0xffff)
+        table.push(s.0)
+        table.push(size + 2)
+        data.push_bytes([(size >> 8).to_u8(), (size & 255).to_u8()])
+        data.push_bytes(text[0..size])
+    }
+    // The words start after this box and the header of the next one.
+    let size = 8 + 16 + 8 + 16 + 20 + 8 + table.len() * 4
+    table[2] = size + 8
+    let fragment = mp4_box("moof", [mp4_box("mfhd", [words([0, 0])]), mp4_box("traf", [
+        mp4_box("tfhd", [words([0x20000, id])]), mp4_box("tfdt", [words([0x0100_0000, 0, 0])]), mp4_box("trun", [words(table)]),
+    ])])
+    fragment.append_move(mp4_box("mdat", [data]))
+    (mp4_box("trak", [head, media]), mp4_box("trex", [words([0, id, 1, 0, 0, 0])]), fragment)
+}
+
+/// Gives the fragments in `part` their track and their place in the file.
+priv fn number_moofs(mut part: Vec<u8>, track: u32, mut count: u32) {
+    let at: u64 = 0
+    while at + 8 <= part.len() {
+        let size = std.bytes.load_u32_be(part, at).to_u64()
+        if size < 8 || size > part.len() - at { return }
+        let moof = part[at..at + size].to_vec()
+        if box_in(moof, ["moof", "mfhd"]) is .Some(b) { count += 1; part.put_u32_be(at + b.body + 4, count) }
+        if box_in(moof, ["moof", "traf", "tfhd"]) is .Some(b) { part.put_u32_be(at + b.body + 4, track) }
+        at += size
+    }
+}
+
+/// The sound goes into the copy as it is when each device of Apple can play it. MP4 files have AAC for all others.
+priv fn copy_sound(info: StreamInfo, sound: i64) -> Option<StreamKind> {
+    let t = info.sounds[info.sounds.find_index({ t => t.id.to_i64() == sound })?]
+    for codec in ["mp4a.40", "alac", "ac-3", "ec-3", "flac"] { if t.mime.contains(codec) { return .Some(.Sound { track: t.id }) } }
+    if t.converts { .Some(.Aac { track: t.id }) } else { .None }
+}
+
+/// Writes the copy to `to`. The result is false when nobody wants it any more.
+priv fn write_copy(file: str, path: str, kind: CopyKind, to: str) -> bool needs { Copies, Segments, Reels, std.sys.Fs } fails { BadMedia, UnsupportedMedia, std.sys.IoError } {
+    let info = Segments.info(path)?
+    let picture: StreamKind = if kind.lines == 0 { .Picture } else { .Converted { lines: kind.lines } }
+    let times = if kind.lines == 0 { info.segments.clone() } else { info.pieces.clone() }
+    let sound = copy_sound(info, kind.sound)
+    if kind.lines == 0 && info.mime.is_empty() || kind.sound >= 0 && sound.is_none() { fail BadMedia { reason: "the server cannot make this copy" } }
+    let .Some(head) = Segments.stream_part(path, picture, .Header)? else { fail BadMedia { reason: "the server cannot make these pictures" } }
+    let (traks, defaults, count): (Vec<u8>, Vec<u8>, u32) = ([], [], 0)
+    if sound is .Some(k) {
+        let .Some(other) = Segments.stream_part(path, k, .Header)? else { fail BadMedia { reason: "the server cannot make this sound" } }
+        let .Some((trak, trex)) = sound_track(other) else { fail BadMedia { reason: "the header of the sound is damaged" } }
+        traks = move trak
+        defaults = move trex
+    }
+    let next: u32 = 3
+    let texts: Vec<u8> = []
+    for t in list_subtitles(path)? {
+        if t.pictures { continue }
+        // The copy is good without the subtitles that are damaged.
+        let found: Option<Option<Vec<Cue>>> = try subtitle_cues(path, t.id)
+        let .Some(cues) = found ?? .None else { continue }
+        let (trak, trex, words) = text_track(next, t.language, cues)
+        traks.append_move(move trak)
+        defaults.append_move(move trex)
+        number_moofs(mut words, next, mut count)
+        texts.append_move(move words)
+        next += 1
+    }
+    let .Some(joined) = join_heads(head, traks, defaults, next) else { fail BadMedia { reason: "the header of the pictures is damaged" } }
+    head = move joined
+    head.append_move(move texts)
+    let fd = std.sys.Fs.open(to, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, 0)?
+    let _ = std.sys.Fs.write_at(fd, 0, head)?
+    let (at, heard) = (head.len(), 0u64)
+    for n in 0..times.len() {
+        if !Copies.tell(file, n.to_f64() / times.len().to_f64(), "") { return false }
+        // The sound comes before the pictures of the same time.
+        while sound is .Some(k) && heard < info.segments.len() && (info.segments[heard].start <= times[n].start || n + 1 == times.len()) {
+            let part = Segments.stream_part(path, k, .Segment { index: heard })? ?? []
+            number_moofs(mut part, 2, mut count)
+            let _ = std.sys.Fs.write_at(fd, at, part)?
+            at += part.len()
+            heard += 1
+        }
+        let part = Segments.stream_part(path, picture, .Segment { index: n })? ?? []
+        number_moofs(mut part, 1, mut count)
+        let _ = std.sys.Fs.write_at(fd, at, part)?
+        at += part.len()
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+    true
+}
+
+/// Makes the copies that persons asked for, until the server stops.
+pub fn make_copies() needs { Copies, Segments, Reels, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let round: u64 = 0
+    loop {
+        if Copies.first() is .Some((file, path, kind)) {
+            let to = std.path.join(Copies.root(), file)
+            let part = "$to.part"
+            try {
+                std.sys.Fs.make_dir_all(Copies.root())?
+                if write_copy(file, path, kind, part)? {
+                    std.sys.Fs.rename(part, to)?
+                    Copies.finish(file)
+                } else { std.sys.Fs.remove(part)? }
+            } catch {
+                BadMedia { reason } => { let _ = Copies.tell(file, 0.0, reason) },
+                UnsupportedMedia { codec } => { let _ = Copies.tell(file, 0.0, "the server does not know the codec $codec") },
+                std.sys.IoError { .. } => { let _ = Copies.tell(file, 0.0, "the disk of the server has no space, or the file is gone"); std.sys.Fs.remove(part) ?? () },
+            }
+        }
+        if round % 3600 == 0 { drop_old_copies() ?? () }
+        round += 1
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+/// Removes the copies that nobody asked for since some days, and the ones that the server did not complete.
+priv fn drop_old_copies() needs { Copies, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(Copies.root())? { return }
+    for e in std.sys.Fs.list(Copies.root())? {
+        if e.kind != .File { continue }
+        let path = std.path.join(Copies.root(), e.name)
+        if std.sys.Clock.wall().ns - std.sys.Fs.stat(path)?.modified.ns > OLD_COPY_NS { std.sys.Fs.remove(path)? }
+    }
+}
+
+/// The name of the file changes with the video, thus an old copy does not stay for a new file.
+priv fn copy_file(id: i64, path: str, kind: CopyKind) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    "$id-${kind.lines}-${kind.sound}-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(file_stamp(path)?)))[0..16]}.mp4"
+}
+
+priv fn copy_state(file: str, path: str, kind: CopyKind, person: i64) -> CopyState needs { Copies, std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.path.join(Copies.root(), file)
+    if std.sys.Fs.exists(at)? {
+        // The person needs it still.
+        std.sys.Fs.set_times(at, .Omit, .Now)?
+        return CopyState { ready: true, part: 1.0, size: std.sys.Fs.stat(at)?.len }
+    }
+    Copies.join(file, path, kind, person)
+}
+
+priv fn answer_copy(req: http.Request, v: Visitor) -> http.Response needs { Copies, Files, std.sys.Fs, std.tasks.Tasks, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let .Some(id) = item_id(req) else { return not_found() }
+    let .Some(path) = item_path(id, v.person)? else { return not_found() }
+    let lines: Option<u64> = try std.num.parse_u64(req.param(1) ?? "")
+    let sound: Option<i64> = try std.num.parse_i64((req.param(2) ?? "").replace(".mp4", ""))
+    let kind = CopyKind { lines: lines ?? 0, sound: sound ?? -1 }
+    let file = copy_file(id, path, kind)?
+    if req.route_id() == NO_COPY_ROUTE { Copies.leave(file, v.person); return http.Response.no_content() }
+    if req.route_id() == COPY_ROUTE { return http.Response.json(200, copy_state(file, path, kind, v.person)?) }
+    for _ in 0..COPY_WAIT {
+        let now = copy_state(file, path, kind, v.person)?
+        if now.ready { return stream(std.path.join(Copies.root(), file), "video/mp4", req)? }
+        if now.trouble.len() > 0 { return http.Response.error_json(409, "no_copy", now.trouble) }
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    http.Response.error_json(503, "not_ready", "The copy is not ready.")
+}
+
+priv fn add_copy_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Put, "/api/items/{id}/copy/{lines}/{sound}", COPY_ROUTE)?
+    b.add(.Delete, "/api/items/{id}/copy/{lines}/{sound}", NO_COPY_ROUTE)?
+    b.add(.Get, "/media/{id}/copy/{lines}/{sound}", COPY_FILE_ROUTE)?
+}

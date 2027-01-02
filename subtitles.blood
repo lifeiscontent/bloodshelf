@@ -387,6 +387,10 @@ priv fn track_cues(index: u64) -> Option<Vec<Cue>> needs { remux.Source } fails 
 /// Gives one subtitle track of the video at `path` as WebVTT. The result is `None` when the video
 /// has no subtitles with this `id`.
 pub fn read_subtitles(path: str, id: str) -> Option<str> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia, UnsupportedMedia } {
+    if subtitle_cues(path, id)? is .Some(cues) { .Some(to_vtt(cues)) } else { .None }
+}
+
+priv fn subtitle_cues(path: str, id: str) -> Option<Vec<Cue>> needs { Reels, std.sys.Fs } fails { std.sys.IoError, BadMedia, UnsupportedMedia } {
     // This also makes sure that byte 1 is the start of a character.
     if !id.starts_with("f") && !id.starts_with("t") { return .None }
     let index = small_number(id[1..id.len()])?.to_u64()
@@ -394,14 +398,13 @@ pub fn read_subtitles(path: str, id: str) -> Option<str> needs { Reels, std.sys.
         let files = srt_files(path)?
         if index >= files.len() || is_caption_file(files[index]) { return .None }
         let data = std.sys.Fs.read_regular_bounded_nofollow(beside(path, files[index]), MAX_SRT_BYTES)?
-        return .Some(to_vtt(parse_words(files[index], decode_text(data))))
+        return .Some(parse_words(files[index], decode_text(data)))
     }
     provide { Film(path) } {
-        let cues = track_cues(index) catch {
+        track_cues(index) catch {
             BadMedia { reason } => fail BadMedia { reason },
             UnsupportedMedia { codec } => fail UnsupportedMedia { codec },
             e => fail bad(e),
         }
-        if cues is .Some(c) { .Some(to_vtt(c)) } else { .None }
     }
 }
