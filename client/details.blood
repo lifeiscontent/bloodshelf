@@ -34,6 +34,7 @@ priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             }
         }
         draw_credits(mut v, s, i, size)
+        if show.is_none() { draw_chapters(mut v, s, i, size) }
         if show is .Some(x) { draw_episodes(mut v, s, x, size) } else if !i.home { draw_beside(mut v, s, i, size) }
         if phone && is_owner(s) { v.row("fix-place", ui.Box { pad: insets(side, 28.0, side, 0.0) }) { mut v => owner_buttons(mut v, i, true) } }
         if about_of(s, id).from_tmdb {
@@ -118,6 +119,8 @@ priv fn credit(mut v: ui.View<Msg>, label: str, names: Vec<str>, wide: f32, msg_
 }
 
 priv fn draw_credits(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
+    let about = about_of(s, i.id)
+    if genres_of(i).is_empty() && i.collection.is_empty() && about.makers.is_empty() && about.actors.is_empty() { return }
     let phone = is_phone(size)
     let pad = insets(side_of(size), 30.0, side_of(size), 0.0)
     if phone { v.col("credits", ui.Box { gap: 18.0, pad }) { mut v => all_credits(mut v, s, i, size.w - 40.0) } } else { v.row("credits", ui.Box { gap: 44.0, pad }) { mut v => all_credits(mut v, s, i, 420.0) } }

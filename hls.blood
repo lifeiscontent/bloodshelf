@@ -70,8 +70,9 @@ priv struct SoundGroup { id: str, codecs: Vec<str>, bits: u64 = 0 }
 
 /// What a player asks for. With `only_usual`, an HDR film has only the pictures for a usual screen. With `all_words`, the
 /// list also names the subtitles that are pictures. They have no text there: an app that asks for them draws them itself.
-/// With `surround`, the list also has AAC sound with six channels, which a Chromecast cannot play.
-pub struct ListWish { pub only_usual: bool = false, pub all_words: bool = false, pub surround: bool = false }
+/// With `surround`, the list also has AAC sound with six channels, which a Chromecast cannot play. With `chapters`, it
+/// names the file with the chapters.
+pub struct ListWish { pub only_usual: bool = false, pub all_words: bool = false, pub surround: bool = false, pub chapters: bool = false }
 
 /// The names of the pictures in each quality, with one set of the sounds. `less` is how much smaller these sounds are
 /// than those of the file.
@@ -96,6 +97,7 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, less: u64, ha
 pub fn film_list(info: StreamInfo, subtitles: [Subtitle], wish: ListWish) -> str {
     let has_words = subtitles.any({ s => wish.all_words || !s.pictures })
     let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+    if wish.chapters { out.push("#EXT-X-SESSION-DATA:DATA-ID=\"com.apple.hls.chapters\",URI=\"chapters.json\"\n") }
     let groups: Vec<SoundGroup> = []
     let before: Vec<SoundForm> = []
     for kind in [SoundForm.Own, SoundForm.Surround, SoundForm.Stereo] {

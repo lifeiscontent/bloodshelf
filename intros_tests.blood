@@ -62,3 +62,9 @@ test "the server hears each season once, also when it cannot read the files" {
         assert seasons_to_hear()?.len() == 1
     }
 }
+
+test "a player of Apple gets a name and a picture for each chapter" {
+    let chapters: Vec<ChapterMark> = [ChapterMark { from_ms: 0, title: "The \"harbour\"" }, ChapterMark { from_ms: 20_500, title: " " }]
+    let text = chapters_json(chapters, 1920, 1080)
+    assert text.contains("\"start-time\":20.5") && text.contains("The \\\"harbour\\\"") && text.contains("\"Chapter 2\"") && text.contains("\"pixel-width\":320") && text.contains("\"still/22\"")
+}

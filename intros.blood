@@ -315,6 +315,21 @@ priv fn chapters_of(path: str) -> Vec<ChapterMark> needs { Reels, std.sys.Fs } f
     }
 }
 
+/// The chapters in the form that the players of Apple read. The addresses start at the list of the film.
+/// See https://developer.apple.com/documentation/http-live-streaming/providing-javascript-object-notation-json-chapters
+priv fn chapters_json(chapters: [ChapterMark], width: u64, height: u64) -> str {
+    let wide = width * PREVIEW_HEIGHT / std.num.max(height, 1)
+    let out: Vec<str> = []
+    for n in 0..chapters.len() {
+        let c = chapters[n]
+        let title = if c.title.trim().is_empty() { "Chapter ${n + 1}" } else { c.title.trim().clone() }
+        // The first picture of a chapter is often black, because the scene before it fades.
+        let picture = "{\"image-category\":\"chapter\",\"pixel-width\":$wide,\"pixel-height\":$PREVIEW_HEIGHT,\"url\":\"still/${c.from_ms / 1000 + 2}\"}"
+        out.push("{\"chapter\":${n + 1},\"start-time\":${c.from_ms.to_f64() / 1000.0},\"titles\":[{\"language\":\"en\",\"title\":${std.json.encode(title)}}],\"images\":[$picture]}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
 @derive(sql.Row, Copy)
 priv struct Found { duration_ms: i64, intro_from: i64, intro_to: i64, credits_from: i64, credits_to: i64 }
 

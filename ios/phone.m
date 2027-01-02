@@ -36,9 +36,21 @@ static const double kHeardAfter = 15;
 @interface Player : AVPlayerViewController
 @property(nonatomic, weak) PagesController *pages;
 @property(nonatomic) id timer, quick;
+@property(nonatomic) UIView *noKeyboard;
 @end
 
 @implementation Player
+// The system shows the keyboard of the last search again when a menu of the player opens. With a view of its own in that
+// place, the player has no keyboard.
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (UIView *)inputView {
+    if (!_noKeyboard) _noKeyboard = [UIView new];
+    return _noKeyboard;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self becomeFirstResponder];
+}
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
     if (self.isBeingDismissed && !self.pages.small) [self.pages closed];

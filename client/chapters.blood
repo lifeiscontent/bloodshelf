@@ -1,0 +1,75 @@
+/// The chapters on the page of a film, with a picture of each. The film starts at the one that the person chooses.
+namespace bloodshelf_client
+
+priv const CHAPTER_WIDE: f32 = 210.0
+priv const CHAPTER_UNDER: f32 = 66.0
+
+/// The films that need their chapters now.
+priv fn wanted_chapters(s: State) -> Vec<i64> {
+    if s.away { return [] }
+    [id for id in [if p is .Details { id } { id } else { 0i64 } for p in s.pages] if id != 0]
+}
+
+priv fn chapters_shown(s: State, id: i64) -> Vec<ChapterMark> {
+    let all: Vec<ChapterMark> = s.chapters.get_cloned(id) ?? []
+    // One chapter is the full film.
+    if s.away || all.len() < 2 { [] } else { move all }
+}
+
+priv fn chapter_columns(size: ui.Size) -> u64 {
+    if is_phone(size) { return 2 }
+    let (wide, gap) = (size.w - side_of(size) * 2.0, gap_of(size.w))
+    std.num.max(((wide + gap) / (CHAPTER_WIDE + gap)).to_u64(), 2)
+}
+
+/// How many chapters the page shows before the person asks for all.
+priv fn chapters_open(s: State, id: i64, count: u64, size: ui.Size) -> u64 {
+    if s.all_chapters == id { count } else { std.num.min(count, chapter_columns(size) * (if is_phone(size) { 2 } else { 1 })) }
+}
+
+/// A chapter often starts with a fade from black, thus the picture comes from a little later.
+priv fn chapter_key(id: i64, c: ChapterMark) -> str { "/media/$id/still/${c.from_ms / 1000 + 2}" }
+
+priv fn want_chapters(mut out: Vec<(str, Shape)>, s: State, id: i64) {
+    let all = chapters_shown(s, id)
+    for n in 0..chapters_open(s, id, all.len(), s.size) { out.push((chapter_key(id, all[n]), .Wide)) }
+}
+
+priv fn draw_chapters(mut v: ui.View<Msg>, s: State, i: Item, size: ui.Size) {
+    let all = chapters_shown(s, i.id)
+    if all.is_empty() { return }
+    let side = side_of(size)
+    let gap = gap_of(size.w)
+    let columns = chapter_columns(size)
+    let w = (size.w - side * 2.0 - gap * (columns - 1).to_f32()) / columns.to_f32()
+    let count = chapters_open(s, i.id, all.len(), size)
+    v.col("chapters", ui.Box { gap: 8.0, pad: insets(side, 34.0, side, 0.0) }) { mut v =>
+        write(mut v, "title", "Chapters", face(BOLD, 16.0), INK)
+        for y in 0..(count + columns - 1) / columns {
+            v.row_ix(y, ui.Box { h: .Fixed { pt: w * 9.0 / 16.0 + CHAPTER_UNDER }, gap }) { mut v =>
+                for n in y * columns..std.num.min((y + 1) * columns, count) { chapter_card(mut v, s, i, all, n, w) }
+            }
+        }
+        if count < all.len() { button(mut v, "all", "All ${all.len()} chapters", .Small, .Chapters { id: i.id }) }
+    }
+}
+
+priv fn chapter_card(mut v: ui.View<Msg>, s: State, i: Item, all: [ChapterMark], n: u64, w: f32) {
+    let c = all[n]
+    let end = if n + 1 < all.len() { all[n + 1].from_ms } else { i.duration_ms }
+    let title = if c.title.trim().is_empty() { "Chapter ${n + 1}" } else { c.title.trim().clone() }
+    let high = w * 9.0 / 16.0
+    v.col_at("chapter", n, ui.Box { w: .Fixed { pt: w }, gap: 2.0 }) { mut v =>
+        v.on_click(.PlayFrom { id: i.id, from_ms: c.from_ms })
+        v.describe_label("Play from $title")
+        v.stack("shot", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(LIFT2), radius: 8.0, clip_children: true }) }) { mut v =>
+            let picture = picture_of(s, chapter_key(i.id, c))
+            if !picture.is_none() { v.image_styled("picture", ui.Size { w, h: high }, picture, v.style(ui.Style { radius: 8.0, fade_enter: true })) }
+            // The line is in the chapter where the person stopped.
+            if end > c.from_ms { progress(mut v, w, (i.resume_ms - c.from_ms).to_f32() / (end - c.from_ms).to_f32()) }
+        }
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+        write(mut v, "name", title, face(BOLD, 14.0), INK)
+        write(mut v, "at", clock_text(c.from_ms.to_f64() / 1000.0), face(MEDIUM, 13.0), QUIET)
+    }
+}

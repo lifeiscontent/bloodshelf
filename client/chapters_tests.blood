@@ -1,0 +1,18 @@
+namespace bloodshelf_client
+
+priv fn pictures(s: State) -> u64 { [w.0.clone() for w in wanted(s) if w.0.contains("/still/")].len() }
+
+test "a film starts at the chapter that the person chooses" {
+    let film = Item { id: 7, title: "Lantern", year: .None, season: .None, episode: .None, duration_ms: 90_000, height: 0, position_ms: 9000, resume_ms: 9000, finished: false, episode_name: "", episode_plot: "", genres: "", collection: "", rating: 0.0 }
+    let s = State { home: Home { films: [film] }, size: ui.Size { w: 1180.0, h: 760.0 } }
+    let _ = on(mut s, .Open { id: 7 }, ui.Cmds.new<Msg>())
+    assert wanted_chapters(s) == [7]
+    let _ = s.chapters.put(7, [ChapterMark { from_ms: n * 10_000, title: "" } for n in 0i64..9])
+    // The page asks only for the pictures that it shows.
+    assert pictures(s) == 4
+    let _ = on(mut s, .Chapters { id: 7 }, ui.Cmds.new<Msg>())
+    assert pictures(s) == 9
+    s.orders = []
+    let _ = on(mut s, .PlayFrom { id: 7, from_ms: 20_000 }, ui.Cmds.new<Msg>())
+    assert s.orders == [.Open { id: 7, from_ms: 20_000 }]
+}

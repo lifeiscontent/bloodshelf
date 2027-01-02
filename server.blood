@@ -85,6 +85,13 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
             http.Response.json(200, item_marks(id, path)?)
         },
+        CHAPTERS_ROUTE => {
+            let .Some(id) = item_id(req) else { return not_found() }
+            let .Some(path) = item_path(id, v.person)? else { return not_found() }
+            let info = Segments.info(path)?
+            let chapters: Option<Vec<ChapterMark>> = try chapters_of(path)
+            http.Response.bytes(200, std.bytes.of_str(chapters_json(chapters ?? [], info.width, info.height))).with_header("Content-Type", "application/json")
+        },
         7 | 8 => {
             let .Some(id) = item_id(req) else { return not_found() }
             let .Some(path) = item_path(id, v.person)? else { return not_found() }
@@ -153,7 +160,10 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
             let wish = std.text.from_utf8_lossy(req.query())
             // An app gives the subtitles to a TV itself, thus the list must not have them a second time.
             if wish == "screen=tv" { subtitles.clear() }
-            if req.route_id() == 20 { return playlist(film_list(info, subtitles, ListWish { only_usual: wish == "screen=sdr", all_words: wish == "words=pictures", surround: wish != "screen=tv" })) }
+            if req.route_id() == 20 {
+                let chapters: Option<Vec<ChapterMark>> = try chapters_of(path)
+                return playlist(film_list(info, subtitles, ListWish { chapters: wish != "screen=tv" && (chapters ?? []).len() > 1, only_usual: wish == "screen=sdr", all_words: wish == "words=pictures", surround: wish != "screen=tv" }))
+            }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }
         },
@@ -201,6 +211,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
 }
 
 priv const MARKS_ROUTE: u32 = 116
+priv const CHAPTERS_ROUTE: u32 = 127
 priv const SURROUND_ROUTE: u32 = 120
 
 /// A GIF file with one clear point. A browser shows a broken picture when there is no file.
@@ -261,6 +272,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         b.add(.Put, "/api/items/{id}/match", 28)?
         b.add(.Get, "/api/actors/{name}", 26)?
         b.add(.Get, "/media/{id}/film.m3u8", 20)?
+        b.add(.Get, "/media/{id}/chapters.json", CHAPTERS_ROUTE)?
         b.add(.Get, "/media/{id}/backdrop", 22)?
         b.add(.Get, "/media/{id}/still", 23)?
         b.add(.Get, "/media/{id}/card", 43)?

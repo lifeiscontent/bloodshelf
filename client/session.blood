@@ -30,6 +30,7 @@ pub fn restart(mut s: State, album: Album, mut l: Line) needs { ui.WindowHost } 
     }
     s.pictures = std.Map.new()
     s.abouts = std.Map.new()
+    s.chapters = std.Map.new()
     s.casts = std.Map.new()
     take_home(mut s, Home {})
     take_music(mut s, [])
@@ -234,7 +235,10 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         },
         .Stepped { download, away } => take_step(mut s, mut l, download, away),
         .Tracks { id, sounds, subtitles, qualities } => { if s.pages.len() > 0 && s.pages[s.pages.len() - 1] is .Form { ask: .Fetch { .. } } { take_wish(mut s, sounds) } else if s.film.len() > 0 && s.film[0].item.id == id { take_tracks(mut s, move sounds, move subtitles, move qualities) } },
-        .Marks { id, marks } => { if s.film.len() > 0 && s.film[0].item.id == id { s.film[0].marks = move marks } },
+        .Marks { id, marks } => {
+            let _ = s.chapters.put(id, marks.chapters.clone())
+            if s.film.len() > 0 && s.film[0].item.id == id { s.film[0].marks = move marks }
+        },
         .Cues { id, track, cues } => {
             if s.film.len() > 0 && s.film[0].item.id == id && s.film[0].words >= 0 && s.film[0].subtitles[s.film[0].words.to_u64()].id == track { s.film[0].cues = move cues }
         },
@@ -317,6 +321,7 @@ priv fn forget(mut s: State, album: Album, mut l: Line, ids: Vec<i64>) needs { u
         }
         let _ = s.abouts.remove(id)
         let _ = l.asked.remove("about $id")
+        let _ = l.asked.remove("chapters $id")
     }
 }
 
@@ -350,6 +355,12 @@ pub fn ask_missing(mut s: State, album: Album, mut l: Line) needs { ui.WindowHos
         if l.asked.contains(name) { continue }
         let _ = l.asked.insert(name)
         l.ask(.About { id })
+    }
+    for id in wanted_chapters(s) {
+        let name = "chapters $id"
+        if l.asked.contains(name) { continue }
+        let _ = l.asked.insert(name)
+        l.ask(.Marks { id })
     }
     for actor in wanted_casts(s) {
         let name = "cast $actor"

@@ -12,9 +12,9 @@ priv const MOST_PASS_SECONDS: i64 = 86_400
 priv struct Holder { device: i64, account: i64, person: i64, role: str, token: Vec<u8> }
 
 priv fn add_pass_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-    let film: [(str, u32); 8] = [
+    let film: [(str, u32); 10] = [
         ("", 2), ("/card", 43), ("/film.m3u8", 20), ("/subtitles/{track}", 8), ("/subtitles/{track}/list.m3u8", 21), ("/picture/{part}", 14),
-        ("/converted/{lines}/{part}", 25), ("/sound/{track}/{part}", 15),
+        ("/converted/{lines}/{part}", 25), ("/sound/{track}/{part}", 15), ("/chapters.json", CHAPTERS_ROUTE), ("/still/{second}", 24),
     ]
     for (rest, route) in film { b.add(.Get, "/pass/{pass}/media/{id}$rest", PASS_ROUTES + route)? }
     b.add(.Get, "/pass/{pass}/media/{id}/aac/{track}/{part}", PASS_ROUTES + 16)?

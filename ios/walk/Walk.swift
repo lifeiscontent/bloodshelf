@@ -308,6 +308,28 @@ final class Walk: XCTestCase {
         }
     }
 
+    /// The server must have the film "Long Beach" with a chapter "Low tide" that starts at 20 seconds.
+    func testChapters() {
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Details")
+        sleep(3)
+        for _ in 0..<2 where !part("Play from").isHittable { drag((0.5, 0.8), (0.5, 0.35)) }
+        picture("chapters")
+        touch("Play from Low tide")
+        sleep(5)
+        let menu = app.buttons["More Controls"]
+        for _ in 0..<3 where !menu.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap(); sleep(1) }
+        picture("from a chapter")
+        menu.tap()
+        sleep(1)
+        picture("menu")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+
     /// The server must have the show "Low Tide" with two episodes. Each has a chapter "Opening" from 12 to 50 seconds, and
     /// then a long chapter before the credits.
     func testSkips() throws {

@@ -97,6 +97,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - The apps can also play music on a TV. The TV gets the next songs in advance, thus the music goes on while the phone sleeps. The TV gets MP3, AAC, FLAC and WAV as the file has them, and the other kinds as AAC. When you stop the TV, you can go on with the song on your device.
 - The players on the Mac, the iPhone and the iPad have the button for AirPlay.
 - The media keys and the panel "Now Playing" of the Mac control films, channels and music.
+- In the apps, the page of a film has a picture of each chapter. A click starts the film there.
 - The Mac app shows the chapters on the line of the time. The keys up and down go to the next and the previous chapter, and `S` skips.
 - In the apps for the Mac, the iPhone and the iPad, people in different places can watch together. Play, pause and skip work for all of them, and the next episode starts for all of them. The apps wait for a person whose network is slow. The web app and guests cannot do this.
 - It plays music: MP3, AAC, ALAC, FLAC, WAV and AIFF with the original sound, and Ogg files with Opus, Vorbis or FLAC, WMA files (versions 1 and 2), WavPack, Monkey's Audio (version 3.80 and later), True Audio, Musepack (versions 7 and 8), Shorten, MKA, the DSF and DFF files of an SACD, and files with only Dolby Digital, DTS or MP2 packets as AAC. Audiobooks (M4B) are also music files. The music goes on while you use the other pages. On the iPhone and the iPad, it also goes on while you use a different app.

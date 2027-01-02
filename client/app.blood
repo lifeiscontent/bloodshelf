@@ -138,6 +138,10 @@ pub enum Msg {
     Playlist { id: i64 }
     /// Plays a playlist from its part `n`, or mixes it.
     PlayList { id: i64, n: u64, mix: bool }
+    /// Plays the film from one of its chapters.
+    PlayFrom { id: i64, from_ms: i64 }
+    /// Shows all the chapters of the film.
+    Chapters { id: i64 }
     /// Adds what the sheet has to the playlist `id`, or to the queue.
     KeepIn { id: i64 }
     PlayNext { last: bool }
@@ -329,6 +333,9 @@ pub struct State {
     pub fetches: bool = false,
     pub pictures: std.Map<str, Loaded> = std.Map.new(),
     pub abouts: std.Map<i64, About> = std.Map.new(),
+    /// The chapters of the films, and the film whose page shows all of them.
+    pub chapters: std.Map<i64, Vec<ChapterMark>> = std.Map.new(),
+    pub all_chapters: i64 = 0,
     /// The ids of the videos of each actor that the person chose.
     pub casts: std.Map<str, Vec<i64>> = std.Map.new(),
     pub pages: Vec<Page> = [],
@@ -543,6 +550,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
         match p {
             .Details { id } | .Show { id } => {
                 want_scene(mut out, id, phone)
+                if p is .Details { .. } { want_chapters(mut out, s, id) }
                 if find_item(s.home, id) is .Some(i) {
                     if p is .Show { .. } { if find_show(s.home, id) is .Some(show) { for e in show.episodes { out.push((still_key(e.id), .Wide)) } } }
                     else if !i.home { for w in beside(s.home, i) { out.push((poster_key(w.id), .Poster)) } }
@@ -701,6 +709,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.queue = []
             start(mut s, id, fresh)
         },
+        .PlayFrom { id, from_ms } => {
+            s.queue = []
+            start_at(mut s, id, from_ms)
+        },
+        .Chapters { id } => { s.all_chapters = id },
         .Back => {
             s.menu = .None
             end_edit(mut s)
