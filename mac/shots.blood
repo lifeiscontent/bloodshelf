@@ -27,6 +27,7 @@
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
 /// only with a stand-in for OpenSubtitles.
+/// With `SHOTS_PARTS`, a film goes from its first file to its second.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
@@ -438,6 +439,15 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/photo-next.png", msg: .Some(.Slides) },
                 bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_PARTS") is .Some(_) {
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.0, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/parts-page.png", msg: .Some(.Play { id: film ?? 0, fresh: true }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Seek { part: 0.9 }) },
+                bloodshelf_mac.Step { seconds: 12.0, shot: "$dir/parts-next.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/parts-after.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/parts-home.png" },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_NOW") is .Some(_) {
             script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })

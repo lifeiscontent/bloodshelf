@@ -1,0 +1,115 @@
+/// A film in more than one file, such as `Harbour cd1.avi` and `Harbour cd2.avi`. It is one title. Its page shows the
+/// parts, the title goes on with the part where the person is, and the next part starts after the one before it.
+namespace bloodshelf
+
+/// The path of a part without its mark, and its number.
+@derive(Eq, Show)
+priv struct FilePart { base: str, number: i64 }
+
+/// Reads the mark at the end of a name. The forms are those of Plex: `cd1`, `disc1`, `disk1`, `dvd1`, `part1` and `pt1`.
+/// `Part 2` with a space is usually a title.
+priv fn part_in(path: str) -> Option<FilePart> {
+    let dir = std.path.parent(path) ?? ""
+    let name = stem(std.path.file_name(path) ?? "")
+    while name.ends_with(")") || name.ends_with("]") { name = name[0..name.len() - 1].clone() }
+    let from: u64 = 0
+    for n in 0..name.len() { if " ._-([".contains(name[n..n + 1]) { from = n + 1 } }
+    let .Some(number) = marked(name[from..name.len()], ["cd", "disc", "disk", "dvd", "part", "pt"]) else { return .None }
+    let rest = name[0..from].clone()
+    while rest.len() > 0 && " ._-([".contains(rest[rest.len() - 1..rest.len()]) { rest = rest[0..rest.len() - 1].clone() }
+    // `Harbour (2020)/cd1.avi` has its name in the directory.
+    if rest.is_empty() { rest = (std.path.file_name(dir) ?? "").clone() }
+    .Some(FilePart { base: std.path.join(dir, rest), number })
+}
+
+/// The places of the files of one film in their order. The result is `None` when they are not the parts 1, 2 and so on of one film.
+priv fn order_of_pieces(paths: [str]) -> Option<Vec<u64>> {
+    if paths.len() < 2 { return .None }
+    let all: Vec<FilePart> = []
+    for p in paths { if part_in(p) is .Some(x) { all.push(move x) } else { return .None } }
+    let out: Vec<u64> = []
+    for want in 1..all.len() + 1 {
+        let .Some(n) = all.find_index({ x => x.number == want.to_i64() && std.text.eq_ignore_ascii_case(x.base, all[0].base) }) else { return .None }
+        out.push(n)
+    }
+    .Some(move out)
+}
+
+/// The number of files for each film that can have parts.
+priv fn count_pieces(paths: [str]) -> std.Map<str, i64> {
+    let out: std.Map<str, i64> = std.Map.new()
+    for p in paths {
+        let .Some(x) = part_in(p) else { continue }
+        let key = std.text.ascii_lower_str(x.base)
+        let before: Option<i64> = try out.get(key)
+        let _ = out.insert(key, (before ?? 0) + 1)
+    }
+    out
+}
+
+/// The path that tells the title of the video at `path`. A file without a second part keeps its name, because
+/// `Lantern part2` can be a different film.
+priv fn titled_path(path: str, pieces: std.Map<str, i64>) -> str {
+    let .Some(x) = part_in(path) else { return path.clone() }
+    let count: Option<i64> = try pieces.get(std.text.ascii_lower_str(x.base))
+    if (count ?? 0) < 2 { return path.clone() }
+    "${x.base}.part"
+}
+
+/// Makes the parts at `group` one title. `group` has the order of the parts.
+priv fn name_pieces(mut items: Vec<Item>, group: [u64]) {
+    let last: Option<u64> = .None
+    let newest: i64 = 0
+    for k in 0..group.len() { let seen = items[group[k]].watched_at; if seen > 0 && seen >= newest { newest = seen; last = .Some(k) } }
+    let at = last ?? 0
+    let over = last.is_some() && is_finished(items[group[at]].position_ms, items[group[at]].duration_ms)
+    if over && at + 1 < group.len() {
+        at += 1
+        // The person comes to the start of this part, also when they saw it before.
+        items[group[at]].position_ms = 0
+    } else if over {
+        // After the end, the film starts with its first part again.
+        at = 0
+        items[group[0]].position_ms = items[group[0]].duration_ms
+    }
+    let id = items[group[at]].id
+    if newest > 0 { items[group[at]].watched_at = newest }
+    let after: i64 = 0
+    for back in 0..group.len() {
+        let k = group.len() - 1 - back
+        let n = group[k]
+        items[n].part = k.to_i64() + 1
+        items[n].version = "Part ${k + 1}"
+        items[n].version_of = id
+        items[n].after_ms = after
+        after += items[n].duration_ms
+    }
+}
+
+/// The person finished the part before this one, thus the film waits for them here.
+priv fn waits_at_part(i: Item) -> bool { i.part > 1 && i.watched_at > 0 && i.position_ms == 0 }
+
+/// Tells if the video `id` is a part of a film.
+priv fn has_parts(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT i.path FROM items i JOIN items f ON f.id = $id
+        WHERE i.missing = 0 AND i.extra_of = 0 AND i.home = 0 AND lower(i.title) = lower(f.title) AND COALESCE(i.year, 0) = COALESCE(f.year, 0) AND i.season IS f.season AND i.episode IS f.episode
+        """.query_as<PathRow>()?
+    order_of_pieces([r.path.clone() for r in rows]).is_some()
+}
+
+/// The part after the video `id`.
+priv fn next_piece(items: [Item], id: i64) -> Option<Item> {
+    let .Some(at) = items.find_index({ i => i.id == id && i.part > 0 }) else { return .None }
+    for i in items { if i.version_of == items[at].version_of && i.part == items[at].part + 1 { return .Some(i.clone()) } }
+    .None
+}
+
+test "the names of files tell which ones are the parts of one film" {
+    for (path, base, number) in [
+        ("/f/Harbour (2020) cd2.avi", "/f/Harbour (2020)", 2i64), ("/f/Harbour-part1.avi", "/f/Harbour", 1), ("/f/Harbour.2020.CD1.mkv", "/f/Harbour.2020", 1), ("/f/Harbour (Disc2).avi", "/f/Harbour", 2), ("/f/Harbour (2020)/cd1.avi", "/f/Harbour (2020)/Harbour (2020)", 1),
+    ] { assert part_in(path) == .Some(FilePart { base: base.clone(), number }) }
+    for path in ["/f/Harbour (2020).avi", "/f/Lantern Part 2.avi", "/f/Department.avi"] { assert part_in(path).is_none() }
+    assert order_of_pieces(["/f/A cd2.avi", "/f/A cd1.avi"]) == .Some([1, 0])
+    for paths in [["/f/A cd2.avi", "/f/A cd3.avi"], ["/f/A cd1.avi", "/f/B cd2.avi"], ["/f/A cd1.avi", "/f/A cd1.mkv"], ["/f/A cd1.avi", "/f/A.avi"]] { assert order_of_pieces(paths).is_none() }
+}

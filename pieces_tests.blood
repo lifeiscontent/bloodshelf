@@ -1,0 +1,26 @@
+namespace bloodshelf
+
+test "the files of one film are one title that goes on with the next part" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        for (id, name) in [(1i64, "Films/Harbour CD2.avi"), (2, "Films/Harbour CD1.avi"), (3, "Lantern part2.avi"), (4, "Salt S01E01 pt1.avi"), (5, "Salt S01E01 pt2.avi"), (6, "Salt S01E02.avi")] {
+            let _ = sql"INSERT INTO items(id, path, title, duration_ms, width, height, video_codec, audio_codec, stamp) VALUES($id, ${"/v/$name"}, '', 3600000, 640, 480, 'mpeg4', 'mp3', 'a')".exec()?
+        }
+        sort_out_clips()?
+        let home = home_of(1)?
+        assert [(f.id, f.title.clone(), f.part) for f in home.films] == [(2, "Harbour", 1), (3, "Lantern part2", 0)]
+        assert [(v.id, v.version.clone(), v.version_of) for v in home.versions if v.season.is_none()] == [(1, "Part 2", 2)]
+        assert home.films[0].after_ms == 3_600_000 && home.versions[0].after_ms == 0
+        assert home.shows.len() == 1 && [e.id for e in home.shows[0].episodes] == [4, 6]
+        let items = list_items(1)?
+        for (id, want) in [(2i64, 1i64), (1, 0), (4, 5), (5, 6), (6, 0)] { assert (next_episode(items, id).map({ move i => i.id }) ?? 0) == want }
+
+        // The person finished the first part: the film waits at the start of the second one.
+        assert save_position(2, 1, 3_590_000, 0)?
+        let home = home_of(1)?
+        assert [i.id for i in home.up_next] == [1] && home.films[0].id == 1 && !home.films[0].finished
+        assert save_position(1, 1, 3_590_000, 0)?
+        let home = home_of(1)?
+        assert home.up_next.is_empty() && home.films[0].id == 2 && home.films[0].finished
+    }
+}

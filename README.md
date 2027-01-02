@@ -137,6 +137,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It finds new and removed files while it runs.
 - The server inside the Mac app can go on when you close the app, and start when you log in. Choose "Keep the server on" on your page.
 - The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.
+- A film in more than one file, such as `Harbour cd1.avi` and `Harbour cd2.avi`, is one title. In the apps, the next part starts by itself. A download has only the part that you choose.
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.
 - The owner sees what plays now: who plays it, on which device, and if the server converts it. The server does not keep a list of this. For a browser, it does not know the place in the film.

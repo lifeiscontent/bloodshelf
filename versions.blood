@@ -36,12 +36,6 @@ priv fn edition_of(path: str) -> str {
     std.text.join(out, " ")
 }
 
-/// A film in more than one piece, such as `Film cd1` and `Film cd2`. The pieces are not versions.
-priv fn is_piece(path: str) -> bool {
-    let words: Vec<str> = [w.clone() for w in std.text.ascii_lower_str(stem(std.path.file_name(path) ?? "")).replace(".", " ").replace("_", " ").replace("-", " ").split(" ") if !w.is_empty()]
-    words.len() > 1 && marked(words[words.len() - 1], ["cd", "part", "pt", "disc", "disk"]).is_some()
-}
-
 priv fn quality_of(i: Item) -> str {
     let (long, short) = (std.num.max(i.width, i.height), std.num.min(i.width, i.height))
     let size = if long >= 3200 || short >= 2000 { "4K" } else if long >= 2400 || short >= 1400 { "1440p" } else if long >= 1800 || short >= 1000 { "1080p" } else if long >= 1200 || short >= 700 { "720p" } else if short >= 560 { "576p" } else if short >= 400 { "480p" } else { "${short}p" }
@@ -64,13 +58,17 @@ priv fn join_versions(mut items: Vec<Item>) needs { sql.Db } fails { sql.Error }
         while end < items.len() && same_work(items[at], items[end]) { end += 1 }
         let group: Vec<u64> = []
         let cuts: Vec<str> = []
-        if end > at + 1 {
+        let paths: Vec<str> = []
+        if end > at + 1 { for n in at..end { paths.push(sql"SELECT path FROM items WHERE id = ${items[n].id}".scalar<str>()?) } }
+        if order_of_pieces(paths) is .Some(order) && !items[at].home {
+            name_pieces(mut items, [at + n for n in order])
+        } else if end > at + 1 {
             for n in at..end {
                 if items[n].home { continue }
-                let path = sql"SELECT path FROM items WHERE id = ${items[n].id}".scalar<str>()?
-                if is_piece(path) { continue }
+                // A part is not a version of the complete film.
+                if part_in(paths[n - at]).is_some() { continue }
                 group.push(n)
-                cuts.push(edition_of(path))
+                cuts.push(edition_of(paths[n - at]))
             }
         }
         if group.len() > 1 { name_versions(mut items, group, cuts) }
@@ -119,5 +117,4 @@ test "the name of a file tells which cut of the film it has" {
         ("Harbour (2020) {edition-Night Tide}.mkv", "Night Tide"), ("Harbour.2020.Directors.Cut.1080p.BluRay.x264.mkv", "Director's cut"), ("Harbour (2020) - Director's Cut.mkv", "Director's cut"),
         ("Harbour (2020) - Long version 2160p.mkv", "Long version"), ("Harbour (2020) - 1080p.mp4", ""), ("Harbour (2020).mp4", ""), ("The Extended Harbour (2020).mp4", ""), ("Harbour 1080p.mp4", ""),
     ] { assert edition_of("/f/$name") == want }
-    assert is_piece("/f/Harbour (2020) cd2.avi") && is_piece("/f/Harbour-part1.avi") && !is_piece("/f/Harbour (2020).avi") && !is_piece("/f/Part 2.avi")
 }

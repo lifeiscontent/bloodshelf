@@ -258,7 +258,12 @@ priv fn play_videos(mut s: State, l: List, n: u64, mix: bool) {
 /// The film is at its end. The next part of the playlist comes, or the next episode of the show.
 pub fn film_over(mut s: State, mut l: Line) {
     if s.film.is_empty() { return }
-    if s.queue.is_empty() || s.together.id != 0 || s.queue_at >= s.queue.len() || s.queue[s.queue_at] != s.film[0].item.id {
+    // The next part of a film comes before the rest of a playlist.
+    if part_after(s.home, s.film[0].item.id) is .Some(i) {
+        if s.together.id != 0 { tell(mut s, "film", 0.0, i.id) } else { start(mut s, i.id, true) }
+        return
+    }
+    if s.queue.is_empty() || s.together.id != 0 || s.queue_at >= s.queue.len() || main_id(s.home, s.queue[s.queue_at]) != main_id(s.home, s.film[0].item.id) {
         let id = s.film[0].item.id
         if s.away {
             for show in s.home.shows { if show.episodes.find_index({ e => e.id == id }) is .Some(n) && n + 1 < show.episodes.len() { let next = show.episodes[n + 1].id; start(mut s, next, false); return } }

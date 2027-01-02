@@ -51,7 +51,7 @@ priv fn episode_to_continue(show: Series) -> Option<Item> {
         }
     }
     let .Some(at) = last else { return .None }
-    if show.episodes[at].resume_ms > 0 { return .Some(show.episodes[at].clone()) }
+    if show.episodes[at].resume_ms > 0 || waits_at_part(show.episodes[at]) { return .Some(show.episodes[at].clone()) }
     if !show.episodes[at].finished || at + 1 >= show.episodes.len() { return .None }
     let next = show.episodes[at + 1].clone()
     // The place in the list comes from the episode that the person finished.
@@ -62,7 +62,7 @@ priv fn episode_to_continue(show: Series) -> Option<Item> {
 pub fn make_home(items: [Item]) -> Home {
     let shows = group_shows(items)
     let films: Vec<Item> = [i.clone() for i in items if i.season is .None && !i.home && is_main(i)]
-    let up_next: Vec<Item> = [f.clone() for f in films if f.resume_ms > 0]
+    let up_next: Vec<Item> = [f.clone() for f in films if f.resume_ms > 0 || waits_at_part(f)]
     for s in shows {
         if episode_to_continue(s) is .Some(e) { up_next.push(e.clone()) }
     }
@@ -70,11 +70,13 @@ pub fn make_home(items: [Item]) -> Home {
     Home { up_next, shows, films, clips: [i.clone() for i in items if i.home], versions: [i.clone() for i in items if !is_main(i)] }
 }
 
-/// Gives the episode that plays after the item `id`.
+/// Gives the episode, or the part of a film, that plays after the item `id`.
 pub fn next_episode(items: [Item], id: i64) -> Option<Item> {
-    for i in items { if i.id == id && !is_main(i) { return next_episode(items, i.version_of) } }
+    if next_piece(items, id) is .Some(i) { return .Some(i) }
+    let main = id
+    for i in items { if i.id == id && !is_main(i) { main = i.version_of } }
     for s in group_shows(items) {
-        let .Some(at) = s.episodes.find_index({ e => e.id == id }) else { continue }
+        let .Some(at) = s.episodes.find_index({ e => e.id == main }) else { continue }
         if at + 1 < s.episodes.len() { return .Some(s.episodes[at + 1].clone()) }
     }
     .None

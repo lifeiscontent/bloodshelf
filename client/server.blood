@@ -32,6 +32,10 @@ pub struct Item {
     /// The name of this file, and the main one, when the title has more than one file. See `versions.blood`.
     pub version: str = "",
     pub version_of: i64 = 0,
+    /// The number of this file when the film has more than one part.
+    pub part: i64 = 0,
+    /// The length of the parts after this one.
+    pub after_ms: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show)

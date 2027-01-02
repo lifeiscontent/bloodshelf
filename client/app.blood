@@ -539,7 +539,7 @@ priv fn facts_of(i: Item) -> Vec<str> {
         parts.push(place_of(i))
         if i.episode_name.len() > 0 { parts.push(i.episode_name.clone()) }
     } else if i.year is .Some(y) { parts.push("$y") }
-    if i.resume_ms > 0 { parts.push("${length_text(i.duration_ms - i.resume_ms)} left") } else if i.duration_ms > 0 { parts.push(length_text(i.duration_ms)) }
+    if i.resume_ms > 0 { parts.push("${length_text(i.duration_ms - i.resume_ms + i.after_ms)} left") } else if i.duration_ms > 0 { parts.push(length_text(i.duration_ms + i.after_ms)) }
     if i.season.is_none() {
         let genres = genres_of(i)
         if genres.len() > 2 { genres.truncate(2) }

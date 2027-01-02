@@ -995,4 +995,23 @@ final class Walk: XCTestCase {
         XCTAssertTrue(part("Nothing plays now").waitForExistence(timeout: 70))
         picture("now quiet")
     }
+
+    func testParts() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        picture("parts page")
+        touch("Play", whole: true)
+        // The first part has 40 seconds.
+        sleep(52)
+        picture("parts next")
+        press("Close Button")
+        sleep(2)
+        picture("parts after")
+    }
 }

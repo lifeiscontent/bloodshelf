@@ -77,11 +77,12 @@ priv fn sort_out_clips() needs { sql.Db } fails { sql.Error } {
     for p in sql"SELECT path FROM photos WHERE missing = 0 AND dated = 1".query_as<PathRow>()? { let _ = camera.insert((std.path.parent(p.path) ?? "").clone()) }
     let notes = read_notes()?
     let rows = sql"SELECT id, path, album, title, year, season, episode, filmed, home, home_by, extra != '' AS extra FROM items WHERE missing = 0 ORDER BY path".query_as<ClipRow>()?
+    let pieces = count_pieces([i.path.clone() for i in rows])
     let usual: Vec<bool> = []
     let named: Vec<ClipRow> = []
     for i in rows {
         let plain = stem(std.path.file_name(i.path) ?? "")
-        let p = notes.name_of(i.path)
+        let p = notes.name_of(titled_path(i.path, pieces))
         let found = p.season.is_none() && (i.filmed || in_clip_place(i.album) || is_camera_name(plain) || p.year.is_none() && camera.contains(std.path.parent(i.path) ?? ""))
         let home = match i.home_by { .Some(n) => n == 1, .None => found }
         let episode: Option<i64> = if home { .None } else { p.episode }

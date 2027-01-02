@@ -7,7 +7,7 @@ pub fn main_id(h: Home, id: i64) -> i64 {
     id
 }
 
-/// All files of the title that has the video `id`, the sharpest first. The result is empty when there is only one.
+/// All files of the title that has the video `id`, the sharpest first, or its parts in their order. The result is empty when there is only one.
 pub fn versions_of(h: Home, id: i64) -> Vec<Item> {
     let main = main_id(h, id)
     let others: Vec<Item> = [v.clone() for v in h.versions if v.version_of == main]
@@ -16,7 +16,7 @@ pub fn versions_of(h: Home, id: i64) -> Vec<Item> {
     let out: Vec<Item> = [move first]
     for v in move others { out.push(move v) }
     // The order does not change when the person watches a different file.
-    out.sort_by({ a, b => match b.height.cmp(a.height) { .Equal => a.id.cmp(b.id), x => x } })
+    out.sort_by({ a, b => match if a.part == b.part { b.height.cmp(a.height) } else { a.part.cmp(b.part) } { .Equal => a.id.cmp(b.id), x => x } })
     out
 }
 
@@ -26,9 +26,16 @@ priv fn chosen_of(s: State, id: i64) -> Option<Item> {
     find_item(s.home, main_id(s.home, id))
 }
 
-/// The name of this file of a film. It is empty when the film has no other one.
+/// The part of a film after the video `id`.
+priv fn part_after(h: Home, id: i64) -> Option<Item> {
+    let all = versions_of(h, id)
+    let .Some(at) = all.find_index({ i => i.id == id && i.part > 0 }) else { return .None }
+    if at + 1 < all.len() { .Some(all[at + 1].clone()) } else { .None }
+}
+
+/// The name of this file of a film. It is empty when the film has no other one, and for a part.
 priv fn film_version(h: Home, id: i64) -> str {
-    for v in versions_of(h, id) { if v.id == id && v.season.is_none() { return v.version.clone() } }
+    for v in versions_of(h, id) { if v.id == id && v.season.is_none() && v.part == 0 { return v.version.clone() } }
     ""
 }
 
@@ -49,7 +56,7 @@ priv fn draw_versions(mut v: ui.View<Msg>, all: [Item], now: i64, wide: f32, hig
                     let st = v.style(ui.Style { radius: R_CONTROL, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL2), border_w: 1.0, border: .Some(VEIL2) })
                     v.row_at("version", n, ui.Box { w: .Hug, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
                         v.on_click(if plays { .Play { id: all[n].id, fresh: false } } else { .Version { id: all[n].id } })
-                        v.describe_label(if plays { "Play ${all[n].version}" } else if on { "${all[n].version} is the version that plays" } else { "Play the version ${all[n].version}" })
+                        v.describe_label(if plays { "Play ${all[n].version}" } else if on { "${all[n].version} plays" } else if all[n].part > 0 { "Choose ${all[n].version}" } else { "Play the version ${all[n].version}" })
                         write(mut v, "name", all[n].version, face(if on { BOLD } else { MEDIUM }, T_LABEL), if on { INK } else { TEXT })
                     }
                 }

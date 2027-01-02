@@ -1,5 +1,17 @@
 namespace bloodshelf_client
 
+test "the next part of a film comes before the rest of a playlist" {
+    let first = Item { id: 1, version: "Part 1", version_of: 1, part: 1, season: .None, ..lantern() }
+    let second = Item { id: 2, version: "Part 2", part: 2, ..first.clone() }
+    let s = State { home: Home { films: [first.clone(), Item { id: 9, season: .None, ..lantern() }], versions: [move second] }, queue: [1, 9] }
+    let l = line_for_test()
+    start(mut s, 1, false)
+    for want in [2i64, 9] {
+        film_over(mut s, mut l)
+        assert s.film[0].item.id == want
+    }
+}
+
 test "the page of a film keeps the version that the person chose" {
     let film = Item { version: "4K", version_of: 7, ..lantern() }
     let other = Item { id: 1, version: "1080p", ..film.clone() }
