@@ -1,7 +1,7 @@
 /// Tells the owner what plays now, for whom, and on which device.
 ///
-/// The apps send nothing more for this. A player asks for parts, and an app tells its position. The server keeps
-/// this only in its memory, thus there is no list of what a person watched at which time.
+/// A player asks for parts, and an app tells its position, its pause and its end. The server keeps this only in its
+/// memory. Thus there is no list of what a person watched at which time, until the owner turns on the statistics.
 namespace bloodshelf
 
 priv const NOW_ROUTE: u32 = 131
@@ -104,7 +104,12 @@ priv fn note_part(mut all: Vec<Use>, device: i64, person: i64, what: Played, lin
     } else if all[n].what == what {
         all[n].heard = now
         if lines >= 0 { all[n].lines = lines }
-    } else if what.medium == .Channel || all[n].what.medium == .Channel || !all[n].is_on(now) { all[n] = new } else { all[n].next = .Some(what) }
+    } else if what.medium == .Channel || all[n].what.medium == .Channel || !all[n].is_on(now) { all[n] = new } else {
+        // A player gets only one song early. When it wants one more, the one before that started. A locked phone tells
+        // nothing else.
+        if what.medium == .Song && all[n].next is .Some(x) && x != what { all[n] = Use { device, person, what: x, since: now, heard: now } }
+        all[n].next = .Some(what)
+    }
 }
 
 /// An app told that the person is in `what` now. This alone does not start a line: a person can also mark a film as

@@ -58,7 +58,7 @@ pub struct Match { pub id: i64, pub name: str, pub year: str, pub plot: str }
 
 /// See `Me` in `door.blood`.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false, pub has_second: bool = false }
+pub struct Me { pub state: str = "closed", pub person: i64 = 0, pub account: i64 = 0, pub role: str = "", pub has_password: bool = false, pub has_pin: bool = false, pub has_second: bool = false, pub stats: bool = false }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Person { pub id: i64, pub name: str, pub role: str, pub need: str, pub has_password: bool, pub has_pin: bool, pub age: i64 = -1, pub some: bool = false }
@@ -121,6 +121,8 @@ pub enum Route {
     Recordings
     Channel(i64)
     Account
+    /// The statistics of this many days.
+    Statistics(i64)
     Join
     Lost
 }
@@ -159,6 +161,7 @@ pub fn route_of(address: str) -> Route {
         "record" => if id is .Some(n) { .Record(n) } else { .Lost },
         "channel" => if id is .Some(n) { .Channel(n) } else { .Lost },
         "playlist" => if id is .Some(n) { .Playlist(n) } else { .Lost },
+        "statistics" => if id is .Some(n) && n > 0 && n <= 366 { .Statistics(n) } else { .Lost },
         "fix" => if id is .Some(n) { .Fix(n) } else { .Lost },
         _ => .Lost,
     }
@@ -190,6 +193,7 @@ pub fn address_of(r: Route) -> str {
         .Recordings => "/recordings",
         .Channel(id) => "/channel/$id",
         .Account => "/account",
+        .Statistics(days) => "/statistics/$days",
         .Join => "/join",
         .Lost => "/",
     }
@@ -241,6 +245,8 @@ pub enum Ask {
     /// Shows the picture, and asks for a code.
     ConfirmSecond { secret: str, address: str, picture: Vec<str> }
     NoSecond
+    /// Turns the statistics on or off.
+    Stats { on: bool }
     /// Asks for the password, and then the browser makes a passkey.
     AddPasskey
     RemovePasskey { id: str, name: str }
@@ -268,7 +274,7 @@ pub enum Ask {
 
 /// The keys for other services that the server has. It never shows the keys themselves.
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "" }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false }
 
 /// A line of the words of a song. The page does not know where the song is, thus it does not use the time.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -286,6 +292,7 @@ pub enum Job {
     Stopped
     StopSent
     Held
+    Stats { days: i64 }
     Removed
     Keys
     /// The film or the episodes went away.
@@ -356,6 +363,7 @@ pub struct State {
     pub playing: Vec<NowPlaying>
     pub removed: Vec<Removed>
     pub keys: Option<Keys>
+    pub stats: Option<Stats>
     pub passkeys: Vec<Passkey>
     /// This browser can make and use passkeys.
     pub can_passkey: bool

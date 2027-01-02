@@ -70,7 +70,7 @@ priv struct WantedWords { id: i64, sounds: bool }
 
 /// Tells which keys the server has.
 @derive(std.Json, Eq, Show)
-priv struct KeysNow { tmdb: bool, subtitles: bool, user: str, hooks: str, hooks_trouble: str }
+priv struct KeysNow { tmdb: bool, subtitles: bool, user: str, hooks: str, hooks_trouble: str, stats: bool }
 
 /// An absent part does not change. An empty part removes the key.
 @derive(std.Json)
@@ -294,7 +294,7 @@ priv fn answer_keys(req: http.Request, v: Visitor) -> http.Response needs { http
         // The server then asks TMDB about the library immediately.
         if new.tmdb is .Some(t) && t.len() > 0 { Shelf.put() }
     }
-    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")?, hooks: stored_key("hooks")?, hooks_trouble: stored_key("hooks_trouble")? })
+    http.Response.json(200, KeysNow { tmdb: Matches.ready(), subtitles: stored_key("opensubtitles")?.len() > 0, user: stored_key("opensubtitles_user")?, hooks: stored_key("hooks")?, hooks_trouble: stored_key("hooks_trouble")?, stats: has_stats()? })
 }
 
 priv fn add_words_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

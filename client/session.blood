@@ -90,6 +90,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
             s.account.has_password = me.has_password
             s.account.has_pin = me.has_pin
             s.account.has_second = me.has_second
+            s.account.stats = me.stats
             if other { l.ask(.Downloads) }
             let new_way = learn_way(mut l, me.away, me.state)
             return other || new_way
@@ -121,6 +122,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Keys { keys } => { s.account.keys = move keys },
         .Looked { cross, found } => take_look(mut s, mut l, cross, found),
         .Lost => { let _ = look_again(mut s, mut l) },
+        .Stats { days, stats } => { if s.stats.days == days { s.stats.seen = .Some(move stats) } },
         .NowPlaying { list } => { s.watching.list = move list },
         .Stopped { yes } => if yes { stop_players(mut s) },
         .Afar { now } => { s.account.afar = move now },
@@ -174,6 +176,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
                 s.account.code_for = if find_person(s, id) is .Some(p) { "This code gives ${p.name} a new password." } else if guest { "This code adds a guest, who sees only themselves." } else { "This code adds a person to your home." }
                 s.pages.push(.Form { ask: .Invited })
             }
+            if deed is .Stats { .. } { s.stats.seen = .None; l.ask(.Keys); return false }
             if deed is .Keys { .. } { l.ask(.Keys); return false }
             if deed is .Afar { .. } { l.ask(.Afar); l.ask(.People); return false }
             l.ask(.People)
@@ -467,6 +470,7 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             .KeepSettings
         },
         .Focus => .FocusField,
+        .Stats => { l.ask(.Stats { days: s.stats.days }); .Nothing },
         .Account => {
             l.ask(.People)
             if s.account.state == "in" { l.ask(.Devices) }

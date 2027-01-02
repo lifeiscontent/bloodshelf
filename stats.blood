@@ -1,0 +1,143 @@
+/// Statistics for the owner: who played what, on which device and for how long.
+///
+/// They are off until the owner turns them on, and each person sees on their page that they are on. The server deletes
+/// them when the owner turns them off.
+namespace bloodshelf
+
+priv const STATS_ROUTE: u32 = 137
+priv const SET_STATS_ROUTE: u32 = 138
+/// A shorter play is only a look.
+priv const SHORTEST_PLAY: u64 = 15_000_000_000
+/// The server writes an open play this often, because it can stop at any time.
+priv const PLAY_EVERY: u64 = 60_000_000_000
+/// The time between two looks. More than this is time in which the computer slept.
+priv const LONGEST_LOOK: u64 = 30_000_000_000
+priv const MOST_TALLIES: i64 = 10
+priv const DAY_SECONDS: i64 = 86_400
+
+priv const PLAYS: str = """
+CREATE TABLE plays(
+  id INTEGER PRIMARY KEY,
+  person INTEGER NOT NULL,
+  device TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  item INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL,
+  is_show INTEGER NOT NULL,
+  started INTEGER NOT NULL,
+  seconds INTEGER NOT NULL
+);
+CREATE INDEX plays_started ON plays(started)
+"""
+
+/// A play that is not at its end. `row` is 0 before the server wrote it.
+priv struct OpenPlay { what: NowPlaying, started: i64, played: u64, seen: u64, saved: u64, row: i64 = 0 }
+
+/// One line of a list. `item` is a video that opens the page of the title, or 0.
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Tally { name: str, about: str, seconds: i64, plays: i64, item: i64 }
+
+@derive(std.Json, Eq, Show)
+priv struct Stats {
+    seconds: i64,
+    plays: i64,
+    /// The days in one bar, and the seconds of each bar. The last one has today.
+    step: i64,
+    bars: Vec<i64>,
+    people: Vec<Tally>,
+    videos: Vec<Tally>,
+    songs: Vec<Tally>,
+    channels: Vec<Tally>,
+    devices: Vec<Tally>,
+}
+
+@derive(sql.Row)
+priv struct StatsBar { back: i64, seconds: i64 }
+
+@derive(sql.Row)
+priv struct StatsSum { seconds: i64, plays: i64 }
+
+@derive(std.Json, Copy)
+priv struct SetStats { on: bool }
+
+priv fn has_stats() -> bool needs { sql.Db } fails { sql.Error } { stored_key("stats")? == "on" }
+
+priv fn write_play(mut p: OpenPlay, now: u64) needs { sql.Db } fails { sql.Error } {
+    p.saved = now
+    if p.played < SHORTEST_PLAY { return }
+    let seconds = (p.played / 1_000_000_000).to_i64()
+    if p.row > 0 {
+        let _ = sql"UPDATE plays SET seconds = $seconds WHERE id = ${p.row}".exec()?
+        return
+    }
+    let w = p.what
+    p.row = sql"INSERT INTO plays(person, device, kind, item, title, artist, is_show, started, seconds) VALUES(${w.who}, ${w.device}, ${w.medium}, ${w.id}, ${w.title}, ${w.artist}, ${w.season > 0 || w.episode > 0}, ${p.started}, $seconds) RETURNING id".scalar<i64>()?
+}
+
+/// Adds the time since the last look to what plays.
+priv fn note_plays(mut open: Vec<OpenPlay>, playing: [NowPlaying], now: u64, at: i64) needs { sql.Db } fails { sql.Error } {
+    let n: u64 = 0
+    while n < open.len() {
+        let here = playing.find_index({ p => is_same_play(open[n].what, p) })
+        let .Some(i) = here else {
+            write_play(mut open[n], now)?
+            let _ = open.swap_remove(n) catch { std.NotFound { .. } => return }
+            continue
+        }
+        if !playing[i].paused { open[n].played += std.num.min(now - open[n].seen, LONGEST_LOOK) }
+        open[n].seen = now
+        if now > open[n].saved + PLAY_EVERY { write_play(mut open[n], now)? }
+        n += 1
+    }
+    for p in playing {
+        if !open.any({ o => is_same_play(o.what, p) }) { open.push(OpenPlay { what: p.clone(), started: at, played: 0, seen: now, saved: now }) }
+    }
+}
+
+priv fn watch_plays(mut open: Vec<OpenPlay>) needs { sql.Db, std.sys.Clock, Together } fails { sql.Error } {
+    if !has_stats()? { open.clear(); return }
+    let now = std.sys.Clock.now()
+    note_plays(mut open, now_playing(now)?, now, now_seconds())?
+}
+
+/// `zone` is the seconds between UTC and the time of the person who looks.
+priv fn stats_of(days: i64, zone: i64, at: i64) -> Stats needs { sql.Db } fails { sql.Error } {
+    let step: i64 = if days > 31 { 7 } else { 1 }
+    let count = (days + step - 1) / step
+    let today = (at + zone) / DAY_SECONDS
+    let from = (today - count * step + 1) * DAY_SECONDS - zone
+    let bars: Vec<i64> = [0 for _ in 0..count]
+    for b in sql"SELECT ($today - (started + $zone) / $DAY_SECONDS) / $step AS back, sum(seconds) AS seconds FROM plays WHERE started >= $from GROUP BY back".query_as<StatsBar>()? {
+        if b.back >= 0 && b.back < count { bars[(count - 1 - b.back).to_u64()] = b.seconds }
+    }
+    let sum = sql"SELECT coalesce(sum(seconds), 0) AS seconds, count(*) AS plays FROM plays WHERE started >= $from".query_opt<StatsSum>()? ?? StatsSum { seconds: 0, plays: 0 }
+    Stats {
+        seconds: sum.seconds, plays: sum.plays, step, bars: move bars,
+        people: sql"SELECT people.name AS name, '' AS about, sum(seconds) AS seconds, count(*) AS plays, 0 AS item FROM plays JOIN people ON people.id = plays.person WHERE started >= $from GROUP BY plays.person ORDER BY seconds DESC, name LIMIT $MOST_TALLIES".query_as<Tally>()?,
+        videos: sql"SELECT title AS name, CASE WHEN is_show THEN 'show' ELSE 'film' END AS about, sum(seconds) AS seconds, count(*) AS plays, max(item) AS item FROM plays WHERE started >= $from AND kind = 'video' GROUP BY title, is_show ORDER BY seconds DESC, name LIMIT $MOST_TALLIES".query_as<Tally>()?,
+        songs: sql"SELECT title AS name, artist AS about, sum(seconds) AS seconds, count(*) AS plays, 0 AS item FROM plays WHERE started >= $from AND kind = 'song' GROUP BY title, artist ORDER BY plays DESC, seconds DESC, name LIMIT $MOST_TALLIES".query_as<Tally>()?,
+        channels: sql"SELECT title AS name, '' AS about, sum(seconds) AS seconds, count(*) AS plays, 0 AS item FROM plays WHERE started >= $from AND kind = 'channel' GROUP BY title ORDER BY seconds DESC, name LIMIT $MOST_TALLIES".query_as<Tally>()?,
+        devices: sql"SELECT device AS name, '' AS about, sum(seconds) AS seconds, count(*) AS plays, 0 AS item FROM plays WHERE started >= $from AND device <> '' GROUP BY device ORDER BY seconds DESC, name LIMIT $MOST_TALLIES".query_as<Tally>()?,
+    }
+}
+
+priv fn answer_stats(req: http.Request, v: Visitor) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if v.role != "owner" { return only_owner() }
+    if req.route_id() == SET_STATS_ROUTE {
+        let new = std.json.decode_bytes<SetStats>(req.body_bytes()) catch { std.json.Bad { .. } => return bad_body() }
+        store_key("stats", if new.on { "on" } else { "" })?
+        if !new.on { let _ = sql"DELETE FROM plays".exec()? }
+        return http.Response.no_content()
+    }
+    let days: Option<i64> = try std.num.parse_i64(req.param(0) ?? "")
+    let zone: Option<i64> = try std.num.parse_i64(req.param(1) ?? "")
+    let (.Some(d), .Some(z)) = (days, zone) else { return not_found() }
+    if d < 1 || d > 366 || z < -DAY_SECONDS || z > DAY_SECONDS { return not_found() }
+    http.Response.json(200, stats_of(d, z, now_seconds())?)
+}
+
+priv fn add_stats_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/api/stats/{days}/{zone}", STATS_ROUTE)?
+    b.add(.Put, "/api/stats", SET_STATS_ROUTE)?
+}

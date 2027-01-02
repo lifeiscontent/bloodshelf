@@ -132,6 +132,7 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
             }
         }
         if owner { draw_now(s, mut v); draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v); draw_tv_sources(s, mut v); draw_services(s, mut v) }
+        if s.me.stats && !owner { v.p(class: "hint") { v => v.text("The owner of this server keeps statistics: what you play, when, for how long and on which device.") } }
         if s.props.state == "in" { draw_safety(s, mut v) }
     }
 }
@@ -167,6 +168,7 @@ priv fn draw_now(s: State, mut v: web.View<Msg>) {
                 if p.at != 0 { v.button("stop", "Stop", .StopPlaying { device: p.at, person: p.who }, class: "small") }
             }
         }
+        draw_stats_line(s, mut v)
     }
 }
 
@@ -457,6 +459,11 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                     v.p { v => v.link(address) { v => v.text("Open the authenticator app on this device") } }
                     v.input("code", "Code", inputmode: "numeric", autocomplete: "one-time-code", required: true, autofocus: true)
                     "Turn on"
+                },
+                .Stats { on } => {
+                    v.h2 { v => v.text(if on { "Keep statistics?" } else { "Turn off the statistics?" }) }
+                    v.p { v => v.text(if on { "The server then keeps what each person plays, when, for how long and on which device. Only you see it. Each person sees on their page that it is on." } else { "The server deletes what it kept. The place in each video stays." }) }
+                    if on { "Turn on" } else { "Delete and turn off" }
                 },
                 .NoSecond => {
                     v.h2 { v => v.text("Turn off the second step?") }

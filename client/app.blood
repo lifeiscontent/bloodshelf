@@ -3,7 +3,7 @@
 namespace bloodshelf_client
 
 @derive(Copy, Eq, Show)
-pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Remote, Wall { n: u64 }, Match { id: i64 }, Account, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
+pub enum Page { Details { id: i64 }, Show { id: i64 }, Player, Remote, Wall { n: u64 }, Match { id: i64 }, Account, Stats, Form { ask: Question }, Music, Record { id: i64 }, Playlist { id: i64 }, Listening, Photos, Album { id: i64 }, Photo, Tv, Program { id: i64 }, Channel { id: i64 } }
 
 @derive(Copy, Eq, Show)
 pub enum Menu {
@@ -137,6 +137,9 @@ pub enum Msg {
     GetWords { n: u64 }
     NoWordsUser
     NoHooks
+    /// Opens the statistics of this many days.
+    StatsFor { days: i64 }
+    PickBar { n: i64 }
     /// The devices in a different home cannot use the server any more.
     NoAfar
     CopyInvitation
@@ -217,7 +220,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Even, Speed, Sleep, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
+pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Even, Speed, Sleep, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Stats, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -353,6 +356,7 @@ pub struct State {
     pub home_at: f64 = 0.0,
     pub afar: Afar = Afar {},
     pub watching: Watching = Watching {},
+    pub stats: StatsPage = StatsPage {},
     pub asked_at: f64 = 0.0,
     /// The videos on this device, those that come to it, and those that must go away.
     pub downloads: Vec<Download> = [],
@@ -620,7 +624,7 @@ pub fn wanted(s: State) -> Vec<(str, Shape)> {
                 }
             },
             .Remote => { if s.film.len() > 0 { out.push((glow_key(s.film[0].item.id), .Glow)); out.push((poster_key(poster_id(s, s.film[0].item)), .Poster)); out.push((still_key(s.film[0].item.id), .Wide)) } },
-            .Player | .Account | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {},
+            .Player | .Account | .Stats | .Form { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {},
         }
     }
     want_tv(mut out, s)
@@ -754,7 +758,7 @@ pub fn wanted_abouts(s: State) -> Vec<i64> {
     let out: Vec<i64> = []
     if stage_at(s) is .Some(at) { out.push(s.shelves[at.0].works[at.1].id) }
     for p in s.pages {
-        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Remote | .Account | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {} }
+        match p { .Details { id } | .Show { id } => out.push(id), .Player | .Remote | .Account | .Stats | .Form { .. } | .Wall { .. } | .Match { .. } | .Music | .Record { .. } | .Playlist { .. } | .Listening | .Photos | .Album { .. } | .Photo | .Tv | .Program { .. } | .Channel { .. } => {} }
     }
     out
 }
@@ -1171,6 +1175,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.account.copied = true
             s.orders.push(.Copy)
         },
+        .StatsFor { days } => {
+            if s.pages.is_empty() || s.pages[s.pages.len() - 1] != .Stats { s.pages.push(.Stats) }
+            s.stats = StatsPage { days }
+            s.orders.push(.Stats)
+        },
+        .PickBar { n } => { s.stats.bar = if s.stats.bar == n { -1 } else { n } },
         .NoHooks => {
             s.deeds.push(.Keys { new: NewKeys { hooks: .Some("") } })
             s.orders.push(.Deeds)
@@ -1341,6 +1351,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Some(.Details { id }) | .Some(.Show { id }) => draw_details(mut v, s, id, size),
             .Some(.Remote) => draw_remote(mut v, s, size),
             .Some(.Account) => draw_account(mut v, s, size),
+            .Some(.Stats) => draw_stats(mut v, s, size),
             .Some(.Form { ask }) => draw_form(mut v, s, ask, size),
             .Some(.Match { .. }) => draw_match(mut v, s, size),
             .Some(.Wall { n }) => draw_wall(mut v, s, n, size),

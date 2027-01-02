@@ -1,0 +1,98 @@
+/// The page with the statistics of the owner. See `stats.blood` of the server.
+namespace bloodshelf_web
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Tally { pub name: str, pub about: str, pub seconds: i64, pub plays: i64, pub item: i64 }
+
+@derive(std.Json, Eq, Show, web.Wire)
+pub struct Stats { pub seconds: i64, pub plays: i64, pub step: i64, pub bars: Vec<i64>, pub people: Vec<Tally>, pub videos: Vec<Tally>, pub songs: Vec<Tally>, pub channels: Vec<Tally>, pub devices: Vec<Tally> }
+
+pub fn time_words(seconds: i64) -> str {
+    if seconds < 60 { return if seconds == 0 { "Nothing" } else { "Less than a minute" } }
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60)
+    if hours == 0 { "$minutes min" } else if minutes == 0 || hours >= 100 { "$hours h" } else { "$hours h $minutes min" }
+}
+
+priv fn times_words(n: i64) -> str { if n == 1 { "1 time" } else { "$n times" } }
+
+/// When the bar was, counted from the last one.
+priv fn bar_words(back: i64, step: i64) -> str {
+    if step == 1 { return if back == 0 { "Today" } else if back == 1 { "Yesterday" } else { "$back days ago" } }
+    if back == 0 { "The last 7 days" } else if back == 1 { "1 week before" } else { "$back weeks before" }
+}
+
+priv fn draw_bars(x: Stats, mut v: web.View<Msg>) {
+    let most: i64 = 1
+    for b in x.bars { most = std.num.max(most, b) }
+    let count = x.bars.len()
+    v.figure(class: "chart") { v =>
+        v.p(class: "total") { v => v.text(time_words(x.seconds)) }
+        v.p(class: "facts") { v => v.text(if x.plays == 1 { "1 play" } else { "${x.plays} plays" }) }
+        v.ol(class: "bars") { v =>
+            for n in 0..count {
+                let key = "bar$n"
+                let words = "${bar_words((count - 1 - n).to_i64(), x.step)}: ${time_words(x.bars[n])}"
+                v.li(key: key) { v =>
+                    v.attr("style", "--high: ${x.bars[n] * 1000 / most}")
+                    if x.bars[n] == 0 { v.attr("data-none", "") }
+                    v.span { v => v.text(words) }
+                }
+            }
+        }
+        v.p(class: "ends facts") { v =>
+            v.span { v => v.text(bar_words(count.to_i64() - 1, x.step)) }
+            v.span { v => v.text(bar_words(0, x.step)) }
+        }
+    }
+}
+
+priv fn draw_tallies(s: State, title: str, list: [Tally], by_plays: bool, mut v: web.View<Msg>) {
+    if list.is_empty() { return }
+    let most: i64 = 1
+    for t in list { most = std.num.max(most, if by_plays { t.plays } else { t.seconds }) }
+    v.h2 { v => v.text(title) }
+    v.ol(class: "list tallies") { v =>
+        for n in 0..list.len() {
+            let t = list[n]
+            let key = "t$n"; v.li(key: key) { v =>
+                v.div { v =>
+                    let there = if s.home is .Some(h) { t.item > 0 && find_item(h, t.item).is_some() } else { false }
+                    if there { v.link(address_of(if t.about == "show" { .Show(t.item) } else { .Film(t.item) }), class: "name") { v => v.text(t.name) } } else { v.span(class: "name") { v => v.text(t.name) } }
+                    v.span(class: "facts") { v => v.text(if by_plays { "${t.about}${if t.about.is_empty() { "" } else { ", " }}${times_words(t.plays)}" } else { "${time_words(t.seconds)}, ${times_words(t.plays)}" }) }
+                    v.span(class: "track", decorative: true) { v => v.attr("style", "--seen: ${(if by_plays { t.plays } else { t.seconds }) * 100 / most}%") }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_stats(s: State, days: i64, mut v: web.View<Msg>) {
+    v.section(key: "stats", class: "sheet") { v =>
+        v.h1 { v => v.text("Statistics") }
+        v.nav(class: "kinds", label: "Time") { v =>
+            for k in [(7i64, "7 days"), (30, "30 days"), (364, "A year")] {
+                v.link(address_of(.Statistics(k.0)), key: k.1) { v => if k.0 == days { v.aria(.Current("page")) }; v.text(k.1) }
+            }
+        }
+        let .Some(x) = s.stats else { return }
+        if x.plays == 0 { v.p { v => v.text("Nothing played in this time. A video or a song comes here after 15 seconds.") }; return }
+        draw_bars(x, mut v)
+        draw_tallies(s, "People", x.people, false, mut v)
+        draw_tallies(s, "Films and shows", x.videos, false, mut v)
+        draw_tallies(s, "Songs", x.songs, true, mut v)
+        draw_tallies(s, "Channels", x.channels, false, mut v)
+        draw_tallies(s, "Devices", x.devices, false, mut v)
+    }
+}
+
+/// The line on the page of the owner.
+pub fn draw_stats_line(s: State, mut v: web.View<Msg>) {
+    let .Some(k) = s.keys else { return }
+    v.li(key: "stats") { v =>
+        v.div { v =>
+            v.span(class: "name") { v => v.text("Statistics") }
+            v.span(class: "facts") { v => v.text(if k.stats { "On. Each person sees on their page that you keep them." } else { "Off. The server keeps nothing about who played what, except for the place in each video." }) }
+        }
+        if k.stats { v.button("stats-off", "Turn off", .Open(.Stats { on: false }), class: "small", label: "Turn off the statistics"); v.link("/statistics/30", class: "small") { v => v.text("Open") } } else { v.button("stats-on", "Turn on", .Open(.Stats { on: true }), class: "small", label: "Turn on the statistics") }
+    }
+}

@@ -118,7 +118,7 @@ priv struct NewName { name: str }
 priv struct NewInvite { role: str, person: i64 }
 
 @derive(std.Json)
-pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false, pub mark: str = "", pub away: WayHere = WayHere {} }
+pub struct Me { pub state: str, pub person: i64, pub role: str, pub has_password: bool, pub has_pin: bool, pub has_second: bool = false, pub mark: str = "", pub away: WayHere = WayHere {}, pub stats: bool = false }
 
 @derive(std.Json)
 priv struct Knock { token: str, name: str, password: str, device: str }
@@ -241,6 +241,7 @@ pub enum Ask {
     Look { cross: bool }
     Afar
     NowPlaying
+    Stats { days: i64 }
     /// Tells the server if the player of this app plays.
     Hold { held: Held }
     /// Did the owner stop what this app plays?
@@ -323,6 +324,7 @@ pub enum Answer {
     Lost
     Afar { now: AfarNow }
     NowPlaying { list: Vec<NowPlaying> }
+    Stats { days: i64, stats: Stats }
     Stopped { yes: bool }
     Home { home: Home }
     People { people: Vec<Person>, me: Me }
@@ -463,6 +465,7 @@ priv fn do_deed(to: Server, d: Deed) -> Answer needs { http.Client } fails { htt
         .NoRecord { id, .. } => http.ClientRequest.delete("$at/api/tv/recordings/$id"),
         .Follow { program, everywhere, only_new, .. } => http.ClientRequest.post("$at/api/tv/rules").with_json_body(std.json.encode(NewRule { program, everywhere, only_new })),
         .Afar { on } => http.ClientRequest.put("$at/api/away").with_json_body(std.json.encode(NewAfar { on })),
+        .Stats { on } => http.ClientRequest.put("$at/api/stats").with_json_body(std.json.encode(SetStats { on })),
         .Keys { new } => http.ClientRequest.put("$at/api/keys").with_json_body(std.json.encode(new)),
         .NoFollow { id, .. } => http.ClientRequest.delete("$at/api/tv/rules/$id"),
         .NoSecond { password } => http.ClientRequest.post("$at/api/me/second/off").with_json_body(std.json.encode(SecondStep { password: password.clone(), code: "" })),
@@ -639,6 +642,10 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
     match a {
         .Home => .Some(home(to)?),
         .Look { cross } => .Some(.Looked { cross, found: look_for(to, cross) }),
+        .Stats { days } => {
+            let zone: Option<i64> = try std.sys.Clock.zone_offset(std.sys.Clock.wall())
+            .Some(.Stats { days, stats: get(to, "/api/stats/$days/${zone ?? 0}")?.json<Stats>()? })
+        },
         .Hold { held } => {
             let _ = send(to, http.ClientRequest.put("${to.at()}/api/now").with_json_body(std.json.encode(held)))?
             .None
@@ -861,7 +868,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Stopped || ask is .Hold { .. } || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Stopped || ask is .Hold { .. } || ask is .Stats { .. } || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }

@@ -204,6 +204,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE | SUNG_ROUTE => answer_music(req, v)?,
         NOW_ROUTE => if v.role == "owner" { http.Response.json(200, now_playing(std.sys.Clock.now())?) } else { only_owner() },
         SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
+        STATS_ROUTE | SET_STATS_ROUTE => answer_stats(req, v)?,
         HOLD_ROUTE => answer_hold(req, v),
         STOP_ROUTE | STOPPED_ROUTE => answer_stop(req, v),
         STARS_ROUTE | SONG_STARS_ROUTE => answer_stars(req, v)?,
@@ -278,6 +279,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         b.add(.Get, "/media/{id}/poster", 10)?
         b.add(.Get, "/api/home", 12)?
         add_now_routes(mut b)?
+        add_stats_routes(mut b)?
         b.add(.Get, "/api/items/{id}/matches/{name}", 27)?
         b.add(.Put, "/api/items/{id}/match", 28)?
         b.add(.Get, "/api/actors/{name}", 26)?

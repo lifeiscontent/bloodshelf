@@ -38,6 +38,8 @@ pub enum Question {
     DropList { id: i64 }
     /// Adds the channels of a tuner or of a list.
     AddTv
+    StatsOn
+    StatsOff
     /// Records a show each time that it comes. `id` is one of its programs.
     Follow { id: i64 }
     /// Downloads a video, or episodes of its show. The next one removes a download.
@@ -81,6 +83,8 @@ pub struct Account {
     /// The invitation is on the clipboard.
     pub copied: bool = false,
     pub removed: Vec<Removed> = [],
+    /// The owner keeps what people play.
+    pub stats: bool = false,
     /// The limits that the owner changes now.
     pub limits: Limits = Limits {},
     pub keys: Keys = Keys {},
@@ -143,6 +147,7 @@ pub enum Deed {
     Follow { program: i64, everywhere: bool, only_new: bool, title: str }
     NoFollow { id: i64, title: str }
     Keys { new: NewKeys }
+    Stats { on: bool }
     Afar { on: bool }
 }
 
@@ -170,6 +175,8 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .TmdbKey => Asks { title: "Token for TMDB", lead: "Make a free account at themoviedb.org. Then open Settings, API, and copy the “API Read Access Token”.", button: "Save", labels: ["Token"], hidden: false },
         .WordsKey => Asks { title: "Key for OpenSubtitles", lead: "Make a free account at opensubtitles.com. Then open “API consumers” in your profile, make a consumer, and copy its key.", button: "Save", labels: ["Key"], hidden: false },
         .WordsUser => Asks { title: "Your OpenSubtitles account", lead: "With your account, the server can get more subtitles in a day.", button: "Save", labels: ["Name", "Password"], hidden: false },
+        .StatsOn => Asks { title: "Keep statistics?", lead: "The server then keeps what each person plays, when, for how long and on which device. Only you see it. Each person sees on their page that it is on.", button: "Turn on", labels: [], hidden: false },
+        .StatsOff => Asks { title: "Turn off the statistics?", lead: "The server deletes what it kept. The place in each video stays.", button: "Delete and turn off", labels: [], hidden: false },
         .Hooks => Asks { title: "Tell other programs what plays", lead: "Give the address of a program that accepts webhooks, such as Home Assistant. Put a space between two addresses. The server sends the name of the person, the device and the title.", button: "Save", labels: ["Address"], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
@@ -216,6 +223,8 @@ pub fn deed_of(s: State) -> Option<Deed> {
         .TmdbKey => .Some(.Keys { new: NewKeys { tmdb: .Some(one.trim().clone()) } }),
         .WordsKey => .Some(.Keys { new: NewKeys { subtitles: .Some(one.trim().clone()) } }),
         .WordsUser => .Some(.Keys { new: NewKeys { user: .Some(one.trim().clone()), password: .Some(s.form.two.clone()) } }),
+        .StatsOn => .Some(.Stats { on: true }),
+        .StatsOff => .Some(.Stats { on: false }),
         .Hooks => .Some(.Keys { new: NewKeys { hooks: .Some(one.trim().clone()) } }),
         .Keep { what } => .Some(.NewList { kind: if is_video(what) { "video" } else { "music" }, name: one, parts: parts_of_kept(s, what) }),
         .NameList { id } => .Some(.NameList { id, name: one }),
@@ -310,6 +319,7 @@ pub fn note_of(d: Deed) -> str {
         .Follow { title, .. } => "Recording the series $title.",
         .NoFollow { title, .. } => "$title is not recorded any more.",
         .Afar { on } => if on { "Your devices can find this server from a different home now." } else { "Only devices in your home can use this server now." },
+        .Stats { on } => if on { "The statistics are on." } else { "The statistics are gone." },
         .Keys { new } => if new.hooks is .Some(h) { if h.is_empty() { "Other programs learn nothing now." } else { "The address works. The program now learns what plays." } } else if new.user == .Some("") { "The account is removed." } else if new.tmdb.is_some() { "Posters and descriptions come now." } else { "The server can find subtitles now." },
         .StopPlaying { .. } | .Stars { .. } | .Love { .. } | .Hide { .. } | .SetList { .. } | .NameList { .. } | .DropList { .. } | .Invite { .. } | .Age { .. } | .Discard { .. } | .FindDevice { .. } | .SignOut { .. } | .StartSecond { .. } | .FinishSecond { .. } => "",
     }
@@ -531,13 +541,10 @@ priv fn panel(mut v: ui.View<Msg>, name: str, rows: [Row], wide: f32, phone: boo
                     v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                         write(mut v, "name", r.name, face(BOLD, T_BODY), INK)
                         if r.facts.len() > 0 { prose(mut v, "facts", r.facts, T_NOTE, QUIET) }
-                        if r.part >= 0.0 {
-                            v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 7.0 })
-                            v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(LIFT3), radius: 2.0 }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: std.f32.max((wide - 32.0) * r.part, 4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(PINK), radius: 2.0 }) }) }
-                        }
                     }
                     if !below && r.all.len() > 0 { buttons(mut v, "buttons", r.all, wide) }
                 }
+                if r.part >= 0.0 { v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(LIFT3), radius: 2.0 }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: std.f32.max((wide - 32.0) * r.part, 4.0) }, h: .Fill, style: v.style(ui.Style { bg: .Some(PINK), radius: 2.0 }) }) } }
                 if below { buttons(mut v, "buttons", r.all, wide - 32.0) }
             }
         }
@@ -636,7 +643,11 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if s.update.next.len() > 0 { about_app(mut v, s.update, wide, phone) }
             if s.downloads.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
             if can_add(s) { panel(mut v, "Your library", send_rows(s), wide, phone) }
-            if s.account.role == "owner" { panel(mut v, "Playing now", now_rows(s.watching.list), wide, phone) }
+            if s.account.role == "owner" { 
+                let now = now_rows(s.watching.list)
+                now.push(stats_row(s))
+                panel(mut v, "Playing now", now, wide, phone)
+            }
             if s.account.role == "owner" && has_account(s) {
                 panel(mut v, "People", [Row { name: p.name.clone(), facts: if signed { facts_of_person(p) } else { "" }, face: true, all: person_buttons(s, p) } for p in s.people], wide, phone)
                 let more: Vec<Button> = [Button { text: "Add a person", msg: .Ask { ask: .Add } }]
@@ -676,6 +687,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 let facts = if s.own.refused { "macOS does not allow it. Turn Bloodshelf on in System Settings, under Login Items, and try again." } else if s.own.stays { "The server goes on while this Mac is awake, and it starts when you log in." } else { "The server stops too." }
                 server.push(Row { name: "When you close the app", facts, all: [Button { text: if s.own.stays { "Stop the server too" } else { "Keep the server on" }, msg: .Do { order: .Stay } }] })
             }
+            if s.account.stats && s.account.role != "owner" { server.push(Row { name: "Statistics", facts: "The owner of this server sees what you play, when, for how long and on which device." }) }
             server.push(Row { name: if s.own.folder.len() > 0 { "This Mac" } else { s.sign.address.clone() }, facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] })
             panel(mut v, "Server", server, wide, phone)
             if s.update.version.len() > 0 && s.update.next.is_empty() { about_app(mut v, s.update, wide, phone) }

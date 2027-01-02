@@ -38,7 +38,7 @@ pub struct Finds { pub id: i64 = 0, pub language: str = "", pub found: Vec<Found
 
 /// The keys that the server has. Only the owner gets them, and never the keys themselves.
 @derive(std.Json, Eq, Show)
-pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "" }
+pub struct Keys { pub tmdb: bool = true, pub subtitles: bool = false, pub user: str = "", pub hooks: str = "", pub hooks_trouble: str = "", pub stats: bool = false }
 
 /// An absent part does not change, and an empty part removes the key.
 @derive(std.Json, Eq, Show)

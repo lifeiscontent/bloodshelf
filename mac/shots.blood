@@ -30,6 +30,7 @@
 /// With `SHOTS_STARS`, which is a song, it gives stars to a film, a show and that song, and looks at the library and the music after that.
 /// With `SHOTS_SLEEP`, the sleep timer pauses a film of more than a minute.
 /// With `SHOTS_PARTS`, a film goes from its first file to its second.
+/// With `SHOTS_STATS`, the statistics come.
 /// With `SHOTS_PAUSED`, a film pauses, goes on and closes, and the page with the other programs comes.
 /// With `SHOTS_STOPPED`, a film plays until the owner stops it on a different device.
 /// With `SHOTS_NOW`, the owner looks at what plays now.
@@ -501,6 +502,14 @@ pub fn main() -> u8 {
             script.push(bloodshelf_mac.Step { seconds: 1.0, wheel: 900.0 })
             script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-row.png", msg: .Some(.Ask { ask: .Hooks }) })
             script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/hook-form.png" })
+        } else if std.sys.Env.var("SHOTS_STATS") is .Some(_) {
+            script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
+            script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/stats-row.png", msg: .Some(.Ask { ask: .StatsOn }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/stats-ask.png", msg: .Some(.StatsFor { days: 30 }) })
+            script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/stats.png", msg: .Some(.PickBar { n: 20 }) })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, wheel: 500.0 })
+            script.push(bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/stats-below.png", msg: .Some(.StatsFor { days: 364 }) })
+            script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/stats-year.png" })
         } else if std.sys.Env.var("SHOTS_NOW") is .Some(_) {
             script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
             script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/now.png" })

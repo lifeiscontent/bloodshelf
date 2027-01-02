@@ -1,0 +1,36 @@
+namespace bloodshelf
+
+test "the statistics count only the time that plays, and go away with the switch" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, TogetherLive } {
+        open_library()?
+        let film = NowPlaying { at: 7, who: 1, person: "Home", device: "Phone", medium: "video", id: 5, title: "Harbour" }
+        let second: u64 = 1_000_000_000
+        // Day 100, two hours before midnight in UTC. It is day 101 three hours to the east.
+        let at = 100 * DAY_SECONDS + 79_200
+        let open: Vec<OpenPlay> = []
+        note_plays(mut open, [film.clone()], second, at)?
+        note_plays(mut open, [film.clone()], 21 * second, at + 20)?
+        note_plays(mut open, [NowPlaying { paused: true, ..film.clone() }], 41 * second, at + 40)?
+        note_plays(mut open, [film.clone()], 51 * second, at + 50)?
+        note_plays(mut open, [], 52 * second, at + 51)?
+        let here = stats_of(7, 0, at + DAY_SECONDS)?
+        assert here.seconds == 30 && here.plays == 1 && here.bars == [0, 0, 0, 0, 0, 30, 0]
+        assert here.people[0].name == "Home" && here.videos[0].item == 5 && here.videos[0].about == "film" && here.songs.is_empty()
+        assert stats_of(7, 10_800, at + DAY_SECONDS - 10_800)?.bars == [0, 0, 0, 0, 0, 0, 30]
+        // A short look is not a play.
+        note_plays(mut open, [film.clone()], 60 * second, at + 60)?
+        note_plays(mut open, [], 70 * second, at + 70)?
+        assert stats_of(7, 0, at)?.plays == 1
+    }
+}
+
+priv fn song_play(id: i64) -> Played { Played { medium: .Song, id } }
+
+test "a locked phone that wants the third song plays the second one" {
+    let all: Vec<Use> = []
+    note_part(mut all, 7, 1, song_play(1), 0, 1)
+    note_part(mut all, 7, 1, song_play(2), 0, 2)
+    assert all[0].what == song_play(1)
+    note_part(mut all, 7, 1, song_play(3), 0, 9)
+    assert all[0].what == song_play(2) && all[0].since == 9
+}

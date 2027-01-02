@@ -1,0 +1,128 @@
+/// The page with the statistics of the owner. See `stats.blood` of the server.
+namespace bloodshelf_client
+
+@derive(std.Json, Eq, Show)
+pub struct Tally { pub name: str, pub about: str, pub seconds: i64, pub plays: i64, pub item: i64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Stats {
+    pub seconds: i64 = 0,
+    pub plays: i64 = 0,
+    /// The days in one bar. The last bar has today.
+    pub step: i64 = 1,
+    pub bars: Vec<i64> = [],
+    pub people: Vec<Tally> = [],
+    pub videos: Vec<Tally> = [],
+    pub songs: Vec<Tally> = [],
+    pub channels: Vec<Tally> = [],
+    pub devices: Vec<Tally> = [],
+}
+
+@derive(std.Json, Copy)
+priv struct SetStats { on: bool }
+
+/// `days` is what the person chose, and `bar` is the bar that they touched, or -1.
+pub struct StatsPage { pub days: i64 = 30, pub bar: i64 = -1, pub seen: Option<Stats> = .None }
+
+priv const BARS_HIGH: f32 = 132.0
+
+priv fn time_text(seconds: i64) -> str {
+    if seconds < 60 { return if seconds == 0 { "Nothing" } else { "Less than a minute" } }
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60)
+    if hours == 0 { "$minutes min" } else if minutes == 0 || hours >= 100 { "$hours h" } else { "$hours h $minutes min" }
+}
+
+priv fn plays_text(n: i64) -> str { if n == 1 { "1 time" } else { "$n times" } }
+
+/// When the bar was, counted from the last one.
+priv fn bar_text(back: i64, step: i64) -> str {
+    if step == 1 { return if back == 0 { "Today" } else if back == 1 { "Yesterday" } else { "$back days ago" } }
+    if back == 0 { "The last 7 days" } else if back == 1 { "1 week before" } else { "$back weeks before" }
+}
+
+priv fn tally_rows(s: State, list: [Tally], by_plays: bool) -> Vec<Row> {
+    let most: i64 = 1
+    for t in list { most = std.num.max(most, if by_plays { t.plays } else { t.seconds }) }
+    let out: Vec<Row> = []
+    for t in list {
+        let about = if t.about.len() > 0 && by_plays { "${t.about}, " } else { "" }
+        let opens = t.item > 0 && find_item(s.home, t.item).is_some()
+        out.push(Row {
+            name: t.name.clone(), facts: "$about${if by_plays { plays_text(t.plays) } else { "${time_text(t.seconds)}, ${plays_text(t.plays)}" }}",
+            part: (if by_plays { t.plays } else { t.seconds }).to_f32() / most.to_f32(),
+            all: if !opens { [] } else { [Button { text: "Open", msg: if t.about == "show" { .OpenShow { id: t.item } } else { .Open { id: t.item } } }] },
+        })
+    }
+    out
+}
+
+/// The time of each day or week. The words above the bars tell about the bar below the pointer.
+priv fn draw_bars(mut v: ui.View<Msg>, x: Stats, chosen: i64, wide: f32) {
+    let most: i64 = 1
+    for b in x.bars { most = std.num.max(most, b) }
+    let count = x.bars.len()
+    let inside = wide - 32.0
+    let gap: f32 = if count > 20 { 2.0 } else { 6.0 }
+    let each = (inside - gap * (count.to_f32() - 1.0)) / count.to_f32()
+    v.col("bars-panel", ui.Box { w: .Fixed { pt: wide }, gap: 4.0, pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(LIFT), radius: R_CARD }) }) { mut v =>
+        let on = chosen
+        for n in 0..count { if v.is_hovered(v.scope_id().child("bars").child("bar").index(n)) { on = n.to_i64() } }
+        let (head, note) = if on >= 0 && on < count.to_i64() { (time_text(x.bars[on.to_u64()]), bar_text(count.to_i64() - 1 - on, x.step)) } else { (time_text(x.seconds), if x.plays == 1 { "1 play" } else { "${x.plays} plays" }) }
+        write(mut v, "head", head, face(BOLD, T_SHEET), INK)
+        write(mut v, "note", note, face(REGULAR, T_NOTE), QUIET)
+        v.spacer("space", .Fixed { pt: 1.0 }, .Fixed { pt: 10.0 })
+        v.row("bars", ui.Box { w: .Fixed { pt: inside }, h: .Fixed { pt: BARS_HIGH }, gap, align: .End }) { mut v =>
+            for n in 0..count {
+                let high = if x.bars[n] == 0 { 2.0f32 } else { std.f32.max(x.bars[n].to_f32() / most.to_f32() * BARS_HIGH, 4.0) }
+                // The place to touch is as high as the chart.
+                v.col_at("bar", n, ui.Box { w: .Fixed { pt: each }, h: .Fill, justify: .End }) { mut v =>
+                    v.on_click(.PickBar { n: n.to_i64() })
+                    v.describe_label("${bar_text((count - 1 - n).to_i64(), x.step)}: ${time_text(x.bars[n])}")
+                    let color = if x.bars[n] == 0 { LIFT3 } else { PINK }
+                    v.rect("mark", ui.Box { w: .Fill, h: .Fixed { pt: high }, style: v.style(ui.Style { bg: .Some(color), radius: std.f32.min(4.0, each / 2.0), opacity: if on < 0 || on == n.to_i64() { 1.0 } else { 0.45 } }) })
+                }
+            }
+        }
+        v.row("ends", ui.Box { w: .Fixed { pt: inside }, pad: insets(0.0, 6.0, 0.0, 0.0) }) { mut v =>
+            write(mut v, "first", bar_text(count.to_i64() - 1, x.step), face(REGULAR, T_NOTE), QUIET)
+            v.spacer("between", .Fill, .Fixed { pt: 1.0 })
+            write(mut v, "last", bar_text(0, x.step), face(REGULAR, T_NOTE), QUIET)
+        }
+    }
+}
+
+priv fn draw_stats(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let phone = is_phone(size)
+    let wide = std.f32.min(size.w - side_of(size) * 2.0, 680.0)
+    let side = (size.w - wide) / 2.0
+    v.scroll("stats", ui.Box.fill()) { mut v =>
+        v.col("all", ui.Box { w: .Fill, gap: 8.0, pad: insets(side, s.over + BAR + (if phone { 18.0 } else { 38.0 }), side, 60.0 + foot(s)) }) { mut v =>
+            write(mut v, "title", "Statistics", face(BOLD, T_PAGE), INK)
+            buttons(mut v, "days", [Button { text: name.clone(), msg: .StatsFor { days }, on: s.stats.days == days } for (days, name) in [(7i64, "7 days"), (30, "30 days"), (364, "A year")]], wide)
+            let .Some(x) = s.stats.seen else { return }
+            v.spacer("above", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            if x.plays == 0 {
+                prose(mut v, "none", "Nothing played in this time. A video or a song comes here after 15 seconds.", T_BODY, QUIET)
+                return
+            }
+            draw_bars(mut v, x, s.stats.bar, wide)
+            if x.people.len() > 0 { panel(mut v, "People", tally_rows(s, x.people, false), wide, phone) }
+            if x.videos.len() > 0 { panel(mut v, "Films and shows", tally_rows(s, x.videos, false), wide, phone) }
+            if x.songs.len() > 0 { panel(mut v, "Songs", tally_rows(s, x.songs, true), wide, phone) }
+            if x.channels.len() > 0 { panel(mut v, "Channels", tally_rows(s, x.channels, false), wide, phone) }
+            if x.devices.len() > 0 { panel(mut v, "Devices", tally_rows(s, x.devices, false), wide, phone) }
+        }
+    }
+}
+
+/// What the account page tells about the statistics.
+priv fn stats_row(s: State) -> Row {
+    if !s.account.keys.stats { return Row { name: "Statistics", facts: "Off. The server keeps nothing about who played what, except for the place in each video.", all: [Button { text: "Turn on", msg: .Ask { ask: .StatsOn } }] } }
+    Row { name: "Statistics", facts: "On. Each person sees on their page that you keep them.", all: [Button { text: "Turn off", msg: .Ask { ask: .StatsOff } }, Button { text: "Open", msg: .StatsFor { days: s.stats.days } }] }
+}
+
+test "a time is short and a bar has a name" {
+    assert time_text(0) == "Nothing" && time_text(30) == "Less than a minute" && time_text(150) == "2 min"
+    assert time_text(3600) == "1 h" && time_text(4000) == "1 h 6 min"
+    assert bar_text(0, 1) == "Today" && bar_text(3, 7) == "3 weeks before"
+}

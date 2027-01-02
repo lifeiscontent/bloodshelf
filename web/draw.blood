@@ -10,6 +10,7 @@ pub fn title_of(s: State) -> str {
         .Genre(n) | .Collection(n) | .Actor(n) => n.clone(),
         .Search(_) => "Search",
         .Account => "You",
+        .Statistics(_) => "Statistics",
         .Photos => "Photos",
         .Albums => "Albums",
         .Music => "Music",
@@ -42,6 +43,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         }
         match s.route {
             .Account => draw_account(s, mut v),
+            .Statistics(days) => draw_stats(s, days, mut v),
             .Lost => draw_lost(mut v),
             .Photos => draw_photos(s, 0, mut v),
             .Album(id) => draw_photos(s, id, mut v),

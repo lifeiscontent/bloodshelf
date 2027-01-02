@@ -179,11 +179,14 @@ priv fn keep_loudness() needs { Reels, std.sys.Fs, std.sys.Stdio, std.tasks.Task
     }
 }
 
-/// Tells the programs of the owner what people play.
-priv fn keep_hooks_told() needs { http.Client, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Together } {
+/// Tells the programs of the owner what people play, and keeps the statistics.
+priv fn follow_plays() needs { http.Client, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Together } {
     let seen: Option<Seen> = .None
+    let open: Vec<OpenPlay> = []
     loop {
         std.tasks.sleep(APP_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+        // A program that does not answer makes this loop slow, but a look knows how long ago the last one was.
+        watch_plays(mut open) catch { e => say("error: cannot keep the statistics: ${std.text.show(e)}") }
         tell_hooks(mut seen) catch { e => say("error: cannot tell the other programs what plays: ${std.text.show(e)}") }
     }
 }
@@ -250,7 +253,7 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
             defer std.tasks.Task.cancel(move tuners)
             let porter = fork { if args.certificate.is_empty() { keep_afar(args.port) } }
             defer std.tasks.Task.cancel(move porter)
-            let teller = fork { keep_hooks_told() }
+            let teller = fork { follow_plays() }
             defer std.tasks.Task.cancel(move teller)
             let watcher = fork { stop_with(args.with) }
             defer std.tasks.Task.cancel(move watcher)
