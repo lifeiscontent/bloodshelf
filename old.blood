@@ -43,7 +43,7 @@ pub fn picture_codec(t: remux.Track) -> Option<PictureCodec> {
             "VP6F" => "vp6",
             "WMV3" => "wmv3",
             "WVC1" | "vc-1" => "vc1",
-            "dvc " | "dvcp" | "dvpp" | "dv5n" | "dv5p" => "dv",
+            "dvc " | "dvcp" | "dvpp" | "dv5n" | "dv5p" | "dvh2" | "dvh3" | "dvh4" | "dvh5" | "dvh6" | "dvhp" | "dvhq" => "dv",
             "V_MJPEG" | "jpeg" | "mjpa" => "mjpeg",
             _ => "",
         }
@@ -231,11 +231,7 @@ fn OldDecoder.packet(move d: OldDecoder, data: [u8], at: i64, size: (u64, u64), 
             }
             .Vp6 { decoder: move v, turns }
         },
-        .Dv(v) => {
-            let planes: Option<Vec<u8>> = try v.decode(data)
-            if move planes is .Some(p) && v.last is .Some(h) { raw.push(Shot { at, planes: move p, w: h.width(), h: h.height(), woven: h.laced, top_first: h.top_first }) }
-            .Dv(move v)
-        },
+        .Dv(v) => OldDecoder.Dv(move v).tape([Stored { at, data: data.to_vec() }], mut raw),
         .Mjpeg => {
             let shot: Option<Shot> = try jpeg_shot(data, at, size.1)
             if move shot is .Some(s) { raw.push(move s) }
@@ -269,6 +265,22 @@ fn OldDecoder.packet(move d: OldDecoder, data: [u8], at: i64, size: (u64, u64), 
             }
             .Av1(move v)
         },
+    }
+}
+
+/// Decodes frames of a tape. They do not need each other, thus the computer makes many at the same time.
+fn OldDecoder.tape(move d: OldDecoder, move some: Vec<Stored>, mut raw: Vec<Shot>) -> OldDecoder needs { std.tasks.Tasks } {
+    match move d {
+        .Dv(v) => {
+            let times = [s.at for s in some]
+            let made = v.decode([s.data for s in move some])
+            for n in 0..made.len() {
+                // The frames of a tape are all of the same kind.
+                if std.mem.replace(mut made[n], .None) is .Some(p) && v.last is .Some(h) { raw.push(Shot { at: times[n], planes: move p, w: h.width(), h: h.height(), woven: h.laced, top_first: h.top_first }) }
+            }
+            .Dv(move v)
+        },
+        other => move other,
     }
 }
 

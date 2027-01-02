@@ -5,17 +5,27 @@
 namespace bloodshelf
 
 /// The names of DV in AVI and MOV files. The ones of the first row always have the first version of DV.
-priv fn is_dv_name(name: str) -> bool { is_first_dv(name) || ["DVCP", "DVPP", "DV25", "DV50", "DV5N", "DV5P", "DVCS", "DVIS", "AVDV"].any({ n => n == name }) }
+priv fn is_dv_name(name: str) -> bool { is_first_dv(name) || ["DVCP", "DVPP", "DV25", "DV50", "DV5N", "DV5P", "DVCS", "DVIS", "AVDV", "DVH1", "DV1N", "DV1P", "CDVH"].any({ n => n == name }) }
 
 priv fn is_first_dv(name: str) -> bool { ["DVSD", "DVC.", "CDVC", "SL25"].any({ n => n == name }) }
 
 /// A tape never has points that are as wide as high, but many files do not tell this. The frame tells it.
 priv fn learn_tape(mut media: remux.Media, track: u64) needs { remux.Source } fails { remux.Error } {
     let t = media.tracks[track].clone()
-    if t.display_width != 0u32 && (t.display_width != t.width || t.display_height != t.height) { return }
+    let told = t.display_width != 0u32 && (t.display_width != t.width || t.display_height != t.height)
     let packets = media.packets_of([track])?
     let .Some(p) = packets.next(media)? else { return }
     let .Some(h) = dv.read_head(p.data) else { return }
+    if h.lines > 0 {
+        // The entry of a large picture often has the size on the screen.
+        media.tracks[track].width = h.width().to_u32()
+        media.tracks[track].height = h.height().to_u32()
+        media.tracks[track].display_width = (h.lines * 16 / 9).to_u32()
+        media.tracks[track].display_height = h.lines.to_u32()
+        if t.color.is_none() { media.tracks[track].color = .Some(USUAL) }
+        return
+    }
+    if told { return }
     let (across, down) = h.shape()
     media.tracks[track].display_width = (t.width.to_u64() * across / down).to_u32()
     media.tracks[track].display_height = t.height
@@ -38,7 +48,7 @@ priv fn dv_entry(h: dv.Head, name: str) -> Vec<u8> {
 /// Reads the description of the sound of a frame. Only coarse sound leaves space for a second pair in a small frame.
 priv fn dv_sound_head(d: [u8], f: DvFacts) -> Option<dv.SoundHead> {
     let s = dv.read_sound_head(d, f.head.slow)?
-    if f.pair == 0 || f.head.channels == 2 || s.coarse { .Some(s) } else { .None }
+    if f.pair == 0 || f.head.channels > 1 || s.coarse { .Some(s) } else { .None }
 }
 
 /// The samples of a frame in a track with `rate`. A tape can have recordings with different rates.
@@ -78,10 +88,17 @@ priv fn dv_facts(t: remux.Track) -> Option<DvFacts> {
     .Some(DvFacts { head: dv.Head { slow: d[0] == 1, channels: d[1].to_u64(), ..head }, pair: d[2].to_u64() })
 }
 
-/// Makes a track for each pair of channels that has sound. `step` is the length of a frame, and `clock` counts it.
-priv fn dv_sounds(frames: [AviChunk], h: dv.Head, start: i64, step: i64, clock: i64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+/// Makes a track for each pair of channels that has sound. `length` is the time of a picture, and `clock` counts it.
+priv fn dv_sounds(pictures: [AviChunk], picture: dv.Head, start: i64, length: i64, clock: i64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
     let out: Vec<Strip> = []
-    for pair in 0..2u64 {
+    let h = picture.for_sound()
+    let together = h.size() / picture.size()
+    let step = length * together.to_i64()
+    // Pictures that share their sound are neighbours in the file. If not, the sound is lost.
+    let frames: Vec<AviChunk> = if together == 1 { pictures.to_vec() } else {
+        [AviChunk { at: pictures[n * 2].at, size: if pictures[n * 2].at + picture.size() == pictures[n * 2 + 1].at { h.size() } else { 0 }, key: true } for n in 0..pictures.len() / 2]
+    }
+    for pair in 0..std.num.max(h.channels, 2) {
         let heads: Vec<Option<dv.SoundHead>> = Vec.with_capacity(frames.len())
         let rate: u64 = 0
         for c in frames {
@@ -133,12 +150,15 @@ priv fn dv_tracks(frames: [AviChunk], h: dv.Head, name: str, start: i64, step: i
 
 /// The place of the first frame in a file with only DV. A copy of a tape can start in the middle of a frame.
 priv fn dv_start(mut t: Tape) -> Option<u64> needs { remux.Source } fails { BadMedia } {
-    let d = t.bytes(0, std.num.min(t.size, 288_000 + dv.HEAD_SIZE))?
+    let d = t.bytes(0, std.num.min(t.size, 576_000 + dv.HEAD_SIZE))?
     for n in 0..d.len() / 80 {
         let at = n * 80
         if at + dv.HEAD_SIZE > d.len() { break }
         // The first block of a frame has the number zero.
-        if d[at] >> 5 == 0 && d[at + 1] >> 4 == 0 && d[at + 80] >> 5 == 1 && dv.read_head(d[at..at + dv.HEAD_SIZE]).is_some() { return .Some(at) }
+        if d[at] >> 5 == 0 && d[at + 1] >> 4 == 0 && d[at + 80] >> 5 == 1 && dv.read_head(d[at..at + dv.HEAD_SIZE]) is .Some(h) {
+            // The later parts of a large frame start in the same way.
+            if h.channels == 1 || d[at + 1] & 12 == 4 { return .Some(at) }
+        }
     }
     .None
 }

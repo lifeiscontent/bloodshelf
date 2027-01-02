@@ -3,6 +3,9 @@ namespace dv
 /// Five macroblocks of a test picture with noise, which have more data than space. Some blocks use the space of others.
 priv const GROUP_BYTES: str = "Bk+r809y8wXUWih6HEDiUixgcIYWoYU0MmJF1I0oq/IN26qNIOKkaYwOYjYtv+Os1rtZ9gD3+fTw3j6v8zbslJyKLcW+p/NfUi4ZQbAGESpGDxeQ/lkYmcHkGjgRLVf4WHTDBuNUFcMGGhOij4h35E0cZjVDzwWrEKKqUecXApfwmDi0WPqisFzT6zqcU4WOtrws/zKyAXE1lwbtrqXShmgBS4Fz8PBUHOonQiOPw/BYOxsxe80iAC9mN47JXVqdAchzyKkCLbuLzBxrVyqEdAPKPC60/kIb5hac/0o0M97n6uu7X1dFB7Uh7vrEUXvpIdrLTRhwxC6/80/yN2LzCedyphHRJFBpwh3DofQzG1a/ytct/rWdW4yyjXgriYB+STl/Ju7WOfdcsN+4XZK+brqmOpYHKqqHj0PHB4TU5D22MvwqqOqaQXHwxgfpMGI1RCmjqHG7ieA0RSwghaVBKydMDxzoaFLA4WoHMQ+QMkeA3GK0+Az/JzpGDSAoYP///w=="
 
+/// The same for a picture with 720 lines.
+priv const BROAD_BYTES: str = "CSSVuyTnqivXo2VAW3qW4UIcHucaHdfhfEmly6nHFCBXEKVTX5JcTpPJXL1kiNTknHw6m9GLhvHAbkYKMMxcmepaTqGq49jzHkCmqlgNDZw0vpwfjgGMTgzQalNZqCuo02YTWkUuwjUwMjBhEFLy91dIpKnEz6fXOHHDaLG3cMud0U+OxaNDAxy3sVKU8JrtOli8UUU6bBGq/g2gHE80GnUJ8BkOp9x0pQ4mlsL6GqjSKdVzsNA8BnKrU104ymHguc047N4GJpVDkJ4bcuxX8LRZVNR+tVVrV+pw2u+w8G3cOHSaZK+ECbkX3Qu58UMNVYCzV/WEq60qCwgH09vMUPYVOYEhnOXTrjf9VFQyT0MpWKyXCjw56cQNPlCLrJVoIX8JlgZepY6T01K01FfBxeKanO0J4Rc8IXuChCKXlu3UoCuNAD/yJaXb2okoCXlNQh2C5NEVQKddDUTSA1DYoaw7GgayDphJ2kIBQTi8FmxvUVDM//////9M3kHS0WD//w=="
+
 /// A frame of a PAL tape with only the marks of its parts.
 priv fn empty_frame() -> Vec<u8> {
     let out: Vec<u8> = Vec.filled(144_000, 0)
@@ -15,7 +18,8 @@ test "a group of macroblocks that share their space has the points of the pictur
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(GROUP_BYTES), .Standard)?
     for m in 0..5u64 { for n in 0..77u64 { frame[(55 + m) * 80 + 3 + n] = bytes[m * 77 + n] } }
     let decoder = Decoder.new()
-    let out = decoder.decode(frame)?
+    let made = provide { std.tasks.PoolTasks } { decoder.decode([move frame]) }
+    let .Some(out) = made[0] else { assert false; return }
     // Points on a line from the top left corner, for the light and for a colour. ffmpeg made the numbers.
     let light: [(u64, u64, [i64; 8]); 5] = [
         (336, 128, [216, 219, 209, 205, 207, 169, 176, 167]), (192, 320, [146, 144, 141, 139, 137, 143, 144, 148]),
@@ -25,6 +29,38 @@ test "a group of macroblocks that share their space has the points of the pictur
     for (x, y, want) in light { for n in 0..8u64 { assert (out[(y + n * 2) * 720 + x + n * 2].to_i64() - want[n]).abs() <= 1 } }
     for (x, y, want) in [(168u64, 64u64, [10i64, 30, 30, 146]), (240, 208, [158, 210, 164, 147])] {
         for n in 0..4u64 { assert (out[720 * 576 + (y + n * 2) * 360 + x + n * 2].to_i64() - want[n]).abs() <= 1 }
+    }
+}
+
+test "a group of a picture with 720 lines has the points of the picture" {
+    let frame: Vec<u8> = Vec.filled(240_000, 0)
+    for (at, b) in [(1u64, 4u8), (80, 0x3F), (240, 0x5F), (243, 0x60), (246, 0x18)] { frame[at] = b }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(BROAD_BYTES), .Standard)?
+    for m in 0..5u64 { for n in 0..77u64 { frame[(7 + m) * 80 + 3 + n] = bytes[m * 77 + n] } }
+    let decoder = Decoder.new()
+    let made = provide { std.tasks.PoolTasks } { decoder.decode([move frame]) }
+    let .Some(out) = made[0] else { assert false; return }
+    assert out.len() == 960 * 720 * 3 / 2
+    let light: [(u64, u64, [i64; 8]); 5] = [
+        (384, 144, [165, 171, 197, 166, 133, 171, 160, 143]), (192, 432, [141, 151, 148, 145, 109, 155, 148, 125]),
+        (576, 576, [33, 45, 27, 21, 21, 56, 53, 46]), (0, 0, [59, 23, 25, 120, 47, 122, 136, 132]),
+        (768, 288, [90, 95, 102, 105, 77, 105, 117, 126]),
+    ]
+    for (x, y, want) in light { for n in 0..8u64 { assert (out[(y + n * 2) * 960 + x + n * 2].to_i64() - want[n]).abs() <= 1 } }
+    for n in 0..4u64 { assert (out[960 * 720 + (72 + n) * 480 + 192 + n * 2].to_i64() - [93i64, 136, 106, 121][n]).abs() <= 1 }
+}
+
+test "a part that the tape lost stays as in the picture before" {
+    let good = empty_frame()
+    // The mean of the first light block of the macroblock at the left top corner of the picture.
+    good[10 * 80 + 4] = 0x40
+    let bad = empty_frame()
+    bad[10 * 80 + 3] = 0x70
+    let decoder = Decoder.new()
+    let made = provide { std.tasks.PoolTasks } { decoder.decode([move good, move bad, empty_frame()]) }
+    for (n, want) in [(0u64, 191u8), (1, 191), (2, 127)] {
+        let .Some(p) = made[n] else { assert false; return }
+        assert p[5 * 720 + 5] == want
     }
 }
 

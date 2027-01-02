@@ -1,0 +1,118 @@
+/// DVCPRO HD: DV with 1080 or 720 lines. See SMPTE ST 370.
+///
+/// The bits are as in the small kind. A macroblock has eight blocks, and the picture is divided in a different way.
+namespace dv
+
+/// Where the eight blocks start in a macroblock, in bits, and where the last one ends.
+const BROAD_ENDS: [u64; 9] = [0, 80, 160, 240, 320, 400, 480, 544, 608]
+
+/// The first scale of the tables for these pictures.
+const BROAD_SCALES: u64 = 8192
+
+/// The tables of 1080 lines come first. Each size has one for the light and one for the colour.
+fn add_broad_scales(mut scales: Vec<f32>) {
+    for kind in 0..4u64 {
+        for class in 0..4u64 {
+            for q in 0..16u64 {
+                for n in 0..64u64 { scales.push(0.0) }
+                for at in 0..64u64 {
+                    // A weight of 32 does not change a number.
+                    let weight = match kind { 0 => LIGHT_1080[at], 1 => COLOUR_1080[at], 2 => LIGHT_720[at], _ => COLOUR_720[at] }
+                    scales[BROAD_SCALES + ((kind * 4 + class) * 16 + q) * 64 + ORDER[at] - 1] = (BROAD_STEPS[q] * (1i64 << class.to_i64()) * weight).to_f32() / 32.0
+                }
+            }
+        }
+    }
+}
+
+/// The left top point of a macroblock. A `flat` one has the width of four blocks and the height of one.
+@derive(Copy, Eq, Show)
+struct Spot { x: u64, y: u64, flat: bool }
+
+/// The place of macroblock `k` of a super block. `quarter` is one of the four parts of the data.
+fn broad_spot(h: Head, quarter: u64, down: u64, across: u64, k: u64) -> Spot {
+    if h.lines == 720 {
+        let n = down * 27 + k
+        return Spot { x: ((across * 2 + quarter % 2) * 6 + n % 6) * 16, y: n / 6 * 16, flat: false }
+    }
+    if down == 11 {
+        // The edges of the slow kind: the first row, and then the last eight lines.
+        let n = across * 27 + k
+        return if n < 90 { Spot { x: n * 16, y: 0, flat: false } } else { Spot { x: (n - 90) * 32, y: 1072, flat: true } }
+    }
+    let (column, row) = ((across * 2 + quarter % 2) * 9 + k % 9, (down * 3 + k / 9) * 2 + quarter / 2)
+    if h.slow { return Spot { x: column * 16, y: row * 16 + 16, flat: false } }
+    if column < 80 { return Spot { x: column * 16, y: row * 16 + 64, flat: false } }
+    // The right edge has the rows that are above and below the others.
+    let side = column - 80
+    if row < 32 { Spot { x: (row / 4 * 10 + side) * 16, y: row % 4 * 16, flat: false } }
+    else if row < 56 { Spot { x: ((row - 32) / 3 * 10 + side) * 16, y: ((row - 32) % 3 + 64) * 16, flat: false } }
+    else { Spot { x: ((row - 56) * 10 + side) * 32, y: 1072, flat: true } }
+}
+
+/// The super block and the macroblock of a group: the number of the row without the part of `GROUP`, and the place in
+/// the super block.
+fn broad_group(h: Head, quarter: u64, n: u64) -> (u64, u64) {
+    if h.slow && h.lines == 1080 { (quarter * 4 + n % 11, n / 11) } else { (quarter * 4 + n / 135 + n % 5 * 2, n % 135 / 5) }
+}
+
+/// Decodes all the groups of a frame.
+fn Work.read_broad(mut w: Work, d: Decoder, h: Head, data: [u8]) {
+    let sequences: u64 = if h.slow { 12 } else { 10 }
+    let rows: u64 = if h.slow && h.lines == 1080 { 11 } else { 10 }
+    for channel in 0..h.channels {
+        // A frame with 720 lines has one half of the four parts.
+        let quarter = if h.lines == 720 && data[1] & 4 == 0 { channel + 2 } else { channel }
+        for n in 0..sequences * 27 {
+            let is_edge = n >= rows * 27
+            if is_edge && (h.lines == 720 || quarter > 0) { break }
+            let at = (channel * sequences + n / 27) * 12_000 + (7 + n % 27 * 5 + n % 27 / 3) * 80
+            w.read_broad_group(d, h, data, at)
+            let (first, k) = broad_group(h, quarter, n)
+            for m in 0..5u64 {
+                let head = at + m * 80 + 3
+                let spot = if is_edge { broad_spot(h, 0, 11, m, n % 27) } else { let (across, down) = GROUP[m]; broad_spot(h, quarter, (first + down) % rows, across, k) }
+                if data[head] >> 4 & 7 == 7 { w.holes.push(Hole { x: spot.x, y: spot.y, wide: if spot.flat { 32 } else { 16 }, high: if spot.flat { 8 } else { 16 } }); continue }
+                // The first block tells if the lines of the two moments are apart.
+                w.put_broad(d, m * 8, spot, data[head + 2] >> 6 & 1 == 1)
+            }
+        }
+    }
+}
+
+fn Work.read_broad_group(mut w: Work, d: Decoder, h: Head, data: [u8], at: u64) {
+    for n in 0..40 * 64u64 { w.numbers[n] = 0.0 }
+    w.far.clear()
+    let table: u64 = if h.lines == 720 { 2 } else { 0 }
+    for m in 0..5u64 {
+        let base = (at + m * 80 + 4) * 8
+        let q = (data[at + m * 80 + 3] & 15).to_u64()
+        w.near.clear()
+        for n in 0..8u64 {
+            let (start, end) = (base + BROAD_ENDS[n], base + BROAD_ENDS[n + 1])
+            let head = data[start >> 3].to_i64() << 8 | data[(start >> 3) + 1].to_i64()
+            let (mean, class) = (head >> 7, (head >> 4 & 3).to_u64())
+            let kind = if n < 4 { table } else { table + 1 }
+            w.blocks[m * 8 + n] = Block { next: 1, held: 0, count: 0, scale: BROAD_SCALES + ((kind * 4 + class) * 16 + q) * 64, laced: false, done: false, rows: 1 }
+            w.numbers[(m * 8 + n) * 64] = (if mean >= 256 { mean - 512 } else { mean }).to_f32() * 4.0
+            let used = w.run(d, m * 8 + n, data, start + 12, end)
+            if w.blocks[m * 8 + n].done { w.near.add(data, used, end) }
+        }
+        w.share_near(d, m * 8, 8)
+    }
+    w.share_far(d, 40)
+}
+
+fn Work.put_broad(mut w: Work, d: Decoder, first: u64, s: Spot, laced: bool) {
+    let (wide, half) = (w.width, w.width / 2)
+    let (light, colour) = (s.y * wide + s.x, s.y * half + s.x / 2)
+    if s.flat {
+        for k in 0..4u64 { w.put_block(d, first + k, 0, light + k * 8, wide) }
+        for k in 0..4u64 { w.put_block(d, first + 4 + k, 2 - k / 2, colour + k % 2 * 8, half) }
+        return
+    }
+    // The lower blocks start one line below the upper ones when each has the lines of one moment.
+    let (below, step): (u64, u64) = if laced { (1, 2) } else { (8, 1) }
+    for k in 0..4u64 { w.put_block(d, first + k, 0, light + k / 2 * below * wide + k % 2 * 8, wide * step) }
+    for k in 0..4u64 { w.put_block(d, first + 4 + k, 2 - k / 2, colour + k % 2 * below * half, half * step) }
+}

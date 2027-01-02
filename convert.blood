@@ -391,6 +391,11 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
             let size = (t.width.to_u64(), t.height.to_u64())
             let now = move d
             let count: u64 = 0
+            if now is .Dv(_) {
+                let some: Vec<Stored> = []
+                for s in move std.mem.take(mut c.stored) { if some.len() < 16 { some.push(move s) } else { taken.push(move s) } }
+                now = now.tape(move some, mut raw)
+            }
             for s in move std.mem.take(mut c.stored) {
                 if count >= 16 {
                     taken.push(move s)

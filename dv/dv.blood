@@ -1,36 +1,40 @@
-/// Decodes DV, the format of tape camcorders (DV, DVCAM, DVCPRO and DVCPRO50). See SMPTE 314M and IEC 61834.
+/// Decodes DV, the format of tape camcorders (DV, DVCAM, DVCPRO, DVCPRO50 and DVCPRO HD). See SMPTE 314M and IEC 61834.
 ///
 /// Each frame has the same size and needs no other frame. It has groups of five macroblocks from distant places of the
 /// picture. A group always has 385 bytes: a block that needs more bits uses the empty space of the others.
 namespace dv
 
-@derive(Show, Eq)
-pub struct Error { pub reason: str }
-
 /// The colour that is in the file: for four points of light, for two of them, or for a square of four.
 @derive(Copy, Eq, Show)
 pub enum Colour { Four, Two, Square }
 
-/// `slow` is a picture of a land with 25 frames in a second. `channels` counts the parts with 25 megabits.
+/// `slow` is a picture of a land with 25 or 50 frames in a second. `channels` counts the parts with 25 megabits.
+/// `lines` is 1080 or 720 for DVCPRO HD, and zero for the others.
 @derive(Copy, Eq, Show)
-pub struct Head { pub slow: bool, pub channels: u64, pub colour: Colour, pub wide: bool, pub laced: bool, pub top_first: bool }
+pub struct Head { pub slow: bool, pub channels: u64, pub colour: Colour, pub wide: bool, pub laced: bool, pub top_first: bool, pub lines: u64 = 0 }
 
 /// The bytes of a part with 25 megabits.
 fn part_size(slow: bool) -> u64 { if slow { 144_000 } else { 120_000 } }
 
 pub fn Head.size(h: Head) -> u64 { h.channels * part_size(h.slow) }
 
-pub fn Head.width(_: Head) -> u64 { 720 }
+pub fn Head.width(h: Head) -> u64 { match h.lines { 1080 => if h.slow { 1440 } else { 1280 }, 720 => 960, _ => 720 } }
 
-pub fn Head.height(h: Head) -> u64 { if h.slow { 576 } else { 480 } }
+pub fn Head.height(h: Head) -> u64 { if h.lines > 0 { h.lines } else if h.slow { 576 } else { 480 } }
+
+/// What the sound needs to know. Two pictures with 720 lines have their sound together.
+pub fn Head.for_sound(h: Head) -> Head { Head { channels: if h.lines == 720 { 4 } else { h.channels }, lines: 0, ..h } }
 
 /// The form of one point. The usual picture is 4:3, and a `wide` one is 16:9.
 pub fn Head.shape(h: Head) -> (u64, u64) {
-    if h.slow { if h.wide { (64, 45) } else { (16, 15) } } else if h.wide { (32, 27) } else { (8, 9) }
+    if h.lines > 0 { if h.width() == 1280 { (3, 2) } else { (4, 3) } } else if h.slow { if h.wide { (64, 45) } else { (16, 15) } } else if h.wide { (32, 27) } else { (8, 9) }
 }
 
 /// The frames in a second, as a fraction.
-pub fn Head.speed(h: Head) -> (u64, u64) { if h.slow { (25, 1) } else { (30_000, 1001) } }
+pub fn Head.speed(h: Head) -> (u64, u64) {
+    let twice: u64 = if h.lines == 720 { 2 } else { 1 }
+    if h.slow { (25 * twice, 1) } else { (30_000 * twice, 1001) }
+}
 
 /// The bytes that `read_head` needs.
 pub const HEAD_SIZE: u64 = 12_480
@@ -44,19 +48,30 @@ pub fn read_head(d: [u8], is_old: bool = false) -> Option<Head> {
         if d[block * 80] >> 5 != kind { return .None }
     }
     let h = Head { slow: d[3] & 0x80 != 0, channels: 1, colour: .Four, wide: false, laced: true, top_first: false }
+    let first: u8 = 0
     // Two packs of five bytes tell the kind of the video and how to show it.
     for pack in 0..45u64 {
         let at = (3 + pack / 15) * 80 + 3 + pack % 15 * 5
-        if d[at] == 0x60 && d[at + 3] & 0x1F == 4 && d[at + 3] != 0xFF { h.channels = 2 }
+        if d[at] == 0x60 && d[at + 3] != 0xFF {
+            match d[at + 3] & 0x1F { 4 => h.channels = 2, 0x14 | 0x15 => h.lines = 1080, 0x18 => h.lines = 720, _ => {} }
+        }
         if d[at] == 0x61 && d[at + 1] & d[at + 2] & d[at + 3] != 0xFF {
             let show = d[at + 2] & 7
             h.wide = show == 2 || show == 7
             h.laced = d[at + 3] & 0x10 != 0
             // The first field has the lower lines.
-            h.top_first = d[at + 3] & 0x40 == 0
+            first = d[at + 3] & 0x40
+            h.top_first = first == 0
         }
     }
-    h.colour = if h.channels == 2 { .Two } else if h.slow && (is_old || d[4] & 7 == 0) { .Square } else { .Four }
+    if h.lines > 0 {
+        h.channels = if h.lines == 720 { 2 } else { 4 }
+        h.wide = true
+        h.laced = h.lines == 1080
+        // Here the first field has the upper lines.
+        h.top_first = first != 0
+    }
+    h.colour = if h.channels > 1 { .Two } else if h.slow && (is_old || d[4] & 7 == 0) { .Square } else { .Four }
     .Some(h)
 }
 
@@ -100,25 +115,48 @@ fn Spare.clear(mut s: Spare) {
     s.bits = 0
 }
 
-/// A block that is not complete. `next` is the number that comes next. `held` has the first bits of a code that goes on
-/// at a different place.
+/// A block. `rows` has a bit for each row of frequencies that has numbers.
+/// `next` is the number that comes next. `held` has the first bits of a code that goes on at a different place.
 @derive(Copy)
-struct Block { next: u64, held: u64, count: u64, scale: u64, laced: bool, done: bool }
+struct Block { next: u64, held: u64, count: u64, scale: u64, laced: bool, done: bool, rows: u64 }
 
 pub struct Decoder {
     is_old: bool,
     /// For each possible start of 16 bits: the length of the code, the zeros and the level.
     sizes: Vec<u8>, zeros: Vec<u8>, levels: Vec<i16>,
     /// What one level means, for each kind of block, class, step and place in the order.
-    scales: Vec<i64>,
+    scales: Vec<f32>,
     /// The place in the block for each number of the order, for each kind of block.
     places: Vec<u64>,
-    blocks: Vec<Block>, numbers: Vec<i64>,
-    near: Spare, far: Spare,
-    /// The three planes with the colour of the file.
-    planes: Vec<Vec<u8>>, colour: Colour, height: u64,
+    /// `C(h) cos(h (2x + 1) pi / 16)` of SMPTE 314M. Each row is a frequency.
+    waves: Vec<f32>,
     /// What the last good frame was. A frame whose start the tape lost is of the same kind.
     pub last: Option<Head>,
+    /// The last picture. It fills the places where the tape had a fault.
+    before: Vec<u8>,
+}
+
+/// A part of the picture that the tape lost.
+@derive(Copy)
+struct Hole { x: u64, y: u64, wide: u64, high: u64 }
+
+/// The work for one frame.
+struct Work {
+    blocks: Vec<Block>, numbers: Vec<f32>,
+    near: Spare, far: Spare,
+    /// The three planes with the colour of the file.
+    planes: Vec<Vec<u8>>, width: u64, height: u64, colour: Colour,
+    holes: Vec<Hole>,
+}
+
+fn Work.new(h: Head) -> Work {
+    let (width, height) = (h.width(), h.height())
+    let (wide, high) = (if h.colour == .Four { width / 4 } else { width / 2 }, if h.colour == .Square { height / 2 } else { height })
+    Work {
+        blocks: Vec.filled(40, Block { next: 1, held: 0, count: 0, scale: 0, laced: false, done: true, rows: 0 }), numbers: Vec.filled(40 * 64, 0.0),
+        near: Spare { d: Vec.filled(88, 0), bits: 0 }, far: Spare { d: Vec.filled(400, 0), bits: 0 },
+        planes: [Vec.filled(width * height, 16), Vec.filled(wide * high, 128), Vec.filled(wide * high, 128)], width, height, colour: h.colour, holes: [],
+    }
 }
 
 fn c(m: f64) -> f64 { std.f64.cos(m * 3.14159265358979323846 / 16.0) }
@@ -136,9 +174,6 @@ fn weight(n: u64) -> f64 {
         _ => c(4.0) / c(1.0),
     }
 }
-
-/// The numbers of a block have this many bits after the point.
-const FINE: f64 = 64.0
 
 pub fn Decoder.new(is_old: bool = false) -> Decoder {
     let sizes: Vec<u8> = Vec.filled(65_536, 0)
@@ -161,31 +196,30 @@ pub fn Decoder.new(is_old: bool = false) -> Decoder {
         }
     }
     let places: Vec<u64> = Vec.filled(128, 0)
-    let scales: Vec<i64> = Vec.filled(2 * 4 * 16 * 64, 0)
+    let scales: Vec<f32> = Vec.filled(2 * 4 * 16 * 64, 0.0)
     for kind in 0..2u64 {
         for at in 0..64u64 {
             let order = (if kind == 0 { ORDER[at] } else { LACED_ORDER[at] }) - 1
             places[kind * 64 + order] = at
             let down = if kind == 0 { at / 8 } else { at / 8 % 4 * 2 }
-            let whole = 2.0 / (weight(at % 8) * weight(down)) * FINE
+            let whole = 2.0 / (weight(at % 8) * weight(down))
             for class in 0..4u64 {
                 for q in 0..16u64 {
                     let step = STEPS[CLASSES[class] - q][if kind == 0 { AREAS[at] } else { LACED_AREAS[at] }] * (if class == 3 { 2 } else { 1 })
-                    scales[((kind * 4 + class) * 16 + q) * 64 + order] = (whole * step.to_f64() + 0.5).to_i64()
+                    scales[((kind * 4 + class) * 16 + q) * 64 + order] = (whole * step.to_f64()).to_f32()
                 }
             }
         }
     }
-    Decoder {
-        is_old, sizes, zeros, levels, scales, places,
-        blocks: Vec.filled(30, Block { next: 1, held: 0, count: 0, scale: 0, laced: false, done: true }), numbers: Vec.filled(30 * 64, 0),
-        near: Spare { d: Vec.filled(88, 0), bits: 0 }, far: Spare { d: Vec.filled(400, 0), bits: 0 }, planes: [], colour: .Four, height: 0, last: .None,
-    }
+    add_broad_scales(mut scales)
+    let waves: Vec<f32> = Vec.with_capacity(64)
+    for v in 0..8u64 { for x in 0..8u64 { waves.push((if v == 0 { c(4.0) / 2.0 } else { c((v * (2 * x + 1)).to_f64()) / 2.0 }).to_f32()) } }
+    Decoder { is_old, sizes, zeros, levels, scales, places, waves, last: .None, before: [] }
 }
 
 /// Reads the codes of block `n` from `start` on. The result is the place after the last bit that the block used.
-fn Decoder.run(mut d: Decoder, n: u64, from: [u8], start: u64, end: u64) -> u64 {
-    let b = d.blocks[n]
+fn Work.run(mut w: Work, d: Decoder, n: u64, from: [u8], start: u64, end: u64) -> u64 {
+    let b = w.blocks[n]
     let at = start
     let kind: u64 = if b.laced { 64 } else { 0 }
     loop {
@@ -208,41 +242,55 @@ fn Decoder.run(mut d: Decoder, n: u64, from: [u8], start: u64, end: u64) -> u64 
         b.count = 0
         b.next += d.zeros[code].to_u64()
         if b.next > 63 { b.done = true; break }
-        let level = d.levels[code].to_i64()
-        if level != 0 { d.numbers[n * 64 + d.places[kind + b.next]] = level * d.scales[b.scale + b.next] }
+        let level = d.levels[code]
+        if level != 0 {
+            let place = d.places[kind + b.next]
+            w.numbers[n * 64 + place] = level.to_f32() * d.scales[b.scale + b.next]
+            b.rows = b.rows | 1 << (place >> 3)
+        }
         b.next += 1
     }
-    d.blocks[n] = b
+    w.blocks[n] = b
     at
 }
 
 /// Reads the five macroblocks of a group. `places` has the start of each one in `data`, in bytes.
-fn Decoder.read_group(mut d: Decoder, data: [u8], at: u64) {
-    for n in 0..d.numbers.len() { d.numbers[n] = 0 }
-    d.far.clear()
+fn Work.read_group(mut w: Work, d: Decoder, data: [u8], at: u64) {
+    for n in 0..30 * 64u64 { w.numbers[n] = 0.0 }
+    w.far.clear()
     for m in 0..5u64 {
         let base = (at + m * 80 + 4) * 8
         let q = (data[at + m * 80 + 3] & 15).to_u64()
-        d.near.clear()
+        w.near.clear()
         for n in 0..6u64 {
             let (start, end) = (base + AREA_ENDS[n], base + AREA_ENDS[n + 1])
             // With more colour, two of the areas have only space for the others.
-            if d.colour == .Two && (n == 1 || n == 3) { d.blocks[m * 6 + n].done = true; d.near.add(data, start + 16, end); continue }
+            if w.colour == .Two && (n == 1 || n == 3) { w.blocks[m * 6 + n].done = true; w.near.add(data, start + 16, end); continue }
             let head = data[start >> 3].to_u64() << 8 | data[(start >> 3) + 1].to_u64()
             let (mean, kind, class) = (head >> 7, head >> 6 & 1, head >> 4 & 3)
-            d.blocks[m * 6 + n] = Block { next: 1, held: 0, count: 0, scale: ((kind * 4 + class) * 16 + q) * 64, laced: kind == 1, done: false }
-            d.numbers[(m * 6 + n) * 64] = (if mean >= 256 { mean.to_i64() - 512 } else { mean.to_i64() }) * 4 * 64
-            let used = d.run(n + m * 6, data, start + 12, end)
-            if d.blocks[m * 6 + n].done { d.near.add(data, used, end) }
+            w.blocks[m * 6 + n] = Block { next: 1, held: 0, count: 0, scale: ((kind * 4 + class) * 16 + q) * 64, laced: kind == 1, done: false, rows: 1 }
+            w.numbers[(m * 6 + n) * 64] = (if mean >= 256 { mean.to_i64() - 512 } else { mean.to_i64() }).to_f32() * 4.0
+            let used = w.run(d, n + m * 6, data, start + 12, end)
+            if w.blocks[m * 6 + n].done { w.near.add(data, used, end) }
         }
-        let near = std.mem.replace(mut d.near, Spare { d: [], bits: 0 })
-        let used: u64 = 0
-        for n in m * 6..m * 6 + 6 { if !d.blocks[n].done && used < near.bits { used = d.run(n, near.d, used, near.bits) } }
-        d.far.add(near.d, used, near.bits)
-        d.near = move near
+        w.share_near(d, m * 6, 6)
     }
-    let far = std.mem.replace(mut d.far, Spare { d: [], bits: 0 })
+    w.share_far(d, 30)
+}
+
+/// Gives the empty space of a macroblock to its blocks that need more.
+fn Work.share_near(mut w: Work, d: Decoder, first: u64, count: u64) {
+    let near = std.mem.replace(mut w.near, Spare { d: [], bits: 0 })
     let used: u64 = 0
-    for n in 0..30u64 { if !d.blocks[n].done && used < far.bits { used = d.run(n, far.d, used, far.bits) } }
-    d.far = move far
+    for n in first..first + count { if !w.blocks[n].done && used < near.bits { used = w.run(d, n, near.d, used, near.bits) } }
+    w.far.add(near.d, used, near.bits)
+    w.near = move near
+}
+
+/// Gives the space that stays to all the blocks of a group.
+fn Work.share_far(mut w: Work, d: Decoder, count: u64) {
+    let far = std.mem.replace(mut w.far, Spare { d: [], bits: 0 })
+    let used: u64 = 0
+    for n in 0..count { if !w.blocks[n].done && used < far.bits { used = w.run(d, n, far.d, used, far.bits) } }
+    w.far = move far
 }
