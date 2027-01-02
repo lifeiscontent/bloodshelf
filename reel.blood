@@ -317,7 +317,7 @@ pub fn needs_reel(name: str) -> bool {
     REELS.any({ end => n.ends_with(end) })
 }
 
-priv const REELS: [str; 17] = [".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
+priv const REELS: [str; 19] = [".dv", ".dif", ".flv", ".avi", ".divx", ".wmv", ".asf", ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp", ".mpg", ".mpeg", ".mpe", ".m2p", ".vob", ".mod"]
 
 /// The first bytes tell the format. The ending of the name is often wrong.
 priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
@@ -341,6 +341,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
     if four(d, 0) == "FORM" { return index_aiff(mut t)? }
     if d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0xBA { return index_program(mut t)? }
     if packet_size_of(t.bytes(0, std.num.min(t.size, 4096))?).is_none() {
+        if dv_start(mut t)? is .Some(at) { return index_dv(mut t, at)? }
         if stream_kind(mut t, past)? is .Some(kind) { return index_stream(mut t, past, kind)? }
         // A part of a disc can start in the middle of a pack.
         let d = t.bytes(0, std.num.min(t.size, 262_144))?

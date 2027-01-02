@@ -1,0 +1,44 @@
+namespace dv
+
+/// Five macroblocks of a test picture with noise, which have more data than space. Some blocks use the space of others.
+priv const GROUP_BYTES: str = "Bk+r809y8wXUWih6HEDiUixgcIYWoYU0MmJF1I0oq/IN26qNIOKkaYwOYjYtv+Os1rtZ9gD3+fTw3j6v8zbslJyKLcW+p/NfUi4ZQbAGESpGDxeQ/lkYmcHkGjgRLVf4WHTDBuNUFcMGGhOij4h35E0cZjVDzwWrEKKqUecXApfwmDi0WPqisFzT6zqcU4WOtrws/zKyAXE1lwbtrqXShmgBS4Fz8PBUHOonQiOPw/BYOxsxe80iAC9mN47JXVqdAchzyKkCLbuLzBxrVyqEdAPKPC60/kIb5hac/0o0M97n6uu7X1dFB7Uh7vrEUXvpIdrLTRhwxC6/80/yN2LzCedyphHRJFBpwh3DofQzG1a/ytct/rWdW4yyjXgriYB+STl/Ju7WOfdcsN+4XZK+brqmOpYHKqqHj0PHB4TU5D22MvwqqOqaQXHwxgfpMGI1RCmjqHG7ieA0RSwghaVBKydMDxzoaFLA4WoHMQ+QMkeA3GK0+Az/JzpGDSAoYP///w=="
+
+/// A frame of a PAL tape with only the marks of its parts.
+priv fn empty_frame() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(144_000, 0)
+    for (at, b) in [(80u64, 0x3Fu8), (240, 0x5F), (3, 0x80)] { out[at] = b }
+    out
+}
+
+test "a group of macroblocks that share their space has the points of the picture" {
+    let frame = empty_frame()
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(GROUP_BYTES), .Standard)?
+    for m in 0..5u64 { for n in 0..77u64 { frame[(55 + m) * 80 + 3 + n] = bytes[m * 77 + n] } }
+    let decoder = Decoder.new()
+    let out = decoder.decode(frame)?
+    // Points on a line from the top left corner, for the light and for a colour. ffmpeg made the numbers.
+    let light: [(u64, u64, [i64; 8]); 5] = [
+        (336, 128, [216, 219, 209, 205, 207, 169, 176, 167]), (192, 320, [146, 144, 141, 139, 137, 143, 144, 148]),
+        (480, 416, [137, 101, 105, 105, 121, 149, 122, 120]), (48, 32, [43, 47, 34, 76, 71, 88, 77, 86]),
+        (624, 224, [171, 171, 173, 168, 170, 171, 177, 171]),
+    ]
+    for (x, y, want) in light { for n in 0..8u64 { assert (out[(y + n * 2) * 720 + x + n * 2].to_i64() - want[n]).abs() <= 1 } }
+    for (x, y, want) in [(168u64, 64u64, [10i64, 30, 30, 146]), (240, 208, [158, 210, 164, 147])] {
+        for n in 0..4u64 { assert (out[720 * 576 + (y + n * 2) * 360 + x + n * 2].to_i64() - want[n]).abs() <= 1 }
+    }
+}
+
+test "the sound of a frame comes from its parts in the correct order" {
+    let frame = empty_frame()
+    let .Some(h) = read_head(frame) else { assert false; return }
+    for pair in 0..2u64 { let at = sound_place(h, pair); frame[at] = 0x50; frame[at + 1] = 0xC0 | 24 }
+    // The samples 0, 1 and 54 of the left side, and the sample 0 of the right side.
+    for (place, high) in [(6u64 * 80 + 8, 0x10u8), (2 * 12_000 + (6 + 3 * 16) * 80 + 8, 0x20), (6 * 80 + 10, 0x30), (6 * 12_000 + 6 * 80 + 8, 0x40)] { frame[place] = high }
+    let .Some((s, all)) = sound(frame, h, 0) else { assert false; return }
+    assert s == SoundHead { rate: 48_000, count: 1920, coarse: false, is_single: false }
+    assert all.len() == 3840
+    assert all[0] == 0.125 && all[1] == 0.5 && all[2] == 0.25 && all[108] == 0.375
+    assert sound(frame, h, 1).is_none()
+    // Quiet coarse samples are exact, and the loudest one is almost the loudest of 16 bits.
+    assert [from_12(5), from_12(0xFFF), from_12(0x7FF), from_12(0x801)] == [5, -1, 32_704, -32_641]
+}

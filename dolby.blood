@@ -187,6 +187,7 @@ priv fn unit_prefix(t: remux.Track) -> u64 { if t.codec_private.len() > 21 { (t.
 /// Some files have the sets only there, and then a player can show the film only from its start.
 priv fn learn_pictures(mut media: remux.Media, track: u64) needs { remux.Source } fails { remux.Error } {
     let t = media.tracks[track].clone()
+    if picture_codec(t) is .Some(.Dv) { learn_tape(mut media, track)?; return }
     let c = t.codec_private
     if !(t.codec is .Hevc) || c.len() < 23 { return }
     let alone = hevc_sets(c).is_empty()

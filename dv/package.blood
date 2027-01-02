@@ -1,0 +1,2 @@
+/// Decodes the pictures and the sound of DV, the format of tape camcorders. It knows nothing about the server.
+Package { name: "dv", deps: [] }

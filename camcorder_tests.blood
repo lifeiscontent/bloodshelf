@@ -1,0 +1,30 @@
+namespace bloodshelf
+
+test "a tape without a container becomes a film with pictures and sound" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // Three frames of 625 lines. The second one has no sound. The file starts in the middle of a different frame.
+        let file: Vec<u8> = Vec.filled(4000, 0xFF)
+        for f in 0..3u64 {
+            let frame: Vec<u8> = Vec.filled(144_000, 0)
+            for (at, b) in [(80u64, 0x3Fu8), (240, 0x5F), (3, 0x80), (243, 0x61), (245, 2)] { frame[at] = b }
+            // 1910 samples of each side, and the first one has half of the full level.
+            if f != 1 { for (at, b) in [(4323u64, 0x50u8), (4324, 0xC0 | 14), (488, 0x40), (72_488, 0xC0)] { frame[at] = b } }
+            if f != 1 { frame[6 * 12_000 + 4323] = 0x50 }
+            file.push_bytes(frame)
+        }
+        std.sys.Fs.write("/v/a.dv", file)?
+        provide { Film("/v/a.dv") } {
+            let media = remux.open()?
+            assert media.tracks.len() == 2
+            let t = media.tracks[0]
+            assert picture_codec_name(t) == "dv"
+            assert (t.width, t.height, t.display_width) == (720u32, 576u32, 1024u32)
+            let d = decode_sound(remux.open()?, 1, 0, 48_000, 0, 5740)?
+            assert le(d, 0, 2) + 8 >> 4 == 0x400 && le(d, 2, 2) + 8 >> 4 == 0xC00
+            // The silent frame has the usual length.
+            assert le(d, (1910 + 1920) * 4, 2) + 8 >> 4 == 0x400
+        }
+    }
+}

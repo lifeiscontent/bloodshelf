@@ -78,7 +78,8 @@ priv fn read_avi_lists(mut t: Tape, from: u64, to: u64, mut out: Avi) needs { re
 priv fn avi_stream_of(d: [u8], at: u64) -> Option<u64> {
     if d[at] < '0' || d[at] > '9' || d[at + 1] < '0' || d[at + 1] > '9' { return .None }
     let (a, b) = (d[at + 2] | 32, d[at + 3] | 32)
-    if !(a == 'd' && (b == 'c' || b == 'b') || a == 'w' && b == 'b') { return .None }
+    // `__` has both the pictures and the sound of a tape.
+    if !(a == 'd' && (b == 'c' || b == 'b') || a == 'w' && b == 'b' || d[at + 2] == '_' && d[at + 3] == '_') { return .None }
     .Some((d[at] - '0').to_u64() * 10 + (d[at + 1] - '0').to_u64())
 }
 
@@ -162,6 +163,7 @@ priv fn avi_picture_codec(name: str) -> str {
         "WMV3" => "wmv3",
         "WVC1" | "WMVA" => "vc1",
         "H264" | "X264" | "AVC1" | "DAVC" | "VSSH" => "avc",
+        _ if is_dv_name(name) => "dv",
         "MJPG" | "AVRN" | "JPEG" | "LJPG" | "DMB1" | "MJPA" => "mjpeg",
         _ => "",
     }
@@ -182,13 +184,15 @@ priv fn avi_pictures(mut t: Tape, s: AviStream) -> Strip needs { remux.Source } 
     if codec == "avc" { return avi_avc(mut t, s)? }
     check_old(codec, s.format[40..])?
     let entry = old_picture_entry(codec, name, s.format[40..], width, height)
+    // An AVI file does not tell the form of the picture, but each frame of a tape does.
+    if codec == "dv" && first_dv(mut t, s.chunks, name)? is .Some(h) { entry = dv_entry(h, name) }
     let strip = Strip { is_video: true, entry, rate: s.rate.to_i64(), width, height, last: s.scale.to_i64() }
     let time = s.start.to_i64() * s.scale.to_i64()
     for c in s.chunks {
         // An empty chunk keeps the picture before it on the screen.
         if c.size > 0 {
             strip.runs.push(Run { from: strip.size, at: c.at })
-            strip.clips.push(Clip { from: strip.size, size: c.size, at: time, key: c.key || codec == "mjpeg" })
+            strip.clips.push(Clip { from: strip.size, size: c.size, at: time, key: c.key || codec == "mjpeg" || codec == "dv" })
             strip.size += c.size
         }
         time += s.scale.to_i64()
@@ -335,6 +339,7 @@ priv fn index_avi(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { BadM
     }
     let out: Vec<Strip> = []
     for s in avi.streams {
+        if s.kind == "IAVS" && out.is_empty() { out = avi_tape(mut t, s)? }
         if s.kind == "VIDS" && out.is_empty() { out.push(avi_pictures(mut t, s)?) }
     }
     for s in avi.streams {

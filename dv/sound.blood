@@ -1,0 +1,78 @@
+namespace dv
+
+/// What a frame tells about its sound. `count` is the samples of each channel in this frame. `coarse` sound has 12 bits,
+/// and a tape can then have two pairs of channels.
+@derive(Copy, Eq, Show)
+pub struct SoundHead { pub rate: u64, pub count: u64, pub coarse: bool, pub is_single: bool }
+
+/// The bytes of the description of the sound.
+pub const SOUND_HEAD_SIZE: u64 = 5
+
+/// Where the description of a pair of channels is in a frame. The second pair of coarse sound is in the second half of
+/// the frame, and the one of a picture with two parts is in the second part.
+pub fn sound_place(h: Head, pair: u64) -> u64 {
+    if pair == 0 { return 80 * (6 + 48) + 3 }
+    if h.channels == 2 { return part_size(h.slow) + 80 * (6 + 48) + 3 }
+    // The sequences at odd places have the description in the first block.
+    if h.slow { 12_000 * 6 + 80 * (6 + 48) + 3 } else { 12_000 * 5 + 80 * 6 + 3 }
+}
+
+/// Reads the description of the sound. SMPTE 314M, 4.6.2.3.1. The result is `None` when the frame has no such sound.
+pub fn read_sound_head(d: [u8], slow: bool) -> Option<SoundHead> {
+    if d.len() < SOUND_HEAD_SIZE || d[0] != 0x50 || d[2] & 15 == 15 { return .None }
+    let (rate, least): (u64, u64) = match d[4] >> 3 & 7 {
+        0 => (48_000, if slow { 1896 } else { 1580 }),
+        1 => (44_100, if slow { 1742 } else { 1452 }),
+        2 => (32_000, if slow { 1264 } else { 1053 }),
+        _ => return .None,
+    }
+    let bits = d[4] & 7
+    if bits > 1 { return .None }
+    .Some(SoundHead { rate, count: least + (d[1] & 0x3F).to_u64(), coarse: bits == 1, is_single: false })
+}
+
+/// Makes 16 bits from the 12 bits of coarse sound. Loud samples have larger steps. IEC 61834-2.
+fn from_12(d: u64) -> i64 {
+    let v = d.to_i64()
+    let step = v >> 8
+    if step < 2 { return v }
+    if step < 8 { return (v - 256 * (step - 1)) << (step - 1) }
+    let low = v - 4096
+    if step > 13 { return low }
+    ((low + 256 * (14 - step) + 1) << (14 - step)) - 1
+}
+
+/// Gives the sound of one frame: the two channels of a pair, sample after sample.
+pub fn sound(frame: [u8], h: Head, pair: u64) -> Option<(SoundHead, Vec<f32>)> {
+    if frame.len() < h.size() || pair > 1 { return .None }
+    let at = sound_place(h, pair)
+    let s = read_sound_head(frame[at..at + SOUND_HEAD_SIZE], h.slow)?
+    let half: u64 = if h.slow { 6 } else { 5 }
+    let first = if h.channels == 2 { pair * half * 2 } else if s.coarse { pair * half } else { 0 }
+    if pair == 1 && h.channels == 1 && !s.coarse { return .None }
+    // The second channel can be empty.
+    let other = if h.channels == 1 && pair == 0 { let p = sound_place(h, 1); read_sound_head(frame[p..p + SOUND_HEAD_SIZE], h.slow).is_none() } else { false }
+    let single = other && !s.coarse
+    let (wide, parts) = (if s.coarse { 3u64 } else { 2u64 }, half * 9)
+    let count = std.num.min(s.count, parts * (72 / wide))
+    let out: Vec<f32> = Vec.with_capacity(count * 2)
+    let before: [i64; 2] = [0, 0]
+    for n in 0..count {
+        let sequence = (n / 3 + n % 3 * 2) % half
+        let place = (first + sequence) * 12_000 + (6 + (n % 3 * 3 + n % parts / (half * 3)) * 16) * 80 + 8 + n / parts * wide
+        for side in 0..2u64 {
+            let value: Option<i64> = if s.coarse {
+                let word = if side == 0 { frame[place].to_u64() << 4 | frame[place + 2].to_u64() >> 4 } else { frame[place + 1].to_u64() << 4 | (frame[place + 2] & 15).to_u64() }
+                if word == 0x800 { .None } else { .Some(from_12(word)) }
+            } else {
+                let p = if side == 1 && !single { place + half * 12_000 } else { place }
+                let word = frame[p].to_i64() << 8 | frame[p + 1].to_i64()
+                if word == 0x8000 { .None } else { .Some(if word > 0x8000 { word - 0x10000 } else { word }) }
+            }
+            // A special number means that the tape had a fault. The sample before goes on.
+            before[side] = value ?? before[side]
+            out.push((before[side].to_f64() / 32768.0).to_f32())
+        }
+    }
+    .Some((SoundHead { is_single: single, ..s }, out))
+}

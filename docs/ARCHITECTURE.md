@@ -32,7 +32,7 @@ All parts are packages of one Blood workspace.
 | `bloodshelf_cast` | `cast/` | The line to a Chromecast |
 | `bloodshelf_away` | `away/` | The connection between two homes |
 | `demo` | `demo/` | The invented library of `--demo` |
-| `dts`, `truehd`, `wma`, `wmv`, `vp6`, `wavpack`, `ape`, `tta`, `dsd`, `mpc`, `shn`, `subpics` | the same names | One decoder each. They know nothing about the server |
+| `dts`, `truehd`, `wma`, `wmv`, `vp6`, `dv`, `wavpack`, `ape`, `tta`, `dsd`, `mpc`, `shn`, `subpics` | the same names | One decoder each. They know nothing about the server |
 
 Other decoders and the encoders come from [bloodmpeg](https://github.com/HarjjotSinghh/bloodmpeg). The MKV and MP4 containers come from [remux.blood](https://github.com/8bury/remux.blood).
 

@@ -1,0 +1,149 @@
+/// Reads the files of tape camcorders: DV alone (`.dv`), and DV in AVI, MOV and MKV files.
+///
+/// Each frame of a tape has pictures and sound. A file often has the frames only once. Then the track of the pictures
+/// and the track of the sound have the same bytes.
+namespace bloodshelf
+
+/// The names of DV in AVI and MOV files. The ones of the first row always have the first version of DV.
+priv fn is_dv_name(name: str) -> bool { is_first_dv(name) || ["DVCP", "DVPP", "DV25", "DV50", "DV5N", "DV5P", "DVCS", "DVIS", "AVDV"].any({ n => n == name }) }
+
+priv fn is_first_dv(name: str) -> bool { ["DVSD", "DVC.", "CDVC", "SL25"].any({ n => n == name }) }
+
+/// A tape never has points that are as wide as high, but many files do not tell this. The frame tells it.
+priv fn learn_tape(mut media: remux.Media, track: u64) needs { remux.Source } fails { remux.Error } {
+    let t = media.tracks[track].clone()
+    if t.display_width != 0u32 && (t.display_width != t.width || t.display_height != t.height) { return }
+    let packets = media.packets_of([track])?
+    let .Some(p) = packets.next(media)? else { return }
+    let .Some(h) = dv.read_head(p.data) else { return }
+    let (across, down) = h.shape()
+    media.tracks[track].display_width = (t.width.to_u64() * across / down).to_u32()
+    media.tracks[track].display_height = t.height
+}
+
+/// Finds the first frame whose start is not damaged. `frames` has the places of the frames.
+priv fn first_dv(mut t: Tape, frames: [AviChunk], name: str) -> Option<dv.Head> needs { remux.Source } fails { BadMedia } {
+    for n in 0..std.num.min(frames.len(), 250) {
+        if frames[n].size < dv.HEAD_SIZE { continue }
+        if dv.read_head(t.bytes(frames[n].at, dv.HEAD_SIZE)?, is_first_dv(name)) is .Some(h) { return .Some(h) }
+    }
+    .None
+}
+
+priv fn dv_entry(h: dv.Head, name: str) -> Vec<u8> {
+    let (across, down) = h.shape()
+    old_picture_entry("dv", name, [], h.width(), h.height(), [shape_box(across, down)])
+}
+
+/// Reads the description of the sound of a frame. Only coarse sound leaves space for a second pair in a small frame.
+priv fn dv_sound_head(d: [u8], f: DvFacts) -> Option<dv.SoundHead> {
+    let s = dv.read_sound_head(d, f.head.slow)?
+    if f.pair == 0 || f.head.channels == 2 || s.coarse { .Some(s) } else { .None }
+}
+
+/// The samples of a frame in a track with `rate`. A tape can have recordings with different rates.
+priv fn dv_samples(s: Option<dv.SoundHead>, slow: bool, rate: u64) -> u64 {
+    let .Some(x) = s else { return if slow { rate / 25 } else { (rate * 1001 + 15_000) / 30_000 } }
+    if x.rate == rate { x.count } else { (x.count * rate + x.rate / 2) / x.rate }
+}
+
+/// The sound of a frame, for a track with `rate`. A frame without sound is silent.
+priv fn dv_sound(d: [u8], f: DvFacts, rate: u64) -> Vec<f32> {
+    let .Some((s, sound)) = dv.sound(d, f.head, f.pair) else { return Vec.filled(dv_samples(.None, f.head.slow, rate) * 2, 0.0) }
+    let (have, want) = (sound.len() / 2, dv_samples(.Some(s), f.head.slow, rate))
+    if have == want || have == 0 { return sound }
+    let out: Vec<f32> = Vec.with_capacity(want * 2)
+    for n in 0..want {
+        let place = n.to_f64() * have.to_f64() / want.to_f64()
+        let at = place.to_u64()
+        let part = (place - at.to_f64()).to_f32()
+        for side in 0..2u64 {
+            let (a, b) = (sound[at * 2 + side], sound[std.num.min(at + 1, have - 1) * 2 + side])
+            out.push(a + (b - a) * part)
+        }
+    }
+    out
+}
+
+/// What the decoder of the sound needs: the kind of the frames, and the pair of channels.
+@derive(Copy)
+priv struct DvFacts { head: dv.Head, pair: u64 }
+
+priv fn dv_facts(t: remux.Track) -> Option<DvFacts> {
+    let d = packed_facts(t)
+    if t.codec_id != "dvau" || d.len() < 3 { return .None }
+    .Some(DvFacts { head: dv.Head { slow: d[0] == 1, channels: d[1].to_u64(), colour: .Four, wide: false, laced: true, top_first: false }, pair: d[2].to_u64() })
+}
+
+/// Makes a track for each pair of channels that has sound. `step` is the length of a frame, and `clock` counts it.
+priv fn dv_sounds(frames: [AviChunk], h: dv.Head, start: i64, step: i64, clock: i64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let out: Vec<Strip> = []
+    for pair in 0..2u64 {
+        let heads: Vec<Option<dv.SoundHead>> = Vec.with_capacity(frames.len())
+        let rate: u64 = 0
+        for c in frames {
+            // This reads only some bytes of each frame, because a tape can have 13 GB for each hour.
+            if c.size < h.size() { heads.push(.None); continue }
+            let s = dv_sound_head(remux.Source.read(c.at + dv.sound_place(h, pair), dv.SOUND_HEAD_SIZE) catch { e => fail BadMedia { reason: "$NO_READ: ${e.message}" } }, DvFacts { head: h, pair })
+            if s is .Some(x) { rate = std.num.max(rate, x.rate) }
+            heads.push(s)
+        }
+        if rate == 0 { continue }
+        let facts: Vec<u8> = [if h.slow { 1 } else { 0 }, h.channels.to_u8(), pair.to_u8()]
+        let strip = Strip { is_video: false, entry: sound_entry("dvau", 2, 16, rate, [mp4_box("pack", [facts])]), rate: rate.to_i64() }
+        let now = start * rate.to_i64() / clock
+        for n in 0..frames.len() {
+            if frames[n].size < h.size() { continue }
+            // A wrong number in a frame must not move all the sound after it.
+            let told = (start + n.to_i64() * step) * rate.to_i64() / clock
+            if (told - now).abs() > rate.to_i64() / 20 { now = told }
+            strip.runs.push(Run { from: strip.size, at: frames[n].at })
+            strip.clips.push(Clip { from: strip.size, size: h.size(), at: now, key: true })
+            strip.size += h.size()
+            strip.last = dv_samples(heads[n], h.slow, rate).to_i64()
+            now += strip.last
+        }
+        out.push(move strip)
+    }
+    out
+}
+
+/// The tracks of an AVI file that has the frames in one stream. Windows calls such a file type 1.
+priv fn avi_tape(mut t: Tape, s: AviStream) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    if s.scale == 0 || s.rate == 0 || !is_dv_name(s.handler) { fail bad_reel("the server does not know the pictures of type ${s.handler}") }
+    let .Some(h) = first_dv(mut t, s.chunks, s.handler)? else { fail bad_reel("no frame of the tape is complete") }
+    dv_tracks(s.chunks, h, s.handler, s.start.to_i64() * s.scale.to_i64(), s.scale.to_i64(), s.rate.to_i64())?
+}
+
+priv fn dv_tracks(frames: [AviChunk], h: dv.Head, name: str, start: i64, step: i64, clock: i64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let strip = Strip { is_video: true, entry: dv_entry(h, name), rate: clock, width: h.width(), height: h.height(), last: step }
+    for n in 0..frames.len() {
+        if frames[n].size < h.size() { continue }
+        strip.runs.push(Run { from: strip.size, at: frames[n].at })
+        strip.clips.push(Clip { from: strip.size, size: h.size(), at: start + n.to_i64() * step, key: true })
+        strip.size += h.size()
+    }
+    let out: Vec<Strip> = [move strip]
+    out.append_move(dv_sounds(frames, h, start, step, clock)?)
+    out
+}
+
+/// The place of the first frame in a file with only DV. A copy of a tape can start in the middle of a frame.
+priv fn dv_start(mut t: Tape) -> Option<u64> needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(0, std.num.min(t.size, 288_000 + dv.HEAD_SIZE))?
+    for n in 0..d.len() / 80 {
+        let at = n * 80
+        if at + dv.HEAD_SIZE > d.len() { break }
+        // The first block of a frame has the number zero.
+        if d[at] >> 5 == 0 && d[at + 1] >> 4 == 0 && d[at + 80] >> 5 == 1 && dv.read_head(d[at..at + dv.HEAD_SIZE]).is_some() { return .Some(at) }
+    }
+    .None
+}
+
+priv fn index_dv(mut t: Tape, first: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let .Some(h) = dv.read_head(t.bytes(first, dv.HEAD_SIZE)?) else { fail bad_reel("not a tape") }
+    let (rate, step) = h.speed()
+    let frames: Vec<AviChunk> = [AviChunk { at: first + n * h.size(), size: h.size(), key: true } for n in 0..(t.size - first) / h.size()]
+    if frames.is_empty() { fail bad_reel("the file is too small") }
+    dv_tracks(frames, h, "....", 0, step.to_i64(), rate.to_i64())?
+}
