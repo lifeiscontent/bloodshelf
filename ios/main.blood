@@ -221,6 +221,10 @@ priv fn carry(mut a: App, album: bloodshelf_client.Album) -> bool needs { ui.Win
                 match o {
                     .Open { id, from_ms } => play(mut a, "media/$id", from_ms, a.s.together.id == 0),
                     .Fetch { id } => fetch(a, id),
+                    .FetchSongs => for id in bloodshelf_client.songs_to_fetch(a.s) {
+                        Phone.fetch(std.bytes.of_str(bloodshelf_client.song_file(a.line.to, id)), std.bytes.of_str("${a.line.to.at()}/music/$id?keep"), std.bytes.of_str(bloodshelf_client.cookies_of(a.line.to)), true)
+                    },
+                    .StopSong { id } => Phone.unfetch(std.bytes.of_str(bloodshelf_client.song_file(a.line.to, id))),
                     .Unfetch { id } => Phone.unfetch(std.bytes.of_str(bloodshelf_client.download_file(a.line.to, id))),
                     .Copy => Phone.copy(std.bytes.of_str(bloodshelf_client.invitation_link(a.s.account.afar, a.s.account.code))),
                     // A new channel replaces what the open player has.

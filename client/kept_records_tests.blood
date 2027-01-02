@@ -21,9 +21,9 @@ test "an album comes song by song, and it goes away completely" {
     headers.set("Content-Range", "bytes 0-2/3")?
     provide { std.sys.MemFs, std.sys.Clock.Live, StoreIn("/d"), http.Client.Stub(http.ClientStubConfig { default_reply: .Some(.Ok { status: 206, headers, body: [1, 2, 3] }) }) } {
         let ada = Server { address: "http://s", person: 1 }
-        let k = step_record(ada, KeptRecord { record: record_for_test(30, "Tide", ["Ebb", "Flood"]) })?
+        let k = step_record(ada, KeptRecord { record: record_for_test(30, "Tide", ["Ebb", "Flood"]) }, false)?
         assert k.chosen && k.files.is_empty()
-        k = step_record(ada, move k)?
+        k = step_record(ada, move k, false)?
         assert is_whole(k) && !k.failed && k.files[1].name.ends_with("-song.flac")
         assert Store.read(k.files[1].name) == .Some([1, 2, 3])
         assert read_records(ada) == [k.clone()]
@@ -75,4 +75,26 @@ test "a playlist with videos brings its videos, and one that the person removed 
     assert [d.item.id for d in s.downloads] == [3, 4] && l.waiting.is_empty()
     drop_list(mut s, 1)
     assert s.downloads.is_empty()
+}
+
+test "the songs that the system of a phone gets come into the album" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, StoreIn("/d"), http.Client.Stub(.empty()) } {
+        let ada = Server { address: "http://s", person: 1 }
+        let (s, l) = (State { now: 9.0, loaded: true, fetches: true }, line_for_test())
+        s.kept_records = [KeptRecord { chosen: true, full: true, record: record_for_test(30, "Tide", ["Ebb", "Flood"]) }]
+        assert songs_to_fetch(s) == [30, 31] && song_file(ada, 31).ends_with("-s31-song.*")
+        let file = song_file(ada, 31).replace("*", "flac")
+        assert Store.write(file, [1, 2])
+        fetched(mut s, mut l, file, .Done)
+        assert l.waiting.len() == 1
+        take_record_step(mut s, mut l, step_record(ada, s.kept_records[0].clone(), true)?, false)
+        assert s.kept_records[0].files == [KeptSong { song: 31, name: file, size: 2 }] && songs_to_fetch(s) == [30]
+        // The network stops it, and then the server refuses it.
+        fetched(mut s, mut l, song_file(ada, 30), .Failed { status: 0 })
+        assert !s.kept_records[0].chosen && !s.kept_records[0].failed
+        let step = s.kept_records[0].clone()
+        fetched(mut s, mut l, song_file(ada, 30), .Failed { status: 403 })
+        take_record_step(mut s, mut l, step, false)
+        assert s.kept_records[0].failed
+    }
 }

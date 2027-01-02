@@ -394,6 +394,26 @@ final class Walk: XCTestCase {
         picture("album here")
     }
 
+    /// The songs must come while the app sleeps. Use a slow line to the server: the album needs more than 20 seconds.
+    func testAlbumAsleep() throws {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Tide, ")
+        sleep(1)
+        touch("Download", whole: true)
+        sleep(3)
+        XCTAssertFalse(part("Downloaded").exists)
+        picture("album comes")
+        XCUIDevice.shared.press(.home)
+        sleep(120)
+        app.activate()
+        sleep(3)
+        picture("album woke")
+        XCTAssertTrue(part("Downloaded").exists)
+    }
+
     func testAlbumAway() throws {
         app.launch()
         touch("Tide, ")

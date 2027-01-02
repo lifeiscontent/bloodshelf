@@ -384,9 +384,9 @@ pub fn watch_downloads(mut s: State, mut l: Line) -> bool {
     if next is .Some(n) {
         s.stepping = true
         l.ask(.Step { download: s.downloads[n].clone(), fetches: s.fetches })
-    } else if s.kept_records.find_index({ k => !k.failed && !is_whole(k) }) is .Some(n) {
+    } else if s.kept_records.find_index({ k => !k.failed && !is_whole(k) && (!s.fetches || !k.chosen) }) is .Some(n) {
         s.stepping = true
-        l.ask(.StepRecord { kept: s.kept_records[n].clone() })
+        l.ask(.StepRecord { kept: s.kept_records[n].clone(), fetches: s.fetches })
     }
     false
 }
@@ -428,6 +428,7 @@ priv fn take_downloads(mut s: State, move all: Vec<Download>) {
 pub enum Fetched { Goes { thousandths: u64 }, Done, Failed { status: i64 } }
 
 pub fn fetched(mut s: State, mut l: Line, file: str, now: Fetched) {
+    if song_fetched(mut s, mut l, file, now) { return }
     let .Some(n) = s.downloads.find_index({ d => d.file == file && !d.done }) else { return }
     match now {
         .Goes { thousandths } => { s.downloads[n].size = 1000; s.downloads[n].at = std.num.min(thousandths, 999) },
@@ -526,7 +527,7 @@ priv fn download_word(s: State, i: Item, show: bool) -> str {
     if show && find_show(s.home, i.id) is .Some(x) {
         let here = x.episodes.count({ e => local_film(s, e.id).is_some() })
         let some = x.episodes.count({ e => download_of(s, e.id).is_some() })
-        return if some > here { "Downloading ${here + 1} of $some" } else if here > 0 { "$here downloaded" } else { "Download" }
+        return if some > here { "Getting ${here + 1} of $some" } else if here > 0 { "$here downloaded" } else { "Download" }
     }
     let .Some(d) = download_of(s, i.id) else { return "Download" }
     if d.done { "Downloaded" } else if d.failed { "Download failed" } else if d.size > 0 { "Downloading ${(share_of(d) * 100.0).to_i64()}%" } else { "Downloading" }

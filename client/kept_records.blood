@@ -74,13 +74,23 @@ priv fn fail_record(mut k: KeptRecord, note: str) {
     k.note = note.clone()
 }
 
-/// Brings an album forward for a short time.
-priv fn step_record(to: Server, move k: KeptRecord) -> KeptRecord needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+/// The name of a song for the system of a phone, which puts the end of the name in place of the star.
+pub fn song_file(to: Server, id: i64) -> str { "${start_of_song(to, id)}song.*" }
+
+/// Brings an album forward for a short time. On a phone, the system gets the songs, because it also works while the app
+/// sleeps. Then `fetches` is true, and this only finds the songs that came.
+priv fn step_record(to: Server, move k: KeptRecord, fetches: bool) -> KeptRecord needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
     if !k.chosen {
         for path in [cover_key(k.record.id)][0..].to_vec() { keep_page(to, path)? }
         for x in k.record.songs { keep_page(to, "/api/music/${x.id}/words")? }
         k.chosen = true
+        find_songs(to, mut k)
         if !write_record(to, k) { fail_record(mut k, "This device has no space.") }
+        return k
+    }
+    if fetches {
+        find_songs(to, mut k)
+        let _ = write_record(to, k)
         return k
     }
     let t = std.time.Timer.start()
@@ -112,6 +122,48 @@ priv fn step_record(to: Server, move k: KeptRecord) -> KeptRecord needs { http.C
         if !write_record(to, k) { fail_record(mut k, "This device has no space."); return k }
     }
     k
+}
+
+priv fn find_songs(to: Server, mut k: KeptRecord) needs { Store } {
+    for x in k.record.songs.clone() {
+        if has_file(k, x.id) { continue }
+        for name in Store.names("${start_of_song(to, x.id)}song.") {
+            let size = Store.size(name)
+            if size > 0 && !has_file(k, x.id) { k.files.push(KeptSong { song: x.id, name: name.clone(), size }) }
+        }
+    }
+}
+
+/// The songs that the system of the phone must get.
+pub fn songs_to_fetch(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in s.kept_records { if k.chosen && !k.failed { for x in k.record.songs { if !has_file(k, x.id) { out.push(x.id) } } } }
+    out
+}
+
+/// The system of the phone tells about the song in `file`. The result is false when the file is not a song.
+priv fn song_fetched(mut s: State, mut l: Line, file: str, now: Fetched) -> bool {
+    let parts = file.split("-")
+    if parts.len() != 3 || !parts[2].starts_with("song.") || !parts[1].starts_with("s") { return false }
+    let number: Option<i64> = try std.num.parse_i64(parts[1][1..parts[1].len()])
+    let .Some(id) = number else { return false }
+    let .Some(n) = s.kept_records.find_index({ k => has_song(k.record, id) }) else {
+        // The person removed it while it came.
+        if now == .Done { l.ask(.ForgetSongs { gone: GoneSongs { record: id, songs: [id], all: false } }) }
+        return true
+    }
+    match now {
+        .Goes { .. } => {},
+        .Done => l.ask(.StepRecord { kept: s.kept_records[n].clone(), fetches: true }),
+        .Failed { status } => {
+            // The network stopped it. The next step starts it again.
+            if status == 0 { s.kept_records[n].chosen = false; s.step_at = s.now + TRY_EVERY; return true }
+            let was = s.kept_records[n].failed
+            fail_record(mut s.kept_records[n], if status == 403 { "The owner of this server did not allow downloads for you." } else if status == 404 { "A song is not on the server any more." } else if status < 0 { "This device has no space." } else { "The server did not give all songs." })
+            if !was { let title = s.kept_records[n].record.title.clone(); tell_person(mut s, "$title did not download") }
+        },
+    }
+    true
 }
 
 /// Removes the files of songs.
@@ -167,6 +219,7 @@ priv fn settle(mut s: State) {
         out.push(move k)
     }
     if !changed && s.gone_songs.is_empty() { return }
+    if s.fetches { for g in s.gone_songs.clone() { for id in g.songs { s.orders.push(.StopSong { id }) } } }
     s.kept_records = move out
     s.orders.push(.KeepRecords)
 }
@@ -195,7 +248,7 @@ priv fn add_video(mut s: State, id: i64) {
 priv fn add_list(mut s: State, id: i64) {
     s.step_at = 0.0
     let .Some(p) = s.playlists.find({ p => p.id == id }) else { return }
-    for n in 0..s.kept_records.len() { if s.kept_records[n].record.songs.any({ x => p.parts.contains(x.id) }) { s.kept_records[n].failed = false } }
+    for n in 0..s.kept_records.len() { if s.kept_records[n].record.songs.any({ x => p.parts.contains(x.id) }) { s.kept_records[n].failed = false; s.kept_records[n].chosen = false } }
     if kept_list(s, id) { return }
     s.kept_lists.push(p.clone())
     if p.kind == "video" { for x in p.parts { add_video(mut s, x) } }
@@ -256,7 +309,12 @@ priv fn take_record_step(mut s: State, mut l: Line, now: KeptRecord, away: bool)
         }
         l.ask(.NoteRecords { records: [k.clone()], lists: .None })
     }
-    let (done, failed, full, title) = (is_whole(k), k.failed, k.full, k.record.title.clone())
+    if s.fetches && k.chosen && !s.kept_records[n].chosen && !is_whole(k) { s.orders.push(.FetchSongs) }
+    // The system of the phone can tell about a trouble while the app works.
+    let old = s.kept_records[n].failed
+    if old && !k.failed { k.failed = true; k.note = s.kept_records[n].note.clone() }
+    if is_whole(k) { k.failed = false; k.note = "" }
+    let (done, failed, full, title) = (is_whole(k), k.failed && !old, k.full, k.record.title.clone())
     let before = [list_state(s, x).0 for x in s.lists]
     s.kept_records[n] = move k
     if full && done { tell_person(mut s, "$title is on this device") }
@@ -276,6 +334,8 @@ priv fn add_record(mut s: State, id: i64) {
     if s.kept_records.find_index({ k => k.record.id == id }) is .Some(n) {
         new = !s.kept_records[n].full
         s.kept_records[n].failed = false
+        // The first step starts the songs again.
+        s.kept_records[n].chosen = false
         s.kept_records[n].full = true
     } else { s.kept_records.push(KeptRecord { record, full: true }) }
     s.orders.push(.KeepRecords)
@@ -309,7 +369,7 @@ priv fn full_record(s: State, id: i64) -> Option<KeptRecord> { if kept_record(s,
 
 /// The button on the page of an album or a playlist.
 priv fn kept_word(here: u64, all: u64, failed: bool) -> (str, str) {
-    if failed { ("Download failed", "exclamationmark.circle") } else if here == all { ("Downloaded", "checkmark.circle.fill") } else { ("Downloading ${here + 1} of $all", "arrow.down.circle.fill") }
+    if failed { ("Download failed", "exclamationmark.circle") } else if here == all { ("Downloaded", "checkmark.circle.fill") } else { ("Getting ${here + 1} of $all", "arrow.down.circle.fill") }
 }
 
 priv fn record_word(s: State, id: i64) -> (str, str) {

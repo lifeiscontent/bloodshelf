@@ -318,7 +318,7 @@ pub enum Ask {
     Note { download: Download }
     Forget { download: Download }
     /// The same for an album.
-    StepRecord { kept: KeptRecord }
+    StepRecord { kept: KeptRecord, fetches: bool }
     ForgetSongs { gone: GoneSongs }
     /// Keeps what changed. `lists` is absent when the playlists are the same.
     NoteRecords { records: Vec<KeptRecord>, lists: Option<Vec<Playlist>> }
@@ -792,7 +792,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
             forget_download(to, download)
             .None
         },
-        .StepRecord { kept } => .Some(.SteppedRecord { kept: step_record(to, kept.clone())?, away: false }),
+        .StepRecord { kept, fetches } => .Some(.SteppedRecord { kept: step_record(to, kept.clone(), fetches)?, away: false }),
         .ForgetSongs { gone } => {
             forget_songs(to, gone)
             .None
@@ -887,7 +887,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     // The first page does not need a description, thus its absence is not a trouble.
     let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Stopped || ask is .Hold { .. } || ask is .Stats { .. } || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. } || ask is .ForgetSongs { .. } || ask is .NoteRecords { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
-    let songs: Option<KeptRecord> = if ask is .StepRecord { kept } { .Some(kept.clone()) } else { .None }
+    let songs: Option<KeptRecord> = if ask is .StepRecord { kept, .. } { .Some(kept.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }
     let sends = if ask is .Send { path, .. } { path.clone() } else { "" }

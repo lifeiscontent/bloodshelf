@@ -986,6 +986,13 @@ static const double kFetchWait = 2000;
     return one;
 }
 
+// The player finds the format of a song by the end of its name, and only the server knows the format.
+static NSString *full_name(NSString *file, NSURLResponse *head) {
+    if (![file hasSuffix:@".*"]) return file;
+    NSString *end = @{ @"audio/mpeg": @"mp3", @"audio/mp4": @"m4a", @"audio/flac": @"flac", @"audio/wav": @"wav", @"audio/x-wav": @"wav", @"audio/aiff": @"aiff", @"audio/aac": @"aac" }[head.MIMEType.lowercaseString];
+    return end ? [[file substringToIndex:file.length - 1] stringByAppendingString:end] : nil;
+}
+
 - (void)fetch:(NSURLRequest *)ask as:(NSString *)file {
     [_session getAllTasksWithCompletionHandler:^(NSArray<NSURLSessionTask *> *tasks) {
         for (NSURLSessionTask *t in tasks) {
@@ -1030,10 +1037,18 @@ static const double kFetchWait = 2000;
     // The server needs more time.
     if (status == 503) { [self fetch:task.originalRequest as:file]; return; }
     if (status != 200) { [self tell:file about:2 at:(int32_t)status]; return; }
-    NSURL *to = [downloads() URLByAppendingPathComponent:file];
-    [NSFileManager.defaultManager removeItemAtURL:to error:nil];
-    BOOL moved = [NSFileManager.defaultManager moveItemAtURL:place toURL:to error:nil];
-    [self tell:file about:moved ? 1 : 2 at:moved ? 0 : -1];
+    NSString *name = full_name(file, task.response);
+    if (!name) { [self tell:file about:2 at:415]; return; }
+    NSURL *to = [downloads() URLByAppendingPathComponent:name];
+    NSFileManager *files = NSFileManager.defaultManager;
+    // The system tells about a file again when the app went to sleep before it confirmed the first time. Then the file is
+    // already in its place.
+    BOOL moved = ![files fileExistsAtPath:place.path] && [files fileExistsAtPath:to.path];
+    if (!moved) {
+        [files removeItemAtURL:to error:nil];
+        moved = [files moveItemAtURL:place toURL:to error:nil];
+    }
+    [self tell:name about:moved ? 1 : 2 at:moved ? 0 : -1];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
