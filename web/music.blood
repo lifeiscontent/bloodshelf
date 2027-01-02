@@ -2,7 +2,7 @@
 namespace bloodshelf_web
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Song { pub id: i64, pub title: str, pub artist: str, pub disc: i64, pub track: i64, pub duration_ms: i64, pub codec: str }
+pub struct Song { pub id: i64, pub title: str, pub artist: str, pub disc: i64, pub track: i64, pub duration_ms: i64, pub codec: str, pub tv: str = "" }
 
 /// One album. `id` is its first song, which also has the cover. See `Record` in `music.blood` of the server.
 @derive(std.Json, Eq, Show, web.Wire)
@@ -16,6 +16,8 @@ pub struct Tune { pub record: i64, pub n: u64, pub list: bool = false }
 pub const HEARD_SECONDS: i64 = 30
 
 const NEXT: str = "M2 1.8 9.2 7 2 12.2zM10.2 1.8H12v10.4h-1.8z"
+/// The type of a list of parts.
+const PARTS: str = "application/vnd.apple.mpegurl"
 const CROSS: str = "M2.6 1.5 7 5.9l4.4-4.4 1.1 1.1L8.1 7l4.4 4.4-1.1 1.1L7 8.1l-4.4 4.4-1.1-1.1L5.9 7 1.5 2.6z"
 const BEFORE: str = "M12 1.8 4.8 7l7.2 5.2zM3.8 1.8H2v10.4h1.8z"
 
@@ -133,6 +135,18 @@ pub fn draw_song(s: State, x: Track, t: Tune, number: str, who: str, mut v: web.
     }
 }
 
+/// The addresses of the sound of a song with their types. The browser takes the first one that it can play: the file, or a
+/// list of parts with AAC, which needs less of the network, or a WAV file, which each browser can play.
+fn sources(x: Song) -> Vec<(str, str)> {
+    let file = "/music/${x.id}"
+    if x.tv != PARTS { return [(file, if x.tv.is_empty() { "audio/mpeg" } else { x.tv.clone() })] }
+    let out: Vec<(str, str)> = []
+    if x.codec == "alac" { out.push((file.clone(), "audio/mp4; codecs=\"alac\"")) } else if x.codec == "pcm" { out.push((file.clone(), "audio/aiff")) }
+    out.push(("$file?parts", PARTS.clone()))
+    out.push(("$file?wave", "audio/wav"))
+    out
+}
+
 /// A button with only an icon.
 pub fn draw_step(key: str, label: str, icon: str, move msg: Msg, mut v: web.View<Msg>) {
     v.el("button", key: key, class: "step", label: label) { v => v.attr("type", "button"); v.attr("title", label); v.on_click(msg.clone()); draw_icon(mut v, icon) }
@@ -164,7 +178,9 @@ pub fn draw_strip(s: State, mut v: web.View<Msg>) {
         let key = "s${x.id}"; v.el("audio", key: key, label: x.title) { v =>
             v.attr("controls", "")
             v.attr("autoplay", "")
-            v.attr("src", "/music/${x.id}")
+            for k in sources(x) {
+                v.el("source", key: k.0) { v => v.attr("src", k.0); v.attr("type", k.1) }
+            }
         }
         draw_step("quiet", "Close the music", CROSS, .Quiet, mut v)
     }

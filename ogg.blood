@@ -222,3 +222,60 @@ priv fn song_part(path: str, part: StreamPart) -> Option<Vec<u8>> needs { Reels,
         }
     }
 }
+
+/// The head of a WAV file with 16 bits, two channels and `size` bytes of sound.
+priv fn wave_head(rate: u64, size: u64) -> Vec<u8> {
+    let d = std.bytes.of_str("RIFF")
+    d.push_u32_le((size + 36).to_u32())
+    d.push_bytes(b"WAVEfmt ")
+    d.push_u32_le(16)
+    for n in [1u16, 2] { d.push_u16_le(n) }
+    d.push_u32_le(rate.to_u32())
+    d.push_u32_le((rate * 4).to_u32())
+    for n in [4u16, 16] { d.push_u16_le(n) }
+    d.push_bytes(b"data")
+    d.push_u32_le(size.to_u32())
+    d
+}
+
+/// An answer has at most this time of a song, in seconds. A player asks again for more.
+priv const WAVE_PART: u64 = 10
+
+/// Gives the song as a WAV file for a browser that cannot play its parts. The file does not exist: the server knows its size
+/// before, and decodes only the bytes that the browser asks for. Thus the browser can jump, and a lossless song stays lossless.
+priv fn song_wave(path: str, req: http.Request) -> http.Response needs { Reels, std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { Film(path) } {
+        try {
+            let media = remux.open()?
+            let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && (can_convert(t) || sound_codec(t) is .Some(.Alac)) }) else { return not_found() }
+            let full = sound_rate(media, track)?
+            let step = thinner(full)
+            let rate = full / step
+            let sound = (song_length(media) * rate.to_f64()).round().to_u64() * 4
+            if sound > 0xffff_0000 { fail bad_sound("the song is too long for a WAV file") }
+            let head = wave_head(rate, sound)
+            let (start, size) = (head.len(), head.len() + sound)
+            if req.head.method is .Head { return http.Response { status: 200, content_type: "audio/wav", headers: "", body: .SizedEmpty(size) }.with_header("Accept-Ranges", "bytes") }
+            let (from, end) = match http.parse_byte_range(req.header("range") ?? "bytes=0-", size) {
+                .Satisfied(r) => (r.start, std.num.min(r.end, r.start + rate * 4 * WAVE_PART)),
+                _ => return http.Response.error_json(416, "bad_range", "The range is after the end of the file.").with_header("Content-Range", "bytes */$size"),
+            }
+            let bytes: Vec<u8> = []
+            if from < start { bytes.push_bytes(head[from..std.num.min(end, start)]) }
+            if end > start {
+                let first = from.saturating_sub(start) / 4
+                let last = (end - start + 3) / 4
+                let fold = step.to_i64()
+                let more = if step > 1 { (THIN_WIDTH * step).to_i64() } else { 0 }
+                let pcm = decode_sound(media, track, opus_early(media.tracks[track]), full, first.to_i64() * fold - more, last.to_i64() * fold + more)?
+                if step > 1 { pcm = thin_sound(pcm, step, 2) }
+                let skip = from.saturating_sub(start) - first * 4
+                bytes.push_bytes(pcm[skip..skip + end - std.num.max(from, start)])
+            }
+            http.Response.bytes(206, bytes).with_header("Content-Type", "audio/wav").with_header("Accept-Ranges", "bytes").with_header("Content-Range", "bytes $from-${end - 1}/$size")
+        } catch {
+            BadMedia { reason } => fail BadMedia { reason: reason.clone() },
+            e => fail bad(e),
+        }
+    }
+}

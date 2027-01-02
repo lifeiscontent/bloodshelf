@@ -226,6 +226,34 @@ test "a TV gets an AIFF song as a list of parts with AAC, and an MP3 song as it 
     }
 }
 
+test "a browser without lists of parts gets a song as a WAV file, in any pieces" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        // 20000 samples that go up by one, in stereo, with 1000 samples in a second.
+        let (sound, same): (Vec<u8>, Vec<u8>) = ([0, 0, 0, 0, 0, 0, 0, 0], [])
+        for n in 0u16..20_000 { for _ in 0..2 { sound.push_u16_be(n); same.push_u16_le(n) } }
+        let aiff = piece("FORM", [0, 0, 0, 0], std.bytes.of_str("AIFF"))
+        aiff.push_bytes(piece("COMM", [0, 0, 0, 18], [0, 2, 0, 0, 0x4E, 0x20, 0, 16, 0x40, 0x08, 0xFA, 0, 0, 0, 0, 0, 0, 0]))
+        aiff.push_bytes(piece("SSND", [0, 1, 0x38, 0x88], sound))
+        std.sys.Fs.write("/v/a.aiff", aiff)?
+        assert scan("/v")?.songs == 1
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        // An answer has at most ten seconds.
+        let res = s.call(ask(.Get, "/music/1?wave", ada, "").header("Range", "bytes=0-"))
+        assert res.status == 206 && res.header("content-range") == .Some("bytes 0-39999/80044") && res.body[0..4] == b"RIFF"
+        let res = s.call(ask(.Get, "/music/1?wave", ada, "").header("Range", "bytes=40003-60001"))
+        assert res.body.len() == 19_999
+        // The size of a step is 32767 and not 32768, thus a sample can be one less.
+        for n in 1..19_999u64 { if (n + 40_003 - 44) % 2 == 1 { assert (le(res.body, n - 1, 2).to_i64() - le(same, n - 1 + 40_003 - 44, 2).to_i64()).abs() < 2 } }
+        assert s.call(ask(.Get, "/music/1?wave", ada, "").header("Range", "bytes=80044-")).status == 416
+    }
+}
+
 test "a sound with fewer samples keeps its tone, and gets no wrong tone" {
     // A tone of 1000 Hz, and one of 60000 Hz that nobody hears. With each fourth sample alone, it would become 12000 Hz.
     let pcm: Vec<u8> = []
