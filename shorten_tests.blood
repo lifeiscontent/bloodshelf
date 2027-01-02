@@ -1,0 +1,18 @@
+namespace bloodshelf
+
+/// Silence of 16128 samples, and then a tone of 440 Hz with 512 samples. The second packet starts in the middle of the tone.
+priv const SHN_FILE: str = "YWprZwL7cuAJj5JVlSpNGo0kwUAgFXoNWotmtt0kEQgEAgEBgEBgFAj8AgGAn0AgECgEQgFksN0sMAwUAgBCEIQhCEIQhCEIQhCEIQhCEIQhCEIQhCEIQhCEIQhCEIQhCEIQhCE/AAD0ABvgFq7UfT6C2IowDKLR8JyuxVSQpcmWXb3U9vcKh8F4ZhdEMqsatTb3LMyS/Ila59QkHcWhjGMSC83J1CucrTHMMlWTwyn04ioMowigZnlF97bJ8xzHJ9t98X5MwoDCMoqHF9SnCySVMMxytc6FndxeEgYxjFo7khUZ61IkvzJLN7putxlUQxdGYXj4VFxbqd7l2ZZckKqcWuTj4LQyjAIpbaFOj3aWZimKR67255DOgrjIMQlmVxSfy4SnMkwSfZfjGeDcKAyDIKBueEZ4ssnzBMkp3D8yfEyiWMQyCudCGnttdkeYpilm7UfT6C2IowDKLR8JyuxVSQpcmWXb3U9vcKh8F4ZhdEMqsatTb3LMyS/Ila59QkHcWhjGMSC83J1CucrTHyN/Uq194LrWZpRymINiUE054DtGiJo0iANHTO0N2bv2mqB2GH8qSkzR1zwmwKW4CPMLRyyF07xW0qt52V7uRExB0DyG8LC7ieLRQKv1zLx3ArX9Gl60/BdDkHkOQXR+FaUv6K13AvHcyv1Atozx3Cwm8PIdAxBEV3SvzqrW0vFdOyFHOFx5wClmwPCdczRKWVQ/sKgWmu/dm0NM+jwBpCaGiO0eA05QWxRBlKUWZuteC19Su/x3hiOmROoeM2pV3PSxdqIWHufeO3dYPbzvaSBl/OaeQ4JbHpUxWf3rnce8dx65/vrOmPSWw4J5Dml/IGtKd+3WC3d47n2Hohu2WOeVc2p4zqGRI6wyO9/Uq194LrWZpRymINiUE054DtGiJo0iANHTO0N2bv2mqB2GH8qSkzR1zwmwKW4CPMLRyyF07xW0qt52V7uRExB0DyG8LC7ieLRQKgAAAA=="
+
+test "a Shorten song has its exact sound in each packet" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive } {
+        open_library()?
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.shn", std.enc.base64_decode_vec(std.bytes.of_str(SHN_FILE), .Standard)?)?
+        assert read_tags("/v/a.shn", .Shorten)? == Tags { duration_ms: 2080, codec: "shorten" }
+        let d = left_side("/v/a.shn", 8000, 16_640)?
+        for n in 0..16_640u64 {
+            let tone = if n < 16_128 { 0.0 } else { 4095.0 * std.f64.sin(n.to_f64() * 440.0 * 2.0 * std.f64.PI / 8000.0) }
+            assert (d[n].to_f64() - tone).abs() < 2.0
+        }
+    }
+}

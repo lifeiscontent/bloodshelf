@@ -1,0 +1,137 @@
+/// Songs of Shorten. The file has no place where a player can start. Thus the index decodes the song once and keeps what
+/// the decoder needs for each packet.
+namespace bloodshelf
+
+pub fn is_shorten(name: str) -> bool { ends_in(name, [".shn"]) }
+
+/// `starts` has one row for each packet: its first sample, its samples, its first bit, the size of a block, the shift, and
+/// then the state of the decoder.
+priv struct ShnFacts { form: shn.Form, rate: u64, starts: Vec<u8> }
+
+/// The samples of each channel in a packet.
+priv const SHN_PACKET: u64 = 16_384
+/// The bytes of a packet, if it is not very loud.
+priv const SHN_BYTES: u64 = 262_144
+
+fn ShnFacts.row(f: ShnFacts) -> u64 { (5 + f.form.channels * (f.form.past + f.form.means)) * 4 }
+
+priv fn shn_facts(t: remux.Track) -> Option<ShnFacts> {
+    let d = packed_facts(t)
+    if t.codec_id != "shn " || d.len() < 24 { return .None }
+    let n: [u64; 6] = [0; 6]
+    for k in 0..6u64 { n[k] = std.bytes.load_u32_be(d, k * 4).to_u64() }
+    if n[2] == 0 || n[2] > 8 || n[3] < 3 || n[3] > 256 || n[4] > 256 || n[5] == 0 { return .None }
+    .Some(ShnFacts { form: shn.Form { version: n[0], kind: n[1], channels: n[2], past: n[3], means: n[4] }, rate: n[5], starts: d[24..].to_vec() })
+}
+
+/// The row of the packet that has the sample `since`.
+priv fn shn_row(f: ShnFacts, since: i64) -> Option<Vec<u8>> {
+    let size = f.row()
+    for n in 0..f.starts.len() / size {
+        let d = f.starts[n * size..(n + 1) * size]
+        let at = std.bytes.load_u32_be(d, 0).to_i64()
+        if since >= at && since < at + std.bytes.load_u32_be(d, 4).to_i64() { return .Some(d.to_vec()) }
+    }
+    .None
+}
+
+priv fn shn_count(f: ShnFacts, since: i64) -> Option<i64> { shn_row(f, since).map({ move d => std.bytes.load_u32_be(d, 4).to_i64() }) }
+
+priv fn signed_32(d: [u8], at: u64) -> i32 {
+    let v = std.bytes.load_u32_be(d, at).to_i64()
+    (if v >= 2_147_483_648 { v - 4_294_967_296 } else { v }).to_i32()
+}
+
+priv fn shn_sound(f: ShnFacts, d: [u8], since: i64) -> Vec<f32> fails { BadMedia } {
+    let .Some(row) = shn_row(f, since) else { fail bad_sound("the packet has no facts") }
+    let n: [u64; 4] = [0; 4]
+    for k in 0..4u64 { n[k] = std.bytes.load_u32_be(row, 4 + k * 4).to_u64() }
+    let levels: Vec<i32> = [signed_32(row, 20 + k * 4) for k in 0..(row.len() - 20) / 4]
+    let past = f.form.past * f.form.channels
+    let s = shn.State { bit: n[1], block: n[2], shift: n[3], past: levels[0..past].to_vec(), means: levels[past..].to_vec() }
+    let made = shn.decode(f.form, mut s, d, 0, n[0]) catch { shn.Error { reason } => fail bad_sound(reason) }
+    if f.form.kind == 2 { [((v.to_f64() - 128.0) / 128.0).to_f32() for v in made.samples] } else { [(v.to_f64() / 32_768.0).to_f32() for v in made.samples] }
+}
+
+/// The first file was a WAV file, and its head is in this file. The result has the samples in one second and the samples
+/// of the song, or zero for what is not known.
+priv fn shn_wav(d: [u8]) -> (u64, u64) {
+    if four(d, 0) != "RIFF" { return (0, 0) }
+    let (at, rate, block): (u64, u64, u64) = (12, 0, 0)
+    while at + 8 <= d.len() {
+        let size = le(d, at + 4, 4)
+        if four(d, at) == "DATA" { return (rate, if block == 0 || size >= 0xffff_0000 { 0 } else { size / block }) }
+        if four(d, at) == "FMT." && at + 24 <= d.len() { rate = le(d, at + 12, 4); block = le(d, at + 20, 2) }
+        at += 8 + size + (size & 1)
+    }
+    (rate, 0)
+}
+
+priv fn open_shn(mut t: Tape, base: u64) -> (shn.Form, shn.State) needs { remux.Source } fails { BadMedia } {
+    let d = t.bytes(base, std.num.min(t.size - base, 4096))?
+    let (form, s) = shn.read_form(d) catch { shn.Error { reason } => fail bad_reel(reason) }
+    if form.past > 256 || form.means > 256 { fail bad_reel("the head of the song is damaged") }
+    (form, s)
+}
+
+/// Decodes the packet that starts at the state `s`. The result is `None` where the file is cut or damaged.
+priv fn shn_packet(mut t: Tape, base: u64, f: shn.Form, mut s: shn.State) -> Option<shn.Sound> needs { remux.Source } fails { BadMedia } {
+    let (from, room) = (s.bit / 8, SHN_BYTES)
+    while base + from < t.size {
+        let size = std.num.min(room, t.size - base - from)
+        let mine = s.clone()
+        let made: Option<shn.Sound> = try shn.decode(f, mut mine, t.bytes(base + from, size)?, from, SHN_PACKET)
+        if made.is_some() { s = mine; return made }
+        // A loud song with many channels needs more bytes.
+        if size < room || room >= SHN_BYTES * 16 { break }
+        room *= 4
+    }
+    .None
+}
+
+priv fn index_shn(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (form, s) = open_shn(mut t, base)?
+    let (clips, now, rate, last): (Vec<Clip>, u64, u64, u64) = ([], 0, 44_100, 0)
+    let (head, pack): (Vec<u8>, Vec<u8>) = ([], [])
+    while !s.done {
+        let (bit, rows): (u64, Vec<u8>) = (s.bit, [])
+        for n in [bit % 8, s.block, s.shift] { rows.push_u32_be(n.to_u32()) }
+        for v in s.past { rows.push_u32_be((v.to_i64() & 0xffff_ffff).to_u32()) }
+        for v in s.means { rows.push_u32_be((v.to_i64() & 0xffff_ffff).to_u32()) }
+        // A cut or damaged song plays up to there.
+        let .Some(made) = shn_packet(mut t, base, form, mut s)? else { break }
+        if head.len() < 4096 { head.push_bytes(made.head) }
+        let count = made.samples.len() / form.channels
+        if count == 0 { continue }
+        pack.push_u32_be(now.to_u32())
+        pack.push_u32_be(count.to_u32())
+        pack.push_bytes(rows)
+        clips.push(Clip { from: base + bit / 8, size: (s.bit + 7) / 8 - bit / 8, at: now.to_i64(), key: true })
+        now += count
+        last = count
+        if clips.len() > MAX_CLIPS || now > 0xffff_ffff { fail bad_reel("the file has too many packets") }
+    }
+    if clips.is_empty() { fail bad_reel("the file has no sound") }
+    let told = shn_wav(head).0
+    if told >= 1000 && told <= 384_000 { rate = told }
+    let facts: Vec<u8> = []
+    for n in [form.version, form.kind, form.channels, form.past, form.means, rate] { facts.push_u32_be(n.to_u32()) }
+    facts.push_bytes(pack)
+    [Strip { is_video: false, entry: sound_entry("shn ", form.channels, 16, rate, [mp4_box("pack", [facts])]), rate: rate.to_i64(), last: last.to_i64(), size: t.size, runs: [Run { from: 0, at: 0 }], clips }]
+}
+
+priv fn shn_tags(mut t: Tape) -> Tags needs { remux.Source } fails { BadMedia } {
+    let at = past_id3(mut t)?
+    let (form, s) = open_shn(mut t, at)?
+    let .Some(first) = shn_packet(mut t, at, form, mut s)? else { fail bad_reel("the file has no sound") }
+    let (rate, samples) = shn_wav(first.head)
+    let out = Tags { codec: "shorten" }
+    if rate > 0 && samples > 0 {
+        out.duration_ms = (samples.to_f64() * 1000.0 / rate.to_f64()).to_i64()
+    } else {
+        let s = index_shn(mut t, at)?
+        out.duration_ms = (s[0].clips[s[0].clips.len() - 1].at + s[0].last) * 1000 / s[0].rate
+    }
+    let _: Option<()> = try tail_tags(mut t, mut out)
+    out
+}

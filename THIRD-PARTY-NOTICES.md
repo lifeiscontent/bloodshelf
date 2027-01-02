@@ -2,7 +2,7 @@
 
 Bloodshelf has parts of the projects below. Their licenses apply to those parts.
 
-## oxideav-wma, oxideav-msmpeg4, oxideav-vp6, oxideav-wavpack, oxideav-tta and oxideav-musepack
+## oxideav-wma, oxideav-msmpeg4, oxideav-vp6, oxideav-wavpack, oxideav-tta, oxideav-musepack and oxideav-shorten
 
 https://github.com/OxideAV/oxideav-wma. The tables in `wma/tables.blood` come from it.
 
@@ -15,6 +15,8 @@ https://github.com/OxideAV/oxideav-wavpack. The tables in `wavpack/tables.blood`
 https://github.com/OxideAV/oxideav-tta. The rules in `tta/tta.blood` come from it.
 
 https://github.com/OxideAV/oxideav-musepack. The tables in `mpc/tables.blood` and the rules in `mpc/mpc.blood` come from it.
+
+https://github.com/OxideAV/oxideav-shorten. The rules in `shn/shn.blood` come from it, with corrections.
 
 ```text
 MIT License

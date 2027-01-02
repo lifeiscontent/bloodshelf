@@ -1,0 +1,176 @@
+/// Shorten is from 1993. It keeps the difference between each sample and the samples before it. The file has no place
+/// where a player can start, except its first byte. Thus a `State` holds all that the next block needs.
+namespace shn
+
+pub struct Error { pub reason: str }
+priv fn bad(reason: str) -> Error { Error { reason: reason.clone() } }
+
+/// `kind` tells how the samples were in the first file: 2 is for 8 bits, 3 for 16 bits with the high byte first, and 5 for
+/// 16 bits with the low byte first. `past` samples of each channel and `means` of its blocks go to the next block.
+@derive(Copy, Eq, Show)
+pub struct Form { pub version: u64, pub kind: u64, pub channels: u64, pub past: u64, pub means: u64 }
+
+/// `bit` is the place of the next command in the file.
+pub struct State { pub bit: u64, pub block: u64, pub shift: u64, pub past: Vec<i32>, pub means: Vec<i32>, pub done: bool = false }
+
+priv struct Bits { d: Vec<u8>, at: u64 }
+
+/// The next 57 bits or more, at the top. Past the end come zeros.
+@inline
+priv fn Bits.top(x: Bits) -> u64 {
+    let n = x.at >> 3
+    if n + 8 <= x.d.len() { return std.bytes.load_u64_be(x.d, n) << (x.at & 7) }
+    let word: u64 = 0
+    for k in 0..8u64 { word = word << 8 | (if n + k < x.d.len() { x.d[n + k].to_u64() } else { 0 }) }
+    word << (x.at & 7)
+}
+
+/// Counts the zeros before the next one, and reads `size` more bits.
+@inline
+priv fn Bits.number(mut x: Bits, size: u64) -> u64 fails { Error } {
+    let (high, word) = (0u64, x.top())
+    while word >> 24 == 0 {
+        high += 40
+        x.at += 40
+        if x.at > x.d.len() * 8 { fail bad("the file ends too early") }
+        word = x.top()
+    }
+    let zeros = word.leading_zeros()
+    high += zeros
+    x.at += zeros + 1
+    if high >= 1 << 30 { fail bad("a number is too large") }
+    if size == 0 { return high }
+    let low = x.top() >> (64 - size)
+    x.at += size
+    high << size | low
+}
+
+@inline
+priv fn Bits.signed(mut x: Bits, size: u64) -> i64 fails { Error } {
+    let v = x.number(size)?
+    if v & 1 == 1 { -(v >> 1).to_i64() - 1 } else { (v >> 1).to_i64() }
+}
+
+/// A number that tells its own size first.
+priv fn Bits.word(mut x: Bits) -> u64 fails { Error } {
+    let size = x.number(2)?
+    if size > 32 { fail bad("a number is too large") }
+    x.number(size)?
+}
+
+/// Reads the head of a file. The result has the first state.
+pub fn read_form(d: [u8]) -> (Form, State) fails { Error } {
+    if d.len() < 8 || d[0] != 'a' || d[1] != 'j' || d[2] != 'k' || d[3] != 'g' { fail bad("this is not a Shorten file") }
+    let version = d[4].to_u64()
+    if version == 0 || version > 3 { fail bad("the version is not known") }
+    let x = Bits { d: d.to_vec(), at: 40 }
+    let (kind, channels, block, order, means, skip) = (x.word()?, x.word()?, x.word()?, x.word()?, x.word()?, x.word()?)
+    if kind != 2 && kind != 3 && kind != 5 { fail bad("the kind of samples is not known") }
+    if channels == 0 || channels > 8 || block == 0 || block > 65_535 || order > 1024 || means > 32_768 { fail bad("the head of the file is damaged") }
+    for _ in 0..skip { let _ = x.number(7)?; if x.at > d.len() * 8 { fail bad("the head of the file is damaged") } }
+    let form = Form { version, kind, channels, past: std.num.max(order, 3), means }
+    let middle: i32 = if kind == 2 { 128 } else { 0 }
+    (form, State { bit: x.at, block, shift: 0, past: Vec.filled(form.past * channels, 0), means: Vec.filled(means * channels, middle) })
+}
+
+/// What a file has besides its sound. It is the head of the WAV file, when it was one.
+pub struct Sound { pub samples: Vec<i32>, pub head: Vec<u8> }
+
+/// Decodes until each channel has `count` samples or more. `d` starts at the byte `from` of the file. The result has the
+/// channels in turn. The new state is in `s`.
+pub fn decode(f: Form, mut s: State, d: [u8], from: u64, count: u64) -> Sound fails { Error } {
+    let x = Bits { d: d.to_vec(), at: s.bit - from * 8 }
+    let (out, head): (Vec<i32>, Vec<u8>) = ([], [])
+    let side: u64 = 0
+    while !s.done && (side > 0 || out.len() < count * f.channels) {
+        let command = x.number(2)?
+        match command {
+            4 => s.done = true,
+            5 => {
+                s.block = x.word()?
+                if s.block == 0 || s.block > 65_535 { fail bad("a block has a wrong size") }
+            },
+            6 => {
+                s.shift = x.number(2)?
+                if s.shift > 31 { fail bad("a block has a wrong size") }
+            },
+            9 => {
+                let size = x.number(5)?
+                if size > 65_536 { fail bad("the head of the WAV file is damaged") }
+                for _ in 0..size { head.push((x.number(8)? & 255).to_u8()) }
+            },
+            0 | 1 | 2 | 3 | 7 | 8 => {
+                let made = block(f, s, mut x, command, side)?
+                if side == 0 { for _ in 0..s.block * f.channels { out.push(0) } }
+                let base = out.len() - s.block * f.channels
+                let quiet = made.len() - s.block
+                for n in 0..s.block { out[base + n * f.channels + side] = narrow(made[quiet + n].to_i64() << s.shift.to_i64()) }
+                for n in 0..f.past { s.past[side * f.past + n] = made[made.len() - f.past + n] }
+                if f.means > 0 {
+                    let sum = if f.version < 2 { 0 } else { (s.block / 2).to_i64() }
+                    for n in quiet..made.len() { sum += made[n].to_i64() }
+                    for n in 1..f.means { s.means[side * f.means + n - 1] = s.means[side * f.means + n] }
+                    let mean = sum / s.block.to_i64()
+                    s.means[(side + 1) * f.means - 1] = narrow(if f.version < 2 { mean } else { mean << s.shift.to_i64() })
+                }
+                // Each block has a new size only when a new turn starts.
+                side = (side + 1) % f.channels
+            },
+            _ => fail bad("a command is not known"),
+        }
+        if x.at > d.len() * 8 { fail bad("the file ends too early") }
+        if side > 0 && command == 5 { fail bad("a block has a wrong size") }
+    }
+    s.bit = x.at + from * 8
+    Sound { samples: out, head }
+}
+
+@inline
+@overflow(wrap)
+priv fn narrow(v: i64) -> i32 { ((v + 2_147_483_648 & 0xffff_ffff) - 2_147_483_648).to_i32() }
+
+/// One block of one channel. Before it are the `past` samples.
+@overflow(wrap)
+priv fn block(f: Form, s: State, mut x: Bits, command: u64, side: u64) -> Vec<i32> fails { Error } {
+    let out: Vec<i32> = Vec.with_capacity(f.past + s.block)
+    for n in side * f.past..(side + 1) * f.past { out.push(s.past[n]) }
+    let mean: i64 = 0
+    if f.means > 0 {
+        let sum = if f.version < 2 { 0 } else { (f.means / 2).to_i64() }
+        for n in 0..f.means { sum += s.means[side * f.means + n].to_i64() }
+        mean = sum / f.means.to_i64()
+        if f.version >= 2 && s.shift > 0 { mean = mean >> (s.shift - 1).to_i64() >> 1 }
+    }
+    if command == 8 { for _ in 0..s.block { out.push(0) }; return out }
+    let size = x.number(3)? + 1
+    if size > 31 { fail bad("a number is too large") }
+    let taps: Vec<i64> = []
+    if command == 7 {
+        let order = x.number(2)?
+        if order > f.past { fail bad("a block needs too many samples") }
+        for _ in 0..order { taps.push(x.signed(6)?) }
+    }
+    let (a, b, c) = (out[f.past - 1].to_i64(), out[f.past - 2].to_i64(), out[f.past - 3].to_i64())
+    if command == 7 {
+        let first = f.past - taps.len()
+        for n in first..f.past { out[n] = narrow(out[n].to_i64() - mean) }
+        for n in 0..s.block {
+            let sum: i64 = if f.version < 2 { 0 } else { 32 }
+            let last = f.past + n - 1
+            for k in 0..taps.len() { sum += taps[k] * out[last - k].to_i64() }
+            out.push(narrow((sum >> 5) + x.signed(size)?))
+        }
+        for n in first..out.len() { out[n] = narrow(out[n].to_i64() + mean) }
+        return out
+    }
+    for _ in 0..s.block {
+        let more = x.signed(size)?
+        let v = match command { 0 => mean, 1 => a, 2 => a * 2 - b, _ => (a - b) * 3 + c } + more
+        let kept = narrow(v)
+        out.push(kept)
+        c = b
+        b = a
+        a = kept.to_i64()
+    }
+    out
+}

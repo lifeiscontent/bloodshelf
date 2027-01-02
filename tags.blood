@@ -25,7 +25,7 @@ pub struct Tags {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta, Stream, Mka, Dsd, Musepack }
+pub enum SongKind { Mp3, M4a, Flac, Wav, Aiff, Aac, Ogg, Wma, Wavpack, Ape, Tta, Stream, Mka, Dsd, Musepack, Shorten }
 
 /// The result is `None` when the file is not a song that the server knows.
 pub fn song_kind(name: str) -> Option<SongKind> {
@@ -45,6 +45,7 @@ pub fn song_kind(name: str) -> Option<SongKind> {
     if is_mka(n) { return .Some(.Mka) }
     if is_dsd(n) { return .Some(.Dsd) }
     if is_musepack(n) { return .Some(.Musepack) }
+    if is_shorten(n) { return .Some(.Shorten) }
     .None
 }
 
@@ -533,7 +534,7 @@ pub fn read_tags(path: str, kind: SongKind) -> Tags needs { std.sys.Fs } fails {
         .Flac => read_flac(fd, size)?,
         _ => provide { remux.file.OnDisk(path) } {
             let tape = Tape.open()?
-            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, .Stream => stream_tags(mut tape)?, .Mka => mka_tags()?, .Dsd => dsd_tags(mut tape)?, .Musepack => mpc_tags(mut tape)?, _ => ogg_tags(mut tape)? }
+            match kind { .Wav => read_chunks(mut tape, false)?, .Aiff => read_chunks(mut tape, true)?, .Aac => read_aac(mut tape)?, .Wma => wma_tags(mut tape)?, .Wavpack | .Ape | .Tta => packed_tags(mut tape, kind)?, .Stream => stream_tags(mut tape)?, .Mka => mka_tags()?, .Dsd => dsd_tags(mut tape)?, .Musepack => mpc_tags(mut tape)?, .Shorten => shn_tags(mut tape)?, _ => ogg_tags(mut tape)? }
         },
     }
 }
