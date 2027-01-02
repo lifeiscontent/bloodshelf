@@ -16,7 +16,7 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
                 draw_play(at, mut v)
                 v.button("keep", "Add to playlist", .Open(.Keep { name: i.title.clone(), kind: "video", parts: if show is .Some(x) { [e.id for e in x.episodes] } else { [i.id] } }), class: "plain")
                 if !h.clips.any({ k => k.id == i.id }) {
-                    let first = if show is .Some(x) { x.episodes[0].id } else { i.id }
+                    let first = if show is .Some(x) { x.episodes[0].id } else { main_id(h, i.id) }
                     let saved = h.later.contains(first)
                     v.button("later", if saved { "Saved" } else { "Save for later" }, .Later { item: i.id, yes: !saved }, class: "plain")
                 }
@@ -30,21 +30,38 @@ pub fn draw_sheet(s: State, h: Home, i: Item, mut v: web.View<Msg>) {
                         if finds { v.button("words", "Find subtitles", .Open(.Words { item: i.id, name: name_of(i) })) }
                         v.link(address_of(.Fix(i.id))) { v => v.text("Wrong title?") }
                         v.button("age", if i.age < 0 { "Add an age" } else { "Wrong age?" }, .Open(.Age { item: i.id, name: i.title.clone(), age: i.age }))
-                        v.button("remove", "Remove", .Open(.Discard { name: i.title.clone(), parts: parts_of(i, show) }))
+                        v.button("remove", "Remove", .Open(.Discard { name: if show.is_none() && i.version.len() > 0 { "${i.title}, ${i.version}" } else { i.title.clone() }, parts: parts_of(i, show) }))
                     }
                 }
             }
+            if show.is_none() { draw_versions(versions_of(h, i.id), i.id, false, mut v) }
         }
     }
     draw_credits(s, h, i, mut v)
-    if show is .Some(x) { draw_episodes(x, mut v) }
-    draw_extras(h, if show is .Some(x) { [e.id for e in x.episodes] } else { [i.id] }, mut v)
+    if show is .Some(x) { draw_episodes(h, x, mut v) }
+    draw_extras(h, if show is .Some(x) { [e.id for e in x.episodes] } else { let all = versions_of(h, i.id); if all.is_empty() { [i.id] } else { [x.id for x in all] } }, mut v)
     if show.is_some() { return }
     let more = beside(h, i)
     if more.len() == 0 { return }
     v.section(class: "beside") { v =>
         v.h2 { v => v.text("More like this") }
         v.ul(class: "row") { v => for w in more { let key = "m${w.first.id}"; v.li(key: key) { v => draw_card(mut v, w) } } }
+    }
+}
+
+/// The files of a title. On the page of a film a link changes the page, and for an episode it plays.
+priv fn draw_versions(all: Vec<Item>, now: i64, plays: bool, mut v: web.View<Msg>) {
+    if all.is_empty() { return }
+    v.ul(class: "versions") { v =>
+        for x in all {
+            let key = "v${x.id}"; v.li(key: key) { v =>
+                let label = if plays { "Play ${name_of(x)}, ${x.version}" } else { "Version ${x.version}" }
+                v.link(address_of(if plays { .Watch(x.id) } else { .Film(x.id) }), label: label) { v =>
+                    if x.id == now { v.attr("aria-current", "true") }
+                    v.text(x.version)
+                }
+            }
+        }
     }
 }
 
@@ -110,7 +127,7 @@ priv fn draw_extras(h: Home, of: Vec<i64>, mut v: web.View<Msg>) {
     }
 }
 
-priv fn draw_episodes(x: Series, mut v: web.View<Msg>) {
+priv fn draw_episodes(h: Home, x: Series, mut v: web.View<Msg>) {
     let seasons: Vec<i64> = []
     for e in x.episodes { let n = e.season ?? 0; if !seasons.contains(n) { seasons.push(n) } }
     for n in seasons {
@@ -131,6 +148,7 @@ priv fn draw_episodes(x: Series, mut v: web.View<Msg>) {
                                 if e.episode_plot.len() > 0 { v.span(class: "about") { v => v.text(e.episode_plot) } }
                             }
                         }
+                        draw_versions(versions_of(h, e.id), e.id, true, mut v)
                     }
                 }
             }

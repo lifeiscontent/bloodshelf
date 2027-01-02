@@ -10,7 +10,7 @@ priv fn age_word(i: Item) -> str { if i.age < 0 { "Add an age" } else { "Wrong a
 priv fn is_owner(s: State) -> bool { s.account.role == "owner" && !s.away }
 
 priv fn draw_details(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
-    let .Some(i) = find_item(s.home, id) else { return }
+    let .Some(i) = chosen_of(s, id) else { return }
     let phone = is_phone(size)
     let side = side_of(size)
     let show: Option<Series> = if i.season.is_some() { find_show(s.home, id) } else { .None }
@@ -73,6 +73,8 @@ priv fn details_buttons(mut v: ui.View<Msg>, s: State, i: Item, play: Item, size
             }
             if rare_deeds(s, i, play).len() > 0 { icon_button(mut v, "others", "More", "ellipsis", high, VEIL, .Menu { open: .More }) }
         }
+        let all = if i.season.is_some() { [] } else { versions_of(s.home, i.id) }
+        if all.len() > 0 && !s.away { v.spacer("files-space", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 }); draw_versions(mut v, all, i.id, size.w - side_of(size) * 2.0, if phone || s.touch { 40.0 } else { 32.0 }, false) }
     }
 }
 
@@ -107,7 +109,7 @@ priv fn more_place(s: State) -> ui.Id {
 
 priv fn draw_more(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let .Some(id) = title_on_top(s) else { return }
-    let .Some(i) = find_item(s.home, id) else { return }
+    let .Some(i) = chosen_of(s, id) else { return }
     let deeds = rare_deeds(s, i, if i.season.is_some() && find_show(s.home, id) is .Some(x) { next_of(s.home, x) } else { i.clone() })
     let high: f32 = if is_phone(size) || s.touch { 44.0 } else { 34.0 }
     let (wide, tall) = (208.0f32, high * deeds.len().to_f32() + 10.0)
@@ -207,6 +209,9 @@ priv fn draw_episodes(mut v: ui.View<Msg>, s: State, show: Series, size: ui.Size
             v.col_at("season", n, ui.Box { pad: insets(side, 34.0, side, 4.0) }) { mut v => write(mut v, "name", if season == 0 { "Specials" } else { "Season $season" }, face(BOLD, T_GROUP), INK) }
         }
         v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v => episode(mut v, s, e, std.f32.min(size.w - side * 2.0 + 24.0, 940.0), is_phone(size)) }
+        // A phone has no space for them beside the picture.
+        let all = if s.away || !is_phone(size) { [] } else { versions_of(s.home, e.id) }
+        if all.len() > 0 { v.col_at("files", n, ui.Box { pad: insets(side, 0.0, side, 10.0) }) { mut v => draw_versions(mut v, all, e.id, size.w - side * 2.0, 36.0, true) } }
     }
 }
 
@@ -225,6 +230,8 @@ priv fn episode(mut v: ui.View<Msg>, s: State, e: Item, w: f32, phone: bool) {
             write(mut v, "name", "${e.episode ?? 0}. ${title_of(e)}", face(BOLD, T_BODY), INK)
             write(mut v, "facts", if e.finished { "Watched" } else if e.resume_ms > 0 { "${length_text(e.duration_ms - e.resume_ms)} left" } else { length_text(e.duration_ms) }, face(MEDIUM, T_NOTE), QUIET)
             if e.episode_plot.len() > 0 && !phone { prose(mut v, "plot", shorten(one_line(e.episode_plot), 190), T_NOTE, QUIET) }
+            let all = if s.away || phone { [] } else { versions_of(s.home, e.id) }
+            if all.len() > 0 { v.col("files", ui.Box { pad: insets(0.0, 6.0, 0.0, 0.0) }) { mut v => draw_versions(mut v, all, e.id, w - shot - 190.0, 28.0, true) } }
         }
         if can_download(s) || download_of(s, e.id).is_some() { small_icon(mut v, "download", "${download_word(s, e, false)}, episode ${e.episode ?? 0}", download_symbol(s, e.id), download_msg(s, e.id, false)) }
         if s.away { return }

@@ -31,8 +31,9 @@ priv const SKIP_SHOWS: f64 = 10.0
 /// A video comes after this one: the next episode, or the next part of the playlist.
 priv fn has_next(s: State) -> bool {
     if s.film.is_empty() { return false }
-    let id = s.film[0].item.id
-    if s.together.id == 0 && s.queue_at < s.queue.len() && s.queue[s.queue_at] == id { return s.queue_at + 1 < s.queue.len() }
+    let here = s.film[0].item.id
+    if s.together.id == 0 && s.queue_at < s.queue.len() && s.queue[s.queue_at] == here { return s.queue_at + 1 < s.queue.len() }
+    let id = main_id(s.home, here)
     s.home.shows.any({ show => show.episodes.find_index({ e => e.id == id }) is .Some(n) && n + 1 < show.episodes.len() })
 }
 

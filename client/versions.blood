@@ -1,0 +1,59 @@
+/// The files of a film or an episode that has more than one. A person chooses on the page of the title which one plays.
+namespace bloodshelf_client
+
+/// The id of the title in the lists of the library. The server can choose a different main file after each visit.
+pub fn main_id(h: Home, id: i64) -> i64 {
+    for v in h.versions { if v.id == id { return v.version_of } }
+    id
+}
+
+/// All files of the title that has the video `id`, the sharpest first. The result is empty when there is only one.
+pub fn versions_of(h: Home, id: i64) -> Vec<Item> {
+    let main = main_id(h, id)
+    let others: Vec<Item> = [v.clone() for v in h.versions if v.version_of == main]
+    if others.is_empty() { return [] }
+    let .Some(first) = find_item(h, main) else { return [] }
+    let out: Vec<Item> = [move first]
+    for v in move others { out.push(move v) }
+    // The order does not change when the person watches a different file.
+    out.sort_by({ a, b => match b.height.cmp(a.height) { .Equal => a.id.cmp(b.id), x => x } })
+    out
+}
+
+/// The file that the page of the title `id` plays.
+priv fn chosen_of(s: State, id: i64) -> Option<Item> {
+    for v in versions_of(s.home, id) { if v.id == s.version { return .Some(v.clone()) } }
+    find_item(s.home, main_id(s.home, id))
+}
+
+/// The name of this file of a film. It is empty when the film has no other one.
+priv fn film_version(h: Home, id: i64) -> str {
+    for v in versions_of(h, id) { if v.id == id && v.season.is_none() { return v.version.clone() } }
+    ""
+}
+
+/// The names of the versions, in as many lines as they need. A click sends `msg` with the version.
+priv fn draw_versions(mut v: ui.View<Msg>, all: [Item], now: i64, wide: f32, high: f32, plays: bool) {
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for n in 0..all.len() {
+        let w = v.measure_text(all[n].version, face(BOLD, T_LABEL)) + 32.0
+        let last = lines.len() - 1
+        if used > 0.0 && used + w > wide { lines.push([n]); used = w } else { lines[last].push(n); used += w }
+    }
+    v.col("versions", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+        for y in 0..lines.len() {
+            v.row_ix(y, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for n in lines[y] {
+                    let on = all[n].id == now
+                    let st = v.style(ui.Style { radius: R_CONTROL, bg: .Some(if on { VEIL2 } else { CLEAR }), hover_bg: .Some(VEIL2), border_w: 1.0, border: .Some(VEIL2) })
+                    v.row_at("version", n, ui.Box { w: .Hug, h: .Fixed { pt: high }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+                        v.on_click(if plays { .Play { id: all[n].id, fresh: false } } else { .Version { id: all[n].id } })
+                        v.describe_label(if plays { "Play ${all[n].version}" } else if on { "${all[n].version} is the version that plays" } else { "Play the version ${all[n].version}" })
+                        write(mut v, "name", all[n].version, face(if on { BOLD } else { MEDIUM }, T_LABEL), if on { INK } else { TEXT })
+                    }
+                }
+            }
+        }
+    }
+}

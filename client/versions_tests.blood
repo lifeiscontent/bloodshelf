@@ -1,0 +1,14 @@
+namespace bloodshelf_client
+
+test "the page of a film keeps the version that the person chose" {
+    let film = Item { version: "4K", version_of: 7, ..lantern() }
+    let other = Item { id: 1, version: "1080p", ..film.clone() }
+    let s = State { home: Home { films: [film.clone()], versions: [move other] } }
+    assert [v.id for v in versions_of(s.home, 1)] == [1, 7]
+    assert chosen_of(s, 7).map({ move i => i.id }) == .Some(7)
+    s.version = 1
+    assert chosen_of(s, 7).map({ move i => i.id }) == .Some(1)
+    // The choice is not for a different film.
+    s.home.films.push(Item { id: 5, ..lantern() })
+    assert chosen_of(s, 5).map({ move i => i.id }) == .Some(5) && versions_of(s.home, 5).is_empty()
+}

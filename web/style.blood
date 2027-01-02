@@ -64,6 +64,11 @@ h2 { font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
 .words .plot { max-width: 56ch; margin-top: .625rem; color: var(--text); font-size: .9375rem; line-height: 1.5; text-wrap: pretty; }
 .stage .plot { display: -webkit-box; min-height: 4.5em; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .words .actions { margin-top: 1.25rem; }
+.versions { display: flex; flex-wrap: wrap; gap: .375rem; margin-top: .875rem; }
+.versions a { display: block; padding: .375rem .75rem; border: 1px solid var(--veil2); border-radius: .625rem; color: var(--ink); font-size: .8125rem; font-weight: 500; }
+.versions a:hover, .versions [aria-current] { background: var(--veil2); }
+.versions [aria-current] { font-weight: 600; }
+.season .versions { margin: 0 0 .75rem calc(clamp(7.5rem, 18vw, 12rem) + 2rem); }
 .turn { animation: appear .35s both; }
 @keyframes appear { from { opacity: 0; } }
 .gone { animation: leave .7s both; }

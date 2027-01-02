@@ -30,6 +30,7 @@
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
 /// With `SHOTS_SUNG`, it plays the song `film` of the album `show`, and shows its words.
+/// With `SHOTS_VERSIONS`, which is a different file of the film, it shows the versions of the film and of an episode.
 /// With `SHOTS_TOUR`, it goes to each main page. Use it with `bloodshelf --demo` to examine the design.
 /// With `SHOTS_ROOT`, it trusts only the certificate in that file.
 namespace bloodshelf_mac.shots
@@ -382,6 +383,17 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/lists-music.png", msg: .Some(.Menu { open: .Genre }) },
                 bloodshelf_mac.Step { seconds: 0.5, shot: "$dir/lists-genres.png", msg: .Some(.Genre { name: "Soul" }) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/lists-soul.png", msg: .Some(.Silence) },
+            ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_VERSIONS") is .Some(other) {
+            // `other` is a different file of the film, and the show has an episode with two files.
+            let id: Option<i64> = try std.num.parse_i64(other)
+            for step in [
+                bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.Open { id: film ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/versions-main.png", msg: .Some(.Version { id: id ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/versions-other.png", msg: .Some(.Ask { ask: .Discard { id: id ?? 0 } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/versions-remove.png", msg: .Some(.Back) },
+                bloodshelf_mac.Step { seconds: 1.0, msg: .Some(.OpenShow { id: show ?? 0 }) },
+                bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/versions-show.png", msg: .Some(.Back) },
             ][0..] { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_VIDEOS") is .Some(_) {
             // A playlist with a show and a film. The server has no playlists before.

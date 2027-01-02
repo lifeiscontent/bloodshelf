@@ -54,6 +54,8 @@ pub enum Msg {
     Speed { percent: u64 }
     /// Plays all songs equally loud, or as they are.
     Even
+    /// The page on top plays this file of the title.
+    Version { id: i64 }
     /// Plays slower or faster.
     Pace { by: i64 }
     Wake
@@ -406,6 +408,8 @@ pub struct State {
     pub lines: u64 = 0,
     /// The speed of films and shows in percent. It stays for the next one.
     pub speed: u64 = 100,
+    /// The file that the person chose on the page of a title, or 0.
+    pub version: i64 = 0,
     /// Songs play as loud as they are.
     pub uneven: bool = false,
     pub fixing: Fixing = Fixing {},
@@ -470,11 +474,13 @@ pub fn find_item(h: Home, id: i64) -> Option<Item> {
     for i in h.films { if i.id == id { return .Some(i.clone()) } }
     for i in h.clips { if i.id == id { return .Some(i.clone()) } }
     for i in h.extras { if i.id == id { return .Some(i.clone()) } }
+    for i in h.versions { if i.id == id { return .Some(i.clone()) } }
     for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
     .None
 }
 
-priv fn find_show(h: Home, id: i64) -> Option<Series> {
+priv fn find_show(h: Home, video: i64) -> Option<Series> {
+    let id = main_id(h, video)
     for s in h.shows { for e in s.episodes { if e.id == id { return .Some(s.clone()) } } }
     .None
 }
@@ -669,6 +675,7 @@ priv fn is_library(s: State) -> bool {
 
 /// Opens the page of a film or a show.
 priv fn open_page(mut s: State, move page: Page) {
+    s.version = 0
     if page is .Details { id } | .Show { id } { let _ = s.visits.insert(id, (s.visits.get(id) ?? 0) + 1) }
     s.pages.push(move page)
 }
@@ -930,6 +937,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.uneven = !s.uneven
             s.orders.push(.Even)
         },
+        .Version { id } => { s.version = id },
         .Pace { by } => set_speed(mut s, speed_by(s.speed, by)),
         .Wake => wake(mut s),
         .Address { text } => { s.sign.address = text.clone() },

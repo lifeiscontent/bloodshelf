@@ -1,0 +1,123 @@
+/// More than one file with the same film or the same episode, such as one in 4K and one in 1080p, or a longer cut. They
+/// are one title in the library, and a person chooses the version on its page.
+namespace bloodshelf
+
+/// A version as a person calls it, and the words in the name of its file.
+priv const EDITIONS: [(str, [str; 3]); 11] = [
+    ("Director's cut", ["director's cut", "directors cut", "director s cut"]), ("Final cut", ["final cut", "", ""]), ("Extended", ["extended", "", ""]),
+    ("Theatrical", ["theatrical", "", ""]), ("Unrated", ["unrated", "", ""]), ("Uncut", ["uncut", "", ""]), ("Special edition", ["special edition", "", ""]),
+    ("Remastered", ["remastered", "", ""]), ("IMAX", ["imax", "", ""]), ("3D", ["3d", "", ""]), ("Black and white", ["black and white", "black & white", ""]),
+]
+
+/// What the name of the file says about this cut of the film. `{edition-Name}` is the form of Plex. People also write
+/// `Film (2001) - Name`.
+priv fn edition_of(path: str) -> str {
+    let name = stem(std.path.file_name(path) ?? "")
+    let lower = std.text.ascii_lower_str(name)
+    let open: Option<u64> = try lower.find("{edition-")
+    if open is .Some(at) {
+        let end: Option<u64> = try lower.find_from("}", at)
+        if end is .Some(e) { return name[at + 9..e].trim().clone() }
+    }
+    let plain = parse_plain(name)
+    let words: Vec<str> = [w.clone() for w in without_brackets(name).replace(".", " ").replace("_", " ").replace("(", " ").replace(")", " ").split(" ") if !w.is_empty()]
+    // The title can have such a word too.
+    let from = plain.title.split(" ").len()
+    if plain.year is .Some(y) { for n in from..words.len() { if words[n] == "$y" { from = n + 1 } } }
+    if from >= words.len() { return "" }
+    let rest = " ${std.text.ascii_lower_str(std.text.join(words[from..].to_vec(), " "))} "
+    for e in EDITIONS { for mark in e.1 { if mark.len() > 0 && rest.contains(" $mark ") { return e.0.clone() } } }
+    if words[from] != "-" || plain.year.is_none() { return "" }
+    let out: Vec<str> = []
+    for w in words[from + 1..] {
+        if FILE_WORDS.any({ x => std.text.eq_ignore_ascii_case(x, w) }) || w == "-" { break }
+        out.push(w.clone())
+    }
+    std.text.join(out, " ")
+}
+
+/// A film in more than one piece, such as `Film cd1` and `Film cd2`. The pieces are not versions.
+priv fn is_piece(path: str) -> bool {
+    let words: Vec<str> = [w.clone() for w in std.text.ascii_lower_str(stem(std.path.file_name(path) ?? "")).replace(".", " ").replace("_", " ").replace("-", " ").split(" ") if !w.is_empty()]
+    words.len() > 1 && marked(words[words.len() - 1], ["cd", "part", "pt", "disc", "disk"]).is_some()
+}
+
+priv fn quality_of(i: Item) -> str {
+    let (long, short) = (std.num.max(i.width, i.height), std.num.min(i.width, i.height))
+    let size = if long >= 3200 || short >= 2000 { "4K" } else if long >= 2400 || short >= 1400 { "1440p" } else if long >= 1800 || short >= 1000 { "1080p" } else if long >= 1200 || short >= 700 { "720p" } else if short >= 560 { "576p" } else if short >= 400 { "480p" } else { "${short}p" }
+    if i.hdr { "$size HDR" } else { size }
+}
+
+priv fn codec_word(codec: str) -> str { match codec { "h264" => "H.264", "hevc" => "HEVC", "av1" => "AV1", "vp9" => "VP9", _ => std.text.ascii_upper_str(codec) } }
+
+@derive(sql.Row)
+priv struct VersionPath { id: i64, path: str }
+
+priv fn same_work(a: Item, b: Item) -> bool { a.season == b.season && a.episode == b.episode && (a.year ?? 0) == (b.year ?? 0) && std.text.eq_ignore_ascii_case(a.title, b.title) }
+
+/// Gives the versions their names, and puts each group behind its main one. That is the one that the person watched last, or
+/// the one with the best picture. `items` has the order of `videos_of`, thus the versions are neighbours.
+priv fn join_versions(mut items: Vec<Item>) needs { sql.Db } fails { sql.Error } {
+    let at: u64 = 0
+    while at < items.len() {
+        let end = at + 1
+        while end < items.len() && same_work(items[at], items[end]) { end += 1 }
+        let group: Vec<u64> = []
+        let cuts: Vec<str> = []
+        if end > at + 1 {
+            for n in at..end {
+                if items[n].home { continue }
+                let path = sql"SELECT path FROM items WHERE id = ${items[n].id}".scalar<str>()?
+                if is_piece(path) { continue }
+                group.push(n)
+                cuts.push(edition_of(path))
+            }
+        }
+        if group.len() > 1 { name_versions(mut items, group, cuts) }
+        at = end
+    }
+}
+
+priv fn name_versions(mut items: Vec<Item>, group: [u64], cuts: [str]) {
+    let main = group[0]
+    for n in group {
+        let a = items[n]
+        let b = items[main]
+        if a.watched_at > b.watched_at || a.watched_at == b.watched_at && a.width * a.height > b.width * b.height { main = n }
+    }
+    let (id, position, duration, seen) = (items[main].id, items[main].position_ms, items[main].duration_ms, items[main].watched_at)
+    let names: Vec<str> = []
+    for k in 0..group.len() {
+        let i = items[group[k]]
+        let quality = quality_of(i)
+        let name = if cuts[k].is_empty() { quality } else { "${cuts[k]}, $quality" }
+        names.push(move name)
+    }
+    for k in 0..group.len() {
+        let n = group[k]
+        let name = names[k].clone()
+        if names.count({ x => x == names[k] }) > 1 {
+            let codec = items[n].video_codec.clone()
+            let same = [m for m in 0..group.len() if names[m] == names[k]]
+            // Two files with equal facts get a number.
+            name = if same.all({ m => m == k || items[group[m]].video_codec != codec }) { "$name ${codec_word(codec)}" } else { "$name, file ${(same.find_index({ m => m == k }) ?? 0) + 1}" }
+        }
+        items[n].version = move name
+        items[n].version_of = id
+        // A cut with a different length has its own place.
+        if (items[n].duration_ms - duration).abs() * 50 <= duration {
+            items[n].position_ms = std.num.min(position, items[n].duration_ms)
+            items[n].watched_at = seen
+        }
+    }
+}
+
+priv fn is_main(i: Item) -> bool { i.version_of == 0 || i.version_of == i.id }
+
+test "the name of a file tells which cut of the film it has" {
+    for (name, want) in [
+        ("Harbour (2020) {edition-Night Tide}.mkv", "Night Tide"), ("Harbour.2020.Directors.Cut.1080p.BluRay.x264.mkv", "Director's cut"), ("Harbour (2020) - Director's Cut.mkv", "Director's cut"),
+        ("Harbour (2020) - Long version 2160p.mkv", "Long version"), ("Harbour (2020) - 1080p.mp4", ""), ("Harbour (2020).mp4", ""), ("The Extended Harbour (2020).mp4", ""), ("Harbour 1080p.mp4", ""),
+    ] { assert edition_of("/f/$name") == want }
+    assert is_piece("/f/Harbour (2020) cd2.avi") && is_piece("/f/Harbour-part1.avi") && !is_piece("/f/Harbour (2020).avi") && !is_piece("/f/Part 2.avi")
+}

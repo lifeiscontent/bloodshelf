@@ -4,7 +4,7 @@ namespace bloodshelf_client
 /// The extras of the film `id`, or of the show that has the episode `id`.
 pub fn extras_of(h: Home, id: i64) -> Vec<Item> {
     if h.extras.is_empty() { return [] }
-    let ids: Vec<i64> = if find_show(h, id) is .Some(s) { [e.id for e in s.episodes] } else { [id] }
+    let ids: Vec<i64> = if find_show(h, id) is .Some(s) { [e.id for e in s.episodes] } else if versions_of(h, id).len() > 0 { [v.id for v in versions_of(h, id)] } else { [id] }
     [x.clone() for x in h.extras if ids.contains(x.extra_of)]
 }
 

@@ -7,7 +7,7 @@ priv const CHAPTER_UNDER: f32 = 66.0
 /// The films that need their chapters now.
 priv fn wanted_chapters(s: State) -> Vec<i64> {
     if s.away { return [] }
-    [id for id in [if p is .Details { id } { id } else { 0i64 } for p in s.pages] if id != 0]
+    [id for id in [if p is .Details { id } { if chosen_of(s, id) is .Some(i) { i.id } else { id } } else { 0i64 } for p in s.pages] if id != 0]
 }
 
 priv fn chapters_shown(s: State, id: i64) -> Vec<ChapterMark> {

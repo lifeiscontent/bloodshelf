@@ -51,8 +51,9 @@ priv fn names_of_video(names: Vec<str>, name: str) -> Vec<str> {
 /// Removes the item `id`. `part` is `one`, or `season` or `show` for all episodes that are with it.
 pub fn remove_items(id: i64, part: str) -> Removal needs { Reels, Shelf, std.sys.Fs, std.sys.Clock, sql.Db } fails { std.sys.IoError, sql.Error } {
     let items = match part {
-        // The extras of a film go with it. Those of a show stay until the show goes.
-        "one" => sql"SELECT id, path, title, season, episode FROM items WHERE missing = 0 AND (id = $id OR extra_of = $id AND (SELECT season FROM items WHERE id = $id) IS NULL) ORDER BY extra_of".query_as<Gone>()?,
+        // The extras of a film go with its last file. Those of a show stay until the show goes.
+        "one" => sql"SELECT id, path, title, season, episode FROM items WHERE missing = 0 AND (id = $id OR extra_of = $id AND (SELECT season FROM items WHERE id = $id) IS NULL
+            AND NOT EXISTS (SELECT 1 FROM items a JOIN items b ON b.id <> a.id AND b.missing = 0 AND b.extra_of = 0 AND b.season IS NULL AND lower(b.title) = lower(a.title) AND COALESCE(b.year, 0) = COALESCE(a.year, 0) WHERE a.id = $id)) ORDER BY extra_of".query_as<Gone>()?,
         "season" | "show" => sql"""
             SELECT i.id, i.path, i.title, i.season, i.episode FROM items i JOIN items f ON f.id = $id
             WHERE i.missing = 0 AND i.season IS NOT NULL AND f.season IS NOT NULL AND lower(i.title) = lower(f.title) AND COALESCE(i.year, 0) = COALESCE(f.year, 0)

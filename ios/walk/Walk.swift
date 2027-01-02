@@ -918,6 +918,39 @@ final class Walk: XCTestCase {
         picture("words hidden")
     }
 
+    /// The server must have the film "Harbour" in 4K and in 1080p, and the show "Lantern" with two files of its first episode.
+    func testVersions() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        touch("Play the version 1080p", whole: true)
+        sleep(1)
+        picture("versions chosen")
+        touch("Play", whole: true)
+        sleep(25)
+        press("Close Button")
+        sleep(2)
+        // The title goes on with this file, and the other file has the same place.
+        picture("versions after")
+        touch("Play the version 4K", whole: true)
+        sleep(1)
+        picture("versions same place")
+        touch("Back", whole: true)
+        touch("Lantern")
+        sleep(1)
+        drag((0.5, 0.8), (0.5, 0.4))
+        sleep(1)
+        picture("versions episode")
+        touch("Play 720p", whole: true)
+        sleep(4)
+        picture("versions episode plays")
+    }
+
     /// The server must have two albums with one song each, which are not equally loud.
     func testEven() {
         app.launch()

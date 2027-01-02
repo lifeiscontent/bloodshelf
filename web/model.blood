@@ -27,13 +27,16 @@ pub struct Item {
     /// The kind of an extra, such as `trailer`, and the film or the episode that it belongs to.
     pub extra: str = "",
     pub extra_of: i64 = 0,
+    /// The name of this file, and the main one, when the title has more than one file.
+    pub version: str = "",
+    pub version_of: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show, web.Wire)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [], pub extras: Vec<Item> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [], pub extras: Vec<Item> = [], pub versions: Vec<Item> = [] }
 
 @derive(std.Json, Eq, Show, web.Wire)
 pub struct Actor { pub name: str }
@@ -470,17 +473,39 @@ pub fn genres_of(i: Item) -> Vec<str> { [g.clone() for g in i.genres.split(", ")
 pub fn find_item(h: Home, id: i64) -> Option<Item> {
     for i in h.films { if i.id == id { return .Some(i.clone()) } }
     for i in h.extras { if i.id == id { return .Some(i.clone()) } }
+    for i in h.versions { if i.id == id { return .Some(i.clone()) } }
     for s in h.shows { for e in s.episodes { if e.id == id { return .Some(e.clone()) } } }
     .None
 }
 
+/// The id of the title in the lists of the library.
+pub fn main_id(h: Home, id: i64) -> i64 {
+    for v in h.versions { if v.id == id { return v.version_of } }
+    id
+}
+
+/// All files of the title, the sharpest first. The result is empty when there is only one.
+pub fn versions_of(h: Home, id: i64) -> Vec<Item> {
+    let main = main_id(h, id)
+    let others: Vec<Item> = [v.clone() for v in h.versions if v.version_of == main]
+    if others.is_empty() { return [] }
+    let .Some(first) = find_item(h, main) else { return [] }
+    let out: Vec<Item> = [move first]
+    for v in move others { out.push(move v) }
+    // The order does not change when the person watches a different file.
+    out.sort_by({ a, b => match b.height.cmp(a.height) { .Equal => a.id.cmp(b.id), x => x } })
+    out
+}
+
 /// Finds the show that has the episode `id`.
-pub fn find_show(h: Home, id: i64) -> Option<Series> {
+pub fn find_show(h: Home, video: i64) -> Option<Series> {
+    let id = main_id(h, video)
     for s in h.shows { if s.episodes.any({ e => e.id == id }) { return .Some(s.clone()) } }
     .None
 }
 
-pub fn next_of(h: Home, id: i64) -> Option<Item> {
+pub fn next_of(h: Home, video: i64) -> Option<Item> {
+    let id = main_id(h, video)
     let .Some(s) = find_show(h, id) else { return .None }
     let .Some(at) = s.episodes.find_index({ e => e.id == id }) else { return .None }
     if at + 1 < s.episodes.len() { .Some(s.episodes[at + 1].clone()) } else { .None }

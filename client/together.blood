@@ -287,7 +287,7 @@ priv fn together_names(s: State) -> str {
 /// The viewing of a film, or of an episode of its show, that the person can join.
 priv fn viewing_of(s: State, id: i64) -> Option<OpenViewing> {
     for v in s.viewings {
-        if v.item_id == id { return .Some(v.clone()) }
+        if main_id(s.home, v.item_id) == main_id(s.home, id) { return .Some(v.clone()) }
         let .Some(show) = find_show(s.home, v.item_id) else { continue }
         if show.episodes.any({ e => e.id == id }) { return .Some(v.clone()) }
     }

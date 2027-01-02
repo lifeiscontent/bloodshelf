@@ -29,13 +29,16 @@ pub struct Item {
     /// The kind of an extra, such as `trailer`, and the film or the episode that it belongs to.
     pub extra: str = "",
     pub extra_of: i64 = 0,
+    /// The name of this file, and the main one, when the title has more than one file. See `versions.blood`.
+    pub version: str = "",
+    pub version_of: i64 = 0,
 }
 
 @derive(std.Json, Eq, Show)
 pub struct Series { pub title: str, pub episodes: Vec<Item> }
 
 @derive(std.Json, Eq, Show)
-pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [], pub extras: Vec<Item> = [] }
+pub struct Home { pub up_next: Vec<Item> = [], pub shows: Vec<Series> = [], pub films: Vec<Item> = [], pub clips: Vec<Item> = [], pub later: Vec<i64> = [], pub extras: Vec<Item> = [], pub versions: Vec<Item> = [] }
 
 @derive(std.Json, Eq, Show)
 priv struct Actor { name: str }

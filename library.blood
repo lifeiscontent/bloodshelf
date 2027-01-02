@@ -116,6 +116,9 @@ pub struct Item {
     /// What kind of extra it is, such as `trailer`, and the film or the episode that it belongs to. See `extras.blood`.
     pub extra: str = "",
     pub extra_of: i64 = 0,
+    /// The name of this file when the title has more than one, and the main one of them. See `versions.blood`.
+    pub version: str = "",
+    pub version_of: i64 = 0,
 }
 
 @derive(Eq, Show)
@@ -359,7 +362,7 @@ priv fn videos_of(person: i64, extras: bool) -> Vec<Item> needs { sql.Db } fails
         SELECT items.id, title, year, items.season, items.episode, duration_ms, width, height, hdr, video_codec, audio_codec,
         COALESCE(w.position_ms, 0) AS position_ms, 0 AS resume_ms,
         NOT ((path LIKE '%.mp4' OR path LIKE '%.m4v' OR path LIKE '%.mov' OR path LIKE '%.3gp' OR path LIKE '%.3g2' OR path LIKE '%.f4v') AND video_codec IN ('h264', 'hevc', 'av1', 'vp9') AND audio_codec IN ('', 'aac', 'mp3', 'alac', 'flac', 'opus')) AS segmented, 0 AS finished, COALESCE(w.watched_at, 0) AS watched_at,
-        extra, extra_of, COALESCE(NULLIF(extra_name, ''), NULLIF(o.name, ''), NULLIF(e.name, ''), n.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
+        extra, extra_of, '' AS version, 0 AS version_of, COALESCE(NULLIF(extra_name, ''), NULLIF(o.name, ''), NULLIF(e.name, ''), n.name, '') AS episode_name, COALESCE(NULLIF(o.plot, ''), e.plot, '') AS episode_plot,
         COALESCE(f.genres, '') AS genres, COALESCE(f.collection, '') AS collection, COALESCE(f.rating, 0.0) AS rating, s.age, items.home, items.turn
         FROM items JOIN shown s ON s.item = CASE WHEN extra_of > 0 THEN extra_of ELSE items.id END AND s.person = $person LEFT JOIN watched w ON w.item = items.id AND w.person = $person
         LEFT JOIN episodes e ON e.work = 'show|' || lower(title) || '|' || COALESCE(year, 0) AND e.season = items.season AND e.episode = items.episode
@@ -367,6 +370,7 @@ priv fn videos_of(person: i64, extras: bool) -> Vec<Item> needs { sql.Db } fails
         LEFT JOIN facts f ON f.work = CASE WHEN items.season IS NULL THEN 'movie|' ELSE 'show|' END || lower(title) || '|' || COALESCE(year, 0)
         WHERE missing = 0 AND (extra_of > 0) = $extras ORDER BY title COLLATE NOCASE, year, items.season, items.episode, extra_name, items.path
         """.query_as<Item>()?
+    if !extras { join_versions(mut items)? }
     for i in 0..items.len() {
         items[i].finished = is_finished(items[i].position_ms, items[i].duration_ms)
         items[i].resume_ms = resume_at(items[i].position_ms, items[i].duration_ms)

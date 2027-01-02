@@ -33,7 +33,7 @@ priv fn forget_finished(id: i64, person: i64) needs { sql.Db } fails { sql.Error
     let items = list_items(person)?
     let .Some(at) = items.find_index({ i => i.id == id }) else { return }
     let work = later_name(items[at])
-    if items.any({ i => later_name(i) == work && !i.finished }) { return }
+    if items.any({ i => is_main(i) && later_name(i) == work && !i.finished }) { return }
     let _ = sql"DELETE FROM later WHERE person = $person AND work = $work".exec()?
 }
 
