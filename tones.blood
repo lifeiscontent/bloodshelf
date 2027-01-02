@@ -74,6 +74,11 @@ priv fn usual(c: remux.Color, light: f64, blue: f64, red: f64) -> (f64, f64, f64
         g = from_pq(g)
         b = from_pq(b)
     }
+    on_screen(r, g, b)
+}
+
+/// Changes light in nits of BT.2020 to the levels of a usual screen.
+priv fn on_screen(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     // All three get the same factor, thus the colour does not change.
     let top = r.max(g).max(b)
     let part = if top > 0.0 { squeeze(top) / top / WHITE } else { 0.0 }
@@ -90,19 +95,24 @@ pub struct Tones { light: Vec<i32>, blue: Vec<i32>, red: Vec<i32> }
 /// The result is `None` when the pictures are not HDR.
 pub fn tones_for(c: remux.Color) -> Option<Tones> {
     if !is_hdr(c) { return .None }
+    .Some(table_of_tones({ l => usual(c, l[0], l[1], l[2]) }))
+}
+
+/// Asks `change` for each colour of the table.
+priv fn table_of_tones(change: [f64; 3] -> (f64, f64, f64)) -> Tones {
     let t = Tones { light: [], blue: [], red: [] }
     let one = (1i32 << FINE).to_f64()
     for red in 0..SIDE {
         for blue in 0..SIDE {
             for light in 0..SIDE {
-                let (y, u, v) = usual(c, (light * 32).to_f64(), (blue * 32).to_f64(), (red * 32).to_f64())
+                let (y, u, v) = change([(light * 32).to_f64(), (blue * 32).to_f64(), (red * 32).to_f64()])
                 t.light.push((y * one).round().to_i32())
                 t.blue.push((u * one).round().to_i32())
                 t.red.push((v * one).round().to_i32())
             }
         }
     }
-    .Some(t)
+    t
 }
 
 /// The value of `table` for one light, between the four columns from `at`.

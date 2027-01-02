@@ -163,7 +163,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
             if wish == "screen=tv" { subtitles.clear() }
             if req.route_id() == 20 {
                 let chapters: Option<Vec<ChapterMark>> = try chapters_of(path)
-                return playlist(film_list(info, subtitles, ListWish { chapters: wish != "screen=tv" && (chapters ?? []).len() > 1, only_usual: wish == "screen=sdr", all_words: wish == "words=pictures", surround: wish != "screen=tv", steady: is_chrome(req) && wish != "screen=tv" }))
+                return playlist(film_list(info, subtitles, ListWish { chapters: wish != "screen=tv" && (chapters ?? []).len() > 1, only_usual: wish == "screen=sdr", draws: wish == "screen=own", all_words: wish == "words=pictures", surround: wish != "screen=tv", steady: is_chrome(req) && wish != "screen=tv" }))
             }
             let track = req.param(1) ?? ""
             if subtitles.any({ s => s.id == track }) { playlist(subtitle_list(info, track)) } else { not_found() }

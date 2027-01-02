@@ -31,7 +31,7 @@ fn Header.skip(mut h: Header, bits: u64) fails { BadHeader } {
 fn Header.flag(mut h: Header) -> bool fails { BadHeader } { h.take(1)? == 1 }
 
 /// An Exp-Golomb number. `most` stops a damaged file from making a long loop.
-priv fn Header.number(mut h: Header, most: u64 = 0xffff_ffff) -> u64 fails { BadHeader } {
+fn Header.number(mut h: Header, most: u64 = 0xffff_ffff) -> u64 fails { BadHeader } {
     let zeros: u64 = 0
     while !h.flag()? {
         zeros += 1
@@ -42,7 +42,7 @@ priv fn Header.number(mut h: Header, most: u64 = 0xffff_ffff) -> u64 fails { Bad
     value
 }
 
-priv fn Header.numbers(mut h: Header, count: u64) fails { BadHeader } {
+fn Header.numbers(mut h: Header, count: u64) fails { BadHeader } {
     for _ in 0..count { let _ = h.number()? }
 }
 

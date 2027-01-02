@@ -1,0 +1,262 @@
+/// Opens films in Dolby Vision profile 5. Many films from the internet have it.
+///
+/// Such a film has its colours in a space of its own, and a usual player shows them green and violet. Each picture
+/// has a small unit beside it (the RPU, ETSI GS CCM 001) with curves. They bring the levels back to a space with
+/// one light part and two colour parts. Two matrices then give the light of red, green and blue.
+///
+/// The other profiles need nothing: below them is a usual HDR10 or HLG film.
+namespace bloodshelf
+
+/// The number of this colour space in ITU-T H.273.
+priv const IPT_C2: u16 = 15
+/// The type of the unit with the curves.
+priv const RPU_UNIT: u8 = 62
+/// A colour from the light that the eye's three sensors get, for light from BT.2020 with white at D65. It is the
+/// opposite of the matrix of Hunt, Pointer and Estevez.
+priv const FROM_EYE: [[f64; 3]; 3] = [
+    [3.06441867716662, -2.165964727873735, 0.10154605070711492],
+    [-0.6561385534652914, 1.785576715987154, -0.12943816252186297],
+    [0.017360825277639415, -0.047244724795331136, 1.0298838995176918],
+]
+
+/// One part of a curve, from `from` up to the next part. `straight` is for a polynomial. `mixed` has one row of seven
+/// numbers for each power, and mixes the three levels.
+priv struct Bend { from: f64, base: f64, straight: Vec<f64> = [], mixed: Vec<[f64; 7]> = [] }
+
+/// The curves for light and the two colours, with the largest level of each.
+priv struct Bends { parts: Vec<Vec<Bend>>, most: Vec<f64> }
+
+/// What the units told up to now. A unit can use the curves and the matrices of the one before it.
+priv struct Dolby { bends: Option<Bends> = .None, to_lms: [[f64; 3]; 3] = [[0.0; 3]; 3], less: [f64; 3] = [0.0; 3], clean: [[f64; 3]; 3] = [[0.0; 3]; 3], ready: bool = false, curves: Vec<u8> = [] }
+
+fn Header.small(mut h: Header) -> f64 fails { BadHeader } {
+    let n = h.take(16)?.to_i64()
+    (if n > 32767 { n - 65536 } else { n }).to_f64()
+}
+
+fn Header.either(mut h: Header) -> i64 fails { BadHeader } {
+    let n = h.number()?.to_i64()
+    if n % 2 == 1 { (n + 1) / 2 } else { -(n / 2) }
+}
+
+/// A number of a curve. `places` is the number of bits below 1, or 0 for a number with its own point.
+fn Header.weight(mut h: Header, places: u64) -> f64 fails { BadHeader } {
+    if places == 0 { return std.f32.from_bits(h.take(32)?.to_u32()).to_f64() }
+    let whole = h.either()?.to_f64()
+    whole + h.take(places)?.to_f64() / (1u64 << places).to_f64()
+}
+
+priv fn read_bends(mut h: Header, depth: u64, places: u64) -> Bends fails { BadHeader } {
+    h.numbers(3)?
+    let top = ((1u64 << depth) - 1).to_f64()
+    let out = Bends { parts: [], most: [] }
+    let corners: Vec<Vec<f64>> = []
+    for _ in 0..3 {
+        let own: Vec<f64> = []
+        let at: u64 = 0
+        // Each corner tells how far it is from the one before it.
+        for _ in 0..h.number(7)? + 2 { at += h.take(depth)?; own.push(at.to_f64() / top) }
+        corners.push(move own)
+    }
+    // The picture is in one piece.
+    if h.number()? != 0 || h.number()? != 0 { fail BadHeader {} }
+    for own in corners {
+        let parts: Vec<Bend> = []
+        for n in 0..own.len() - 1 {
+            if h.number(1)? == 0 {
+                let power = h.number(1)? + 1
+                // Nobody uses a part that is only a line between two values.
+                if power == 1 && h.flag()? { fail BadHeader {} }
+                let straight: Vec<f64> = []
+                for _ in 0..power + 1 { straight.push(h.weight(places)?) }
+                parts.push(Bend { from: own[n], base: 0.0, straight })
+            } else {
+                let powers = h.take(2)? + 1
+                if powers > 3 { fail BadHeader {} }
+                let base = h.weight(places)?
+                let mixed: Vec<[f64; 7]> = []
+                for _ in 0..powers {
+                    let row: [f64; 7] = [0.0; 7]
+                    for k in 0..7u64 { row[k] = h.weight(places)? }
+                    mixed.push(row)
+                }
+                parts.push(Bend { from: own[n], base, mixed })
+            }
+        }
+        out.parts.push(move parts)
+        out.most.push(own[own.len() - 1])
+    }
+    out
+}
+
+/// Reads the unit `data`, with its two first bytes. The result is false for a unit of a different profile, or for a
+/// damaged one.
+fn Dolby.read(mut d: Dolby, data: [u8]) -> bool {
+    let done: Option<bool> = try d.read_unit(data)
+    done ?? false
+}
+
+fn Dolby.read_unit(mut d: Dolby, data: [u8]) -> bool fails { BadHeader } {
+    let h = Header { data: payload_of(data), at: 0 }
+    if h.take(8)? != 25 || h.take(6)? != 2 { return false }
+    let form = h.take(11)?
+    let profile = h.take(4)?
+    h.skip(4)?
+    if !h.flag()? { return false }
+    h.skip(1)?
+    let kind = h.take(2)?
+    let places: u64 = if kind == 0 { h.number(23)? } else { 0 }
+    h.skip(2)?
+    let full = h.flag()?
+    if profile != 0 || !full || form & 0x700 != 0 || kind > 1 || kind == 0 && places == 0 { return false }
+    let depth = h.number(8)? + 8
+    h.numbers(2)?
+    h.skip(1)?
+    let short = h.take(3)? == 1
+    h.skip(1)?
+    // A second layer of pictures is not in this profile.
+    if !h.flag()? { return false }
+    let has_matrix = h.flag()?
+    if h.flag()? { h.numbers(1)? } else {
+        let from = h.at
+        d.bends = .Some(read_bends(mut h, depth, places)?)
+        let end = h.at
+        h.at = from
+        d.curves = []
+        while h.at < end { d.curves.push(h.take(std.num.min(end - h.at, 8))?.to_u8()) }
+    }
+    if has_matrix && !short {
+        h.numbers(3)?
+        for y in 0..3u64 { for x in 0..3u64 { d.to_lms[y][x] = h.small()? / 8192.0 } }
+        for y in 0..3u64 { d.less[y] = h.take(32)?.to_f64() / 268_435_456.0 }
+        for y in 0..3u64 { for x in 0..3u64 { d.clean[y][x] = h.small()? / 16384.0 } }
+        d.ready = true
+    }
+    d.ready && d.bends.is_some()
+}
+
+/// Sends the three levels through the curves. All levels are from 0 to 1.
+priv fn bent(b: Bends, levels: [f64; 3]) -> [f64; 3] {
+    let (i, p, t) = (levels[0], levels[1], levels[2])
+    let mixes: [f64; 7] = [i, p, t, i * p, i * t, p * t, i * p * t]
+    let out = levels
+    for n in 0..3u64 {
+        let x = levels[n].max(b.parts[n][0].from).min(b.most[n])
+        let k: u64 = 0
+        while k + 1 < b.parts[n].len() && b.parts[n][k + 1].from <= x { k += 1 }
+        let sum = b.parts[n][k].base
+        let power: f64 = 1.0
+        for c in b.parts[n][k].straight { sum += c * power; power *= x }
+        let now = mixes
+        for row in b.parts[n][k].mixed { for m in 0..7u64 { sum += row[m] * now[m]; now[m] *= mixes[m] } }
+        out[n] = sum.max(0.0).min(1.0)
+    }
+    out
+}
+
+priv fn turned_by(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    let out: [f64; 3] = [0.0; 3]
+    for y in 0..3u64 { out[y] = m[y][0] * v[0] + m[y][1] * v[1] + m[y][2] * v[2] }
+    out
+}
+
+/// The light of one colour after the curves, in nits of BT.2020.
+fn Dolby.light(d: Dolby, v: [f64; 3]) -> [f64; 3] {
+    let level = turned_by(d.to_lms, [v[0] - d.less[0], v[1] - d.less[1], v[2] - d.less[2]])
+    turned_by(FROM_EYE, turned_by(d.clean, [from_pq(level[0]), from_pq(level[1]), from_pq(level[2])]))
+}
+
+/// The table for the pictures that use this unit.
+fn Dolby.tones(d: Dolby) -> Option<Tones> {
+    let .Some(b) = d.bends else { return .None }
+    .Some(table_of_tones({ v =>
+        let l = d.light(bent(b, [v[0] / 1023.0, v[1] / 1023.0, v[2] / 1023.0]))
+        on_screen(l[0], l[1], l[2])
+    }))
+}
+
+/// Finds the first unit of one type in a packet.
+priv fn unit_in(data: [u8], prefix: u64, kind: u8) -> [u8] {
+    for (a, b) in units_of(data, prefix) { if b - a > 2 && data[a] >> 1 & 63 == kind { return data[a..b] } }
+    []
+}
+
+priv fn unit_prefix(t: remux.Track) -> u64 { if t.codec_private.len() > 21 { (t.codec_private[21] & 3).to_u64() + 1 } else { 4 } }
+
+/// Learns from the first picture what the file does not tell: the parameter sets, and the curves of Dolby Vision.
+/// Some files have the sets only there, and then a player can show the film only from its start.
+priv fn learn_pictures(mut media: remux.Media, track: u64) needs { remux.Source } fails { remux.Error } {
+    let t = media.tracks[track].clone()
+    let c = t.codec_private
+    if !(t.codec is .Hevc) || c.len() < 23 { return }
+    let alone = hevc_sets(c).is_empty()
+    if !alone && c[17] & 7 != 2 { return }
+    let packets = media.packets_of([track])?
+    let .Some(p) = packets.next(media)? else { return }
+    if alone {
+        let full = c[0..22].to_vec()
+        full.push(0)
+        for (a, b) in units_of(p.data, unit_prefix(t)) {
+            let kind = p.data[a] >> 1 & 63
+            if !(kind is 32u8 | 33u8 | 34u8) || b - a > 0xffff { continue }
+            full[22] += 1
+            full.push_bytes([0x80 | kind, 0, 1, (b - a >> 8).to_u8(), (b - a & 255).to_u8()])
+            full.push_bytes(p.data[a..b])
+        }
+        media.tracks[track].codec_private = full
+        // The header for the players then gets the new record.
+        media.tracks[track].sample_entry = .None
+    }
+    let d = Dolby {}
+    if d.read(unit_in(p.data, unit_prefix(t), RPU_UNIT)) { media.tracks[track].color = .Some(remux.Color { primaries: 9, transfer: PQ, matrix: IPT_C2, full_range: true }) }
+}
+
+priv fn is_dolby(t: remux.Track) -> bool { if t.color is .Some(c) { c.matrix == IPT_C2 && c.transfer == PQ } else { false } }
+
+/// The level that the size and the speed of the pictures need. Dolby Vision Streams Within the ISO Base Media File
+/// Format, table 4.
+priv fn dolby_level(t: remux.Track, rate: f64) -> u64 {
+    let load = (t.width.to_u64() * t.height.to_u64()).to_f64() * rate
+    let most: [f64; 9] = [22_118_400.0, 27_648_000.0, 49_766_400.0, 62_208_000.0, 124_416_000.0, 199_065_600.0, 248_832_000.0, 398_131_200.0, 497_664_000.0]
+    for n in 0..most.len() { if load <= most[n] * 1.001 { return n + 1 } }
+    10
+}
+
+/// The entry of the track for players that know Dolby Vision: `dvh1`, with the box `dvcC`.
+priv fn dolby_entry(t: remux.Track, level: u64) -> Vec<u8> {
+    let facts: Vec<u8> = Vec.filled(24, 0)
+    // Version 1.0, the profile, the level, and the marks for the curves and for the pictures.
+    facts[0] = 1
+    facts[2] = (5u64 << 1 | level >> 5).to_u8()
+    facts[3] = ((level & 31) << 3 | 5).to_u8()
+    picture_entry("dvh1", t.width.to_u64(), t.height.to_u64(), [mp4_box("hvcC", [t.codec_private.clone()]), mp4_box("dvcC", [facts])])
+}
+
+/// The tables of a film. Pictures leave the decoder later than they come, thus the last tables stay.
+priv struct Palette { dolby: Dolby = Dolby {}, tables: Vec<(u64, Tones)> = [], last: Vec<u8> = [], next: u64 = 0, times: Vec<(i64, u64)> = [] }
+
+/// The tables that stay. A decoder holds at most 16 pictures, and it gets 16 packets at once.
+priv const MOST_TABLES: u64 = 40
+
+/// Takes the packet of the picture at `at`.
+fn Palette.take(mut p: Palette, data: [u8], prefix: u64, at: i64) {
+    let unit = unit_in(data, prefix, RPU_UNIT)
+    if !unit.is_empty() && p.dolby.read(unit) && (p.next == 0 || p.dolby.curves != p.last) {
+        if p.dolby.tones() is .Some(t) {
+            if p.tables.len() >= MOST_TABLES { let _: Option<(u64, Tones)> = try p.tables.remove(0) }
+            p.tables.push((p.next, t))
+            p.next += 1
+            p.last = p.dolby.curves.clone()
+        }
+    }
+    if p.next == 0 { return }
+    if p.times.len() >= 64 { p.times = p.times[32..].to_vec() }
+    p.times.push((at, p.next - 1))
+}
+
+/// The place in `tables` for the picture at `at`.
+fn Palette.place(p: Palette, at: i64) -> Option<u64> {
+    let n = p.times.find_index({ t => t.0 == at })?
+    let id = p.times[n].1
+    p.tables.find_index({ t => t.0 == id })
+}

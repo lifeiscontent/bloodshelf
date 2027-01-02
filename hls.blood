@@ -73,7 +73,9 @@ priv struct SoundGroup { id: str, codecs: Vec<str>, bits: u64 = 0 }
 /// With `surround`, the list also has AAC sound with six channels, which a Chromecast cannot play. With `chapters`, it
 /// names the file with the chapters. With `steady`, all pictures have the same codec, and all sounds too: Chrome stops
 /// when one of them changes while the film plays.
-pub struct ListWish { pub only_usual: bool = false, pub all_words: bool = false, pub surround: bool = false, pub chapters: bool = false, pub steady: bool = false }
+/// What a player asks for. A player that `draws` the pictures itself gets those of Dolby Vision profile 5 without their
+/// curves from macOS, and a browser made from Chrome does not know them.
+pub struct ListWish { pub only_usual: bool = false, pub all_words: bool = false, pub surround: bool = false, pub chapters: bool = false, pub steady: bool = false, pub draws: bool = false }
 
 /// The browsers that are made from Chrome.
 pub fn is_chrome(req: http.Request) -> bool { (req.header("user-agent") ?? "").contains(" Chrome/") }
@@ -89,6 +91,7 @@ priv fn picture_lines(info: StreamInfo, group: Option<SoundGroup>, less: u64, ha
     let groups = "${if group is .Some(g) { ",AUDIO=\"${g.id}\"" } else { "" }}${if has_text { ",SUBTITLES=\"SUBTITLES\"" } else { "" }}"
     if info.mime.len() > 0 { out.push("#EXT-X-STREAM-INF:BANDWIDTH=${std.num.max(info.bitrate.saturating_sub(less), info.bitrate / 2)},CODECS=\"${codecs_of(info.mime)}$sounds\",RESOLUTION=${info.width}x${info.height},VIDEO-RANGE=${info.range}$groups\npicture/list.m3u8\n") }
     if wish.only_usual && (info.range != "SDR" || wish.steady && !is_avc(info.mime)) && info.qualities.len() > 0 { out.clear() }
+    else if (wish.draws || wish.steady) && codecs_of(info.mime).starts_with("dvh1") && info.qualities.len() > 0 { out.clear() }
     else if wish.steady && out.len() > 0 && !is_avc(info.mime) {
         // The new pictures follow the speed of the network. They are only as good as the film when one of them is as large.
         if info.range != "SDR" || !info.qualities.any({ q => q.height + 8 >= info.height }) { return out }

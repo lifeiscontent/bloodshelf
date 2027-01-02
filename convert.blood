@@ -126,7 +126,7 @@ pub fn qualities(t: remux.Track) -> Vec<Quality> fails { BadMedia } {
 
 /// A decoded picture and its time in the segments, in nanoseconds. With 10 `bits`, a sample has two bytes.
 /// `w` and `h` are 0 for the size of the track. `woven` is true when each second line comes from a different moment.
-priv struct Shot { at: i64, planes: Vec<u8>, bits: u64 = 8, w: u64 = 0, h: u64 = 0, woven: bool = false, top_first: bool = false }
+priv struct Shot { at: i64, planes: Vec<u8>, bits: u64 = 8, w: u64 = 0, h: u64 = 0, woven: bool = false, top_first: bool = false, table: Option<u64> = .None }
 
 /// Takes the samples of an HEVC picture. An HDR picture keeps its 10 bits until it has its new colours.
 priv fn shot_of(mut p: hevcdec.Picture, hdr: bool) -> Shot {
@@ -261,6 +261,9 @@ pub struct Converter {
     size: Size
     /// The new colours of an HDR film.
     tones: Option<Tones>
+    /// The colours of a film in Dolby Vision can change with each picture.
+    palette: Palette
+    dolby: bool
     /// The pictures of an H.264 film can be interlaced.
     woven: bool
     decoder: AnyDecoder
@@ -287,12 +290,14 @@ priv fn is_woven(t: remux.Track) -> bool {
 
 priv fn open_converter(path: str, stamp: str, lines: u64, size: Size, v: u64, zero: i64, start: i64, index: u64) -> Converter needs { remux.Source, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     let media = remux.open()?
+    learn_pictures(mut media, v)?
     let packets = media.packets_of([v])?
     let _ = packets.seek(media, v, NANOSECOND.convert(zero + start + NEAR, media.tracks[v].time_base))?
     let decoder = open_decoder(media.tracks[v]) catch { avc.Error { reason } | hevcdec.Error { reason } => fail bad_picture(reason) }
+    let dolby = is_dolby(media.tracks[v])
     let tones = tones_for(colour_of(media.tracks[v]) ?? remux.Color {})
     let woven = is_woven(media.tracks[v])
-    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, tones, media: move media, packets: move packets, video: v, zero, size, woven, decoder: move decoder }
+    Converter { path: path.clone(), stamp: stamp.clone(), lines, next: index, tones, palette: Palette {}, dolby, media: move media, packets: move packets, video: v, zero, size, woven, decoder: move decoder }
 }
 
 /// Reads packets until all pictures before `end` are there.
@@ -360,6 +365,7 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
                     continue
                 }
                 count += 1
+                if c.dolby { c.palette.take(s.data, prefix, s.at) }
                 for (a, b) in units_of(s.data, prefix) {
                     // The tag comes back with the picture. A time is never negative here.
                     let _: Option<()> = try d.unit(s.data[a..b], std.num.max(s.at, 0).to_u64())
@@ -402,8 +408,9 @@ priv fn Converter.decode(mut c: Converter, start: i64, shrinker: Shrinker) -> bo
     // The decoder needs the pictures before `start`, but the player does not.
     let useful: Vec<Shot> = []
     for shot in move raw { if shot.at >= start { useful.push(move shot) } }
+    if c.dolby { for n in 0..useful.len() { useful[n].table = c.palette.place(useful[n].at) } }
     if c.decoder is .Old(_) || c.woven || shrinker.is_needed() || c.tones.is_some() {
-        useful = std.tasks.par_map(useful, { shot => finish_shot(shot, shrinker, c.tones) })
+        useful = std.tasks.par_map(useful, { shot => finish_shot(shot, shrinker, if shot.table is .Some(n) { .Some(c.palette.tables[n].1.clone()) } else { c.tones }) })
     }
     c.ready.append_move(move useful)
     !last

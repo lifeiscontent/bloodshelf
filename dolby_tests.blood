@@ -1,0 +1,31 @@
+/// Opens the colours of Dolby Vision profile 5.
+namespace bloodshelf
+
+/// The unit of one picture of "Sol Levante" (Netflix, CC BY 4.0), which Dolby gives for tests.
+priv const CURVES: str = "7c01190809004061b6506e200005027218a43e1001e029801ffc00fffa804f2326ee1b80299ff540a81cb0953462186ffbc40a8346a2456680193bb35a855b8effffff734a1f2a218717ba3329e6b7dba8bcd37e29d997c4d532a3f2ecf63b46df7192ca279ede01b8f1c00c0b95e33d81bd2a0d48c677bf14d420edce4000063e0d224001f8b6088640000217d4ae0000030000100000030010000003008573fd47fd47fd468573fd47fd47fd468573fffe0000030000030000030000c8401f01c2a300300802dfbaa900c0282174f889819800800400020225115c080500000300000300000300120c07d0000207c002d4da12eaa580"
+
+test "a film in Dolby Vision has the same light as its HDR10 version" {
+    let unit = std.enc.hex_decode_vec(CURVES)?
+    let d = Dolby {}
+    assert d.read(unit)
+    let .Some(b) = d.bends else { assert false; return }
+    // The levels of three places without detail, from the same picture of the two versions.
+    let places: [([f64; 3], [f64; 3]); 3] = [([571.0, 456.0, 445.0], [471.0, 555.0, 518.0]), ([58.0, 430.0, 456.0], [124.0, 549.0, 508.0]), ([149.0, 423.0, 437.0], [192.0, 566.0, 501.0])]
+    for (own, other) in places {
+        let l = d.light(bent(b, [own[0] / 1023.0, own[1] / 1023.0, own[2] / 1023.0]))
+        let (y, u, v) = on_screen(l[0], l[1], l[2])
+        let (a, e, o) = usual(remux.Color { primaries: 9, transfer: PQ, matrix: 9, full_range: false }, other[0], other[1], other[2])
+        assert (y - a).abs() < 4.0 && (u - e).abs() < 4.0 && (v - o).abs() < 4.0
+    }
+    // A damaged unit gives no colours, and does not stop the server.
+    for n in 0..unit.len() / 2 { let broken = Dolby {}; assert !broken.read(unit[0..n]) }
+}
+
+test "only a player that knows Dolby Vision gets its pictures" {
+    let info = StreamInfo {
+        mime: "video/mp4; codecs=\"dvh1.05.06\"", bitrate: 9, width: 3840, height: 2160, range: "PQ", duration: 4.0, segments: [], sounds: [], pieces: [],
+        qualities: [Quality { lines: 1080, width: 1920, height: 1080, bitrate: 8, mime: "video/mp4; codecs=\"avc1.640028\"" }],
+    }
+    assert film_list(info, [], ListWish {}).contains("dvh1.05.06")
+    for wish in [ListWish { draws: true }, ListWish { steady: true }] { let list = film_list(info, [], wish); assert !list.contains("dvh1") && list.contains("converted/1080") }
+}

@@ -218,7 +218,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                 .Open { id, from_ms } => {
                     close_all(mut film)
                     let turn = if s.film.len() > 0 { s.film[0].item.turn } else { 0 }
-                    let (from, proof) = if bloodshelf_client.local_film(s, id) is .Some(name) { (bloodshelf_client.file_address("${start.data}/Downloads", name), "") } else { (bloodshelf_client.player_address(s, l.to, "media/$id"), l.to.cookie.clone()) }
+                    let (from, proof) = if bloodshelf_client.local_film(s, id) is .Some(name) { (bloodshelf_client.file_address("${start.data}/Downloads", name), "") } else { ("${bloodshelf_client.player_address(s, l.to, "media/$id")}?screen=own", l.to.cookie.clone()) }
                     if Film.open(from, proof, turn) is .Some(f) { film.push_linear(move f) }
                     if film.len() > 0 {
                         if from_ms > 0 { film[0].seek(from_ms.to_f64() / 1000.0) }

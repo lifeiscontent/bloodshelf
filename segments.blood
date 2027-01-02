@@ -57,7 +57,7 @@ pub enum StreamPart { Header, Segment { index: u64 } }
 @derive(Copy, Eq, Show)
 pub enum StreamKind { Picture, Converted { lines: u64 }, Sound { track: u64 }, Aac { track: u64, wide: bool = false } }
 
-priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, range: str, zero: i64, as_is: bool, turn: u64 }
+priv struct Plan { path: str, stamp: str, remuxer: remux.Remuxer, sounds: Vec<SoundTrack>, qualities: Vec<Quality>, load: Load, width: u64, height: u64, range: str, zero: i64, as_is: bool, turn: u64, dolby: u64 }
 
 priv fn bad(e: remux.Error) -> BadMedia { BadMedia { reason: e.describe() } }
 
@@ -82,6 +82,7 @@ pub fn probe_segmented(path: str) -> MediaInfo needs { Reels, std.sys.Fs } fails
     provide { Film(path) } {
         let media = remux.open() catch { e => fail bad(e) }
         let picked = pick_tracks(media)?
+        learn_pictures(mut media, picked[0]) catch { e => fail bad(e) }
         let video = media.tracks[picked[0]]
         let info = MediaInfo {
             duration_ms: ((media.duration ?? 0.0) * 1000.0).to_i64(),
@@ -121,6 +122,7 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source, std.sys.F
     // The picture is first, then the sound that plays first, then the other sounds.
     let tracks = pick_tracks(media)?
     // MP4 has no place for some old codecs, and no player gets them. The parts of the film need only a name for them.
+    learn_pictures(mut media, tracks[0]) catch { e => fail bad(e) }
     let pictures = media.tracks[tracks[0]].clone()
     if !pictures.can_mux() { media.tracks[tracks[0]].sample_entry = .Some(picture_entry("old ", pictures.width.to_u64(), pictures.height.to_u64(), [])) }
     for t in media.tracks {
@@ -132,6 +134,8 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source, std.sys.F
     let rate = picture_rate(media, tracks[0]) catch { e => fail bad(e) }
     let load = load_of(pictures, rate)
     let turn = film_turn(path)
+    let dolby = if is_dolby(pictures) { dolby_level(pictures, rate) } else { 0 }
+    if dolby > 0 { media.tracks[tracks[0]].sample_entry = .Some(dolby_entry(pictures, dolby)) }
     let (width, height) = upright(pictures.width.to_u64(), pictures.height.to_u64(), turn)
     for n in 0..qualities.len() {
         let (w, h) = upright(qualities[n].width, qualities[n].height, turn)
@@ -144,7 +148,7 @@ priv fn make_plan(path: str, stamp: str) -> Plan needs { remux.Source, std.sys.F
     for n in 0..sounds.len() {
         if tracks.contains(sounds[n].id) { sounds[n].mime = remuxer.mime_of([sounds[n].id]) catch { e => fail bad(e) } }
     }
-    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, range, zero, as_is: plays_somewhere(pictures), turn }
+    Plan { path: path.clone(), stamp: stamp.clone(), remuxer, sounds, qualities, load, width, height, range, zero, as_is: plays_somewhere(pictures), turn, dolby }
 }
 
 /// Makes the parts of a segmented video.
@@ -172,7 +176,7 @@ priv fn plan_index(mut plans: Vec<Plan>, path: str, stamp: str) -> u64 needs { r
 priv fn stream_info(p: Plan, bytes: u64, paces: Paces) -> StreamInfo fails { remux.Error } {
     let qualities = useful_qualities(p.qualities, p.load, paces)
     StreamInfo {
-        mime: if p.as_is { p.remuxer.mime_of([p.remuxer.tracks()[0]])? } else { "" },
+        mime: if p.dolby > 0 { "video/mp4; codecs=\"dvh1.05.${if p.dolby < 10 { "0" } else { "" }}${p.dolby}\"" } else if p.as_is { p.remuxer.mime_of([p.remuxer.tracks()[0]])? } else { "" },
         bitrate: std.num.max((bytes.to_f64() * 8.0 / p.remuxer.duration().max(1.0)).to_u64(), 1),
         width: p.width,
         height: p.height,
@@ -226,7 +230,9 @@ priv fn make_part(p: Plan, kind: StreamKind, part: StreamPart) -> Option<Vec<u8>
 priv fn convert_part(converters: std.sync.Shared<std.sync.Mutex<Vec<Converter>>>, cut: Cut, lines: u64, part: StreamPart, paces: std.sync.Shared<std.sync.Mutex<Paces>>, waiting: std.sync.Shared<std.sync.Mutex<u64>>) -> Option<Vec<u8>> needs { remux.Source, std.sys.Clock, std.tasks.Tasks } fails { BadMedia, remux.Error } {
     match part {
         .Header => {
-            let .Some(header) = converted_init(remux.open()?.tracks[cut.track], lines)? else { return .None }
+            let media = remux.open()?
+            learn_pictures(mut media, cut.track)?
+            let .Some(header) = converted_init(media.tracks[cut.track], lines)? else { return .None }
             turn_header(mut header, cut.turn)
             .Some(header)
         },

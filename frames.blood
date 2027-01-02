@@ -104,7 +104,10 @@ priv fn hevc_frame(t: remux.Track, data: [u8]) -> Vec<u8> needs { std.tasks.Task
         for (a, b) in units_of(data, prefix) { d.unit(data[a..b], 0)? }
         d.finish()?
         let .Some(p) = d.take() else { return [] }
-        let .Some(tones) = tones_for(colour_of(t) ?? remux.Color {}) else { return p.take_8bit() }
+        let palette = Palette {}
+        if is_dolby(t) { palette.take(data, prefix, 0) }
+        let own: Option<Tones> = if palette.tables.is_empty() { tones_for(colour_of(t) ?? remux.Color {}) } else { .Some(palette.tables[0].1.clone()) }
+        let .Some(tones) = own else { return p.take_8bit() }
         let (w, h) = (p.width, p.height)
         let shot = shot_of(mut p, true)
         tones.change(deep_samples(shot.planes, shot.bits), w, h)
@@ -169,6 +172,7 @@ pub fn preview(path: str, ms: i64) -> Option<Vec<u8>> needs { Reels, std.sys.Fs,
     let turn = film_turn(path)
     provide { Film(path) } {
         let media = remux.open() catch { e => fail bad(e) }
+        if media.tracks.find_index({ t => t.kind is .Video }) is .Some(v) { learn_pictures(mut media, v) catch { e => fail bad(e) } }
         let found = frame_at(media, ms, PREVIEW_HEIGHT, turn) catch {
             BadMedia { reason } => fail BadMedia { reason: reason.clone() },
             e => fail bad(e),
@@ -183,6 +187,7 @@ priv fn best_frame(path: str, duration_ms: i64) -> Option<Vec<u8>> needs { Reels
     let turn = film_turn(path)
     provide { Film(path) } {
         let media = remux.open() catch { e => fail bad(e) }
+        if media.tracks.find_index({ t => t.kind is .Video }) is .Some(v) { learn_pictures(mut media, v) catch { e => fail bad(e) } }
         let best: Option<Frame> = .None
         let most = -1.0
         for place in PLACES {

@@ -47,6 +47,8 @@ priv const STSD: u32 = 0x73747364
 priv const VIDE: u32 = 0x76696465
 priv const SOUN: u32 = 0x736f756e
 priv const COLR: u32 = 0x636f6c72
+priv const DVCC: u32 = 0x64766343
+priv const DVVC: u32 = 0x64767643
 priv const NCLX: u32 = 0x6e636c78
 priv const HVCC: u32 = 0x68766343
 /// The bytes of a picture entry in `stsd` before its own boxes.
@@ -108,7 +110,7 @@ priv fn read_duration(data: [u8], b: Mp4Box) -> i64 fails { BadMedia } {
 priv fn codec_name(code: u32) -> str {
     match code {
         0x61766331 | 0x61766333 => "h264",
-        0x68766331 | 0x68657631 => "hevc",
+        0x68766331 | 0x68657631 | 0x64766831 | 0x64766865 => "hevc",
         0x61763031 => "av1",
         0x76703039 => "vp9",
         0x6d703461 => "aac",
@@ -128,6 +130,10 @@ priv fn read_hdr(data: [u8], stsd: Mp4Box) -> bool fails { BadMedia } {
     let entry = box_header(data[stsd.body + 8..stsd.end], stsd.body + 8, stsd.end)?
     if entry.end - entry.body < PICTURE_ENTRY { return false }
     let (from, to) = (entry.body + PICTURE_ENTRY, entry.end)
+    // A film in Dolby Vision can tell its light only here. Number 2 is for a usual film below it.
+    for kind in [DVCC, DVVC] {
+        if find_box(data, from, to, kind)? is .Some(facts) { if facts.end - facts.body > 4 { return data[facts.body + 4] >> 4 != 2 } }
+    }
     if find_box(data, from, to, COLR)? is .Some(colr) {
         if colr.end - colr.body >= 8 && std.bytes.load_u32_be(data, colr.body) == NCLX {
             return is_hdr(remux.Color { transfer: std.bytes.load_u16_be(data, colr.body + 6) })

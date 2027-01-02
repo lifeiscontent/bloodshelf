@@ -168,11 +168,11 @@ priv fn read_downloads(to: Server) -> Vec<Download> needs { Store } {
 }
 
 /// Chooses the pictures and the sound. The server cannot make each size of each video.
-priv fn choose_copy(to: Server, mut d: Download) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
+priv fn choose_copy(to: Server, mut d: Download, fetches: bool) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
     let info = get(to, "/api/items/${d.item.id}/stream")?.json<Stream>()?
     let smaller: Vec<Quality> = [q for q in info.qualities if q.height < info.height]
-    // The players of Apple do not play all pictures as they are.
-    let plays = ["avc1", "avc3", "hvc1", "hev1"].any({ x => info.mime.contains(x) })
+    // The players of Apple do not play all pictures as they are. Only the one of the phone shows Dolby Vision correctly.
+    let plays = ["avc1", "avc3", "hvc1", "hev1"].any({ x => info.mime.contains(x) }) || fetches && info.mime.contains("dvh1")
     d.lines = if limit_of(smaller, d.lines) is .Some(q) { q.lines } else if !plays && info.qualities.len() > 0 { info.qualities[0].lines } else { 0 }
     let sounds: Vec<SoundTrack> = [t.clone() for t in info.sounds if t.mime.len() > 0 || t.converts]
     if sounds.len() > 0 {
@@ -201,7 +201,7 @@ priv fn step_download(to: Server, move d: Download, fetches: bool) -> Download n
         return d
     }
     if !d.chosen {
-        choose_copy(to, mut d)?
+        choose_copy(to, mut d, fetches)?
         keep_pages(to, id)?
         d.chosen = true
         if !write_download(to, d) { fail_download(mut d, "This device has no space.") }

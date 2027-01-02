@@ -100,6 +100,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - It plays MP4, MOV, MKV, WebM, AVI, FLV, WMV, ASF, MPEG-TS, M2TS, MPEG and VOB files. The pictures can be H.264, HEVC, AV1, VP9, VP8, MPEG-4 (DivX and Xvid), the three first versions of the MPEG-4 of Microsoft (DivX 3), Windows Media 7, 8 and 9, VC-1, H.263, Sorenson Spark and VP6 (the formats of old Flash films), MPEG-2, MPEG-1 or Motion JPEG. It changes the pictures or the sound when a device cannot play them, and it repairs the lines of old interlaced recordings.
 - The quality follows the speed of the network. The player gets the original when the network is fast enough, and a smaller picture when it is not. In Firefox, the quality is fixed.
 - A screen with HDR gets the original light of an HDR film (HDR10 or HLG). For all other screens, the server changes the light and the colours, thus the film does not look grey. Firefox shows the original file, with pale colours.
+- It plays films with Dolby Vision. A film with only Dolby Vision (profile 5) goes unchanged to an iPhone, an iPad or a browser that says that it can show it. For all other screens, the server calculates the correct colours from the data of Dolby in the file. From the other profiles, it uses the HDR10 or HLG picture, without the additional layer of a disc.
 - The server measures how fast its processor is, and offers only the qualities that it can make while a video plays. A server with one slow core sends the files as they are.
 - A device gets Dolby Digital and FLAC sound as the file has it, when it can play that. Other devices get AAC.
 - It changes the sound of old cameras and games to AAC: ADPCM (Microsoft, IMA and QuickTime), A-law and µ-law.
@@ -154,7 +155,7 @@ The two apps share their pages, which are in `client/`. The web app is in `web/`
 - The web app plays one song at a time: you start the next song yourself. In a playlist of films, you also start the next film. The keys for media on the keyboard of a Mac do not work yet.
 - It has no app for a TV, Android, Windows or Linux.
 - In the browser, a video does not change your history, and you cannot choose its sound or quality. Firefox does not play MKV files and live TV. The [open issues](https://github.com/lifeiscontent/bloodshelf/issues) tell what this waits for. The apps do all of this.
-- It does not know Dolby Vision. A film with only Dolby Vision (profile 5) has wrong colours.
+- Firefox and a server that is too slow to change the pictures show a film with only Dolby Vision (profile 5) with wrong colours. On the Mac, the app shows such a film with normal light, not with HDR.
 - A browser does not show the subtitles that are pictures. On an iPhone or iPad, they are not in the small picture above other apps or on a TV with AirPlay.
 - A computer that is not fast cannot change interlaced HD recordings while they play. Then a device gets only the original, and a channel that sends interlaced H.264 has no smaller quality.
 

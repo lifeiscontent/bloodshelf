@@ -58,7 +58,7 @@ Other decoders and the encoders come from [bloodmpeg](https://github.com/Harjjot
 
 1. **The file becomes an index.** MP4 and MKV files have one. For all other kinds, a reader such as `avi.blood`, `asf.blood` or `transport.blood` makes it. The result is a *reel* (`reel.blood`): the header of an MP4 file that does not exist, and the places of its bytes in the real file. Nothing is copied. Thus the rest of the server knows only MP4 and MKV.
 2. **The server offers what it has.** `segments.blood` cuts the video into pieces at its key pictures. `hls.blood` lists the pieces and the qualities. The original comes first, when the device can play it.
-3. **The server changes only what it must.** `sound.blood` changes sound to AAC. `convert.blood` makes smaller pictures, or H.264 pictures from old kinds. It makes a piece when a player asks for it, and does not keep the result on the disk.
+3. **The server changes only what it must.** `sound.blood` changes sound to AAC. `convert.blood` makes smaller pictures, or H.264 pictures from old kinds. `tones.blood` and `dolby.blood` change HDR colours for a normal screen. It makes a piece when a player asks for it, and does not keep the result on the disk.
 4. **The processor sets the limit.** `pace.blood` measures how fast the computer changes pictures. The list has only the qualities that the computer can make in time.
 
 To add a kind of file, write a reader that makes a reel. To add a kind of sound, write a decoder in its own package, and open it in `hearing.blood`.
