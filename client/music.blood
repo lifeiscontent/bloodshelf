@@ -12,6 +12,8 @@ pub struct Song {
     pub duration_ms: i64,
     /// The type of the sound that a TV gets from the server.
     pub tv: str = "audio/mpeg",
+    /// How loud the song is, in hundredths of LUFS. 0 is not known.
+    pub loudness: i64 = 0,
 }
 
 /// One album. `id` is its first song, which also has the cover.
@@ -28,9 +30,9 @@ pub struct Record {
     pub songs: Vec<Song>,
 }
 
-/// A song in the queue. `record` is the id of its album.
+/// A song in the queue. `record` is the id of its album, and `loudness` is that of the full album.
 @derive(Eq, Show)
-pub struct Tune { pub song: Song, pub record: i64, pub album: str, pub artist: str }
+pub struct Tune { pub song: Song, pub record: i64, pub album: str, pub artist: str, pub loudness: i64 = 0 }
 
 /// The music that plays, and what comes after it.
 pub struct Listening {
@@ -138,8 +140,8 @@ pub fn take_music(mut s: State, move music: Vec<Record>) {
     fill_lists(mut s)
 }
 
-priv fn tune_of(r: Record, n: u64) -> Tune { Tune { song: r.songs[n].clone(), record: r.id, album: r.title.clone(), artist: if r.songs[n].artist.is_empty() { r.artist.clone() } else { r.songs[n].artist.clone() } } }
-priv fn queue_of(r: Record) -> Vec<Tune> { [tune_of(r, n) for n in 0..r.songs.len()] }
+priv fn tune_of(r: Record, n: u64, loudness: i64) -> Tune { Tune { song: r.songs[n].clone(), record: r.id, album: r.title.clone(), artist: if r.songs[n].artist.is_empty() { r.artist.clone() } else { r.songs[n].artist.clone() }, loudness } }
+priv fn queue_of(r: Record) -> Vec<Tune> { let loudness = album_loudness(r.songs); [tune_of(r, n, loudness) for n in 0..r.songs.len()] }
 
 /// Plays an album from its song `n`. The album 0 is all the albums on the page of the music.
 priv fn listen(mut s: State, id: i64, n: u64, mix: bool) {

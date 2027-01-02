@@ -917,4 +917,27 @@ final class Walk: XCTestCase {
         sleep(1)
         picture("words hidden")
     }
+
+    /// The server must have two albums with one song each, which are not equally loud.
+    func testEven() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Music", whole: true)
+        sleep(1)
+        touch("Shuffle all", whole: true)
+        sleep(3)
+        touch("Next song", whole: true)
+        sleep(3)
+        touch("You", whole: true)
+        sleep(1)
+        drag((0.5, 0.8), (0.5, 0.4))
+        picture("even on")
+        touch("Turn off", whole: true)
+        sleep(2)
+        picture("even off")
+        touch("Turn on", whole: true)
+        sleep(2)
+    }
 }

@@ -654,6 +654,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
                 let removed = s.account.removed
                 panel(mut v, "Removed", [Row { name: name_of_removed(removed[n]), facts: facts_of_removed(removed[n]), all: [Button { text: "Put back", msg: .Do { order: .PutBack { n } } }, Button { text: "Delete now", msg: .Ask { ask: .Drop { n } } }] } for n in 0..removed.len()], wide, phone)
             }
+            if s.music.len() > 0 { panel(mut v, "Music", [loudness_row(s)], wide, phone) }
             let server: Vec<Row> = []
             if !signed { server.push(Row { name: "No sign-in", facts: "Only this computer can use the server. Make an account to invite people and to watch on other devices.", all: [Button { text: "Make your account", msg: .Own }] }) }
             if s.own.folder.len() > 0 {

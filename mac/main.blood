@@ -118,6 +118,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let first = kept.address.is_empty()
     if first { kept.address = OWN_ADDRESS }
     s.me = kept.person
+    s.uneven = kept.uneven
     s.own = bloodshelf_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, stays: kept.stays, name: std.sys.Env.hostname() ?? "" }
     s.can_add = true
     let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
@@ -252,6 +253,10 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     bloodshelf_client.save(mut s, mut l)
                 },
                 .Seek { seconds } => { if film.len() > 0 { film[0].seek(seconds) } },
+                .Even => {
+                    balance(s, script.len() > 0, songs)
+                    write_settings(start.settings, bloodshelf_client.settings_of(s, l))
+                },
                 .Speed => { if film.len() > 0 { film[0].keep_rate(bloodshelf_client.speed_of(s)) } },
                 .Volume { level } => { if film.len() > 0 { film[0].set_volume(level) } },
                 .Close => {

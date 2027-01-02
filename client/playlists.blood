@@ -28,7 +28,7 @@ pub fn fill_lists(mut s: State) {
         for id in p.parts {
             if list.video { if find_item(s.home, id) is .Some(i) { list.items.push(move i) }; continue }
             let found: Option<(u64, u64)> = try places.get(id)
-            if found is .Some(at) { list.tunes.push(tune_of(s.music[at.0], at.1)) }
+            if found is .Some(at) { list.tunes.push(tune_of(s.music[at.0], at.1, album_loudness(s.music[at.0].songs))) }
         }
         s.lists.push(move list)
     }
@@ -61,7 +61,7 @@ priv fn tunes_of_kept(s: State, k: Kept) -> Vec<Tune> {
     match k {
         .Album { id } => if find_record(s, id) is .Some(r) { queue_of(r) } else { [] },
         .Song { id } => {
-            for r in s.music { for n in 0..r.songs.len() { if r.songs[n].id == id { return [tune_of(r, n)] } } }
+            for r in s.music { for n in 0..r.songs.len() { if r.songs[n].id == id { return [tune_of(r, n, album_loudness(r.songs))] } } }
             []
         },
         .Video { .. } | .Show { .. } => [],

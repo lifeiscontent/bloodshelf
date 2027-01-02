@@ -567,13 +567,13 @@ pub fn obey(mut s: State, album: Album, mut l: Line, o: Order) -> Rest needs { u
             for d in move std.mem.replace(mut s.forgotten, []) { l.ask(.Forget { download: move d }) }
             .Player
         },
-        .Copy | .Folder | .Share | .Stay | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again => .Player,
+        .Copy | .Folder | .Share | .Stay | .Restart | .AddFilms | .OpenAir { .. } | .Open { .. } | .Play | .Pause | .Seek { .. } | .Volume { .. } | .Close | .Sound { .. } | .Cues | .Limit { .. } | .Hear | .HearOn | .HearOff | .HearAt { .. } | .Silence | .Queue | .Again | .Even => .Player,
         .Cast { .. } | .CastOff | .Speed | .Level { .. } => .Nothing,
     }
 }
 
 /// What the app remembers of its server now.
-pub fn settings_of(s: State, l: Line) -> Settings { Settings { address: l.to.address.clone(), key: l.to.key.clone(), place: l.to.place.clone(), cookie: l.to.cookie.clone(), person: s.me, folder: s.own.folder.clone(), shared: s.own.shared, stays: s.own.stays } }
+pub fn settings_of(s: State, l: Line) -> Settings { Settings { address: l.to.address.clone(), key: l.to.key.clone(), place: l.to.place.clone(), cookie: l.to.cookie.clone(), person: s.me, folder: s.own.folder.clone(), shared: s.own.shared, stays: s.own.stays, uneven: s.uneven } }
 
 /// What the app remembers between two starts.
 @derive(std.Json, Eq, Show)
@@ -590,4 +590,6 @@ pub struct Settings {
     pub shared: bool = false,
     /// That server goes on when the app is closed.
     pub stays: bool = false,
+    /// Songs play as loud as they are. See `loudness.blood`.
+    pub uneven: bool = false,
 }

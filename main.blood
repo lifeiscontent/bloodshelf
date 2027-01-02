@@ -168,6 +168,17 @@ priv fn keep_intros() needs { Reels, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks,
     }
 }
 
+/// Measures the songs, one at a time.
+priv fn keep_loudness() needs { Reels, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sql.Db } {
+    loop {
+        measure_songs() catch {
+            std.tasks.Cancelled { .. } => return,
+            e => say("error: cannot keep the loudness of the songs: ${std.text.show(e)}"),
+        }
+        std.tasks.sleep(INTRO_PAUSE) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
 /// Stops this program when the program `pid` is gone, also when that one crashed. An app that has the
 /// server inside it uses this. The process id 0 is no program.
 priv fn stop_with(pid: u64) needs { std.sys.Process, std.tasks.Tasks } {
@@ -218,6 +229,8 @@ priv fn run_server(args: Args, recover: str) needs { std.sys.Host, bloodshelf_aw
             defer std.tasks.Task.cancel(move painter)
             let listener = fork { keep_intros() }
             defer std.tasks.Task.cancel(move listener)
+            let scales = fork { keep_loudness() }
+            defer std.tasks.Task.cancel(move scales)
             let copier = fork { make_copies() }
             defer std.tasks.Task.cancel(move copier)
             let guides = fork { keep_guides() }

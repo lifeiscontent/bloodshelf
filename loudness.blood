@@ -1,0 +1,131 @@
+/// Measures how loud each song is, thus an app can play all songs equally loud.
+///
+/// A song that is louder than `EVEN` plays with less volume. Tags with such numbers exist, but most songs do not have them,
+/// and programs write them in different ways. Thus the server measures each song by itself, as ITU-R BS.1770 tells.
+namespace bloodshelf
+
+/// `loudness` is in hundredths of LUFS. It is 0 when the song is silent, or when the server did not measure it.
+/// `measured` is the stamp of the file that the server measured.
+priv const LOUDNESS: str = "ALTER TABLE songs ADD COLUMN loudness INTEGER NOT NULL DEFAULT 0; ALTER TABLE songs ADD COLUMN measured TEXT NOT NULL DEFAULT ''"
+
+/// The pause between two songs, which leaves the computer to the people.
+priv const SONG_REST: std.time.Duration = std.time.Duration { ns: 50_000_000 }
+
+/// A filter with two samples of memory.
+@derive(Copy)
+priv struct Shelving { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, x: f64 = 0.0, y: f64 = 0.0 }
+
+fn Shelving.pass(mut f: Shelving, v: f64) -> f64 {
+    let out = f.b0 * v + f.x
+    f.x = f.b1 * v - f.a1 * out + f.y
+    f.y = f.b2 * v - f.a2 * out
+    out
+}
+
+/// The head of a person makes high sounds louder. BS.1770 gives this filter for 48000 samples in one second. These
+/// numbers give the same filter for each rate.
+priv fn high_bend(rate: f64) -> Shelving {
+    let (k, q) = (std.f64.tan(3.141592653589793 * 1681.974450955533 / rate), 0.7071752369554196f64)
+    let (high, band) = (1.584864701130855f64, 1.258720930232562f64)
+    let all = 1.0 + k / q + k * k
+    Shelving { b0: (high + band * k / q + k * k) / all, b1: 2.0 * (k * k - high) / all, b2: (high - band * k / q + k * k) / all, a1: 2.0 * (k * k - 1.0) / all, a2: (1.0 - k / q + k * k) / all }
+}
+
+/// People hear very low sounds less.
+priv fn low_bend(rate: f64) -> Shelving {
+    let (k, q) = (std.f64.tan(3.141592653589793 * 38.13547087602444 / rate), 0.5003270373238773f64)
+    let all = 1.0 + k / q + k * k
+    Shelving { b0: 1.0, b1: -2.0, b2: 1.0, a1: 2.0 * (k * k - 1.0) / all, a2: (1.0 - k / q + k * k) / all }
+}
+
+/// Measures stereo sound. `steps` has the strength of each tenth of a second.
+priv struct Meter { high: [Shelving; 2], low: [Shelving; 2], step: u64, sum: f64 = 0.0, count: u64 = 0, steps: Vec<f64> = [] }
+
+fn Meter.new(rate: u64) -> Meter {
+    let (h, l) = (high_bend(rate.to_f64()), low_bend(rate.to_f64()))
+    Meter { high: [h, h], low: [l, l], step: std.num.max(rate / 10, 1) }
+}
+
+fn Meter.take(mut m: Meter, sound: [f32]) {
+    for n in 0..sound.len() / 2 {
+        for side in 0..2u64 {
+            let v = m.low[side].pass(m.high[side].pass(sound[n * 2 + side].to_f64()))
+            m.sum += v * v
+        }
+        m.count += 1
+        if m.count == m.step {
+            m.steps.push(m.sum / m.step.to_f64())
+            m.sum = 0.0
+            m.count = 0
+        }
+    }
+}
+
+priv fn level_of(strength: f64) -> f64 { -0.691 + 10.0 * strength.log10() }
+
+/// The loudness in LUFS. Silent parts do not count: first those below -70, and then those that are 10 below the rest.
+fn Meter.loudness(m: Meter) -> Option<f64> {
+    if m.steps.len() < 4 { return .None }
+    let blocks = [(m.steps[n] + m.steps[n + 1] + m.steps[n + 2] + m.steps[n + 3]) / 4.0 for n in 0..m.steps.len() - 3]
+    let gate: f64 = -70.0
+    for _ in 0..2u64 {
+        let (sum, count) = (0.0f64, 0u64)
+        for b in blocks { if b > 0.0 && level_of(b) > gate { sum += b; count += 1 } }
+        if count == 0 { return .None }
+        if gate > -70.0 { return .Some(level_of(sum / count.to_f64())) }
+        gate = std.f64.max(level_of(sum / count.to_f64()) - 10.0, -69.999)
+    }
+    .None
+}
+
+priv fn index_once(path: str) -> Reel needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    provide { remux.file.OnDisk(path) } {
+        let tape = Tape.open()?
+        make_reel(path, "", index_tape(mut tape)?)?
+    }
+}
+
+/// MP3, AAC and FLAC files have packets and no index. This makes one in the memory, because the server needs it one time.
+priv layer Indexed(path: str): remux.Source needs { std.sys.Fs } fails { BadMedia, std.sys.IoError } {
+    let reel: Reel = index_once(path)?
+
+    fn size() -> u64 fails { remux.Source.Error } { reel.size }
+    fn read(at: u64, len: u64) -> Vec<u8> fails { remux.Source.Error } { read_reel(reel, path, at, len)? }
+}
+
+priv fn measure() -> Option<f64> needs { remux.Source } fails { BadMedia, remux.Error } {
+    let media = remux.open()?
+    let .Some(track) = media.tracks.find_index({ t => t.kind is .Audio && sound_codec(t).is_some() }) else { return .None }
+    let t = media.tracks[track]
+    let .Some(codec) = sound_codec(t) else { return .None }
+    let core = sound_rate(media, track)?
+    let packets = media.packets_of([track])?
+    let ear = open_ear(t, codec)?
+    let meter: Vec<Meter> = []
+    while packets.next(media)? is .Some(p) {
+        let heard: Option<(Ear, Vec<f32>)> = try (move ear).hear(p.data, t.time_base.convert(p.pts, NANOSECOND) * core.to_i64() / 1_000_000_000)
+        let .Some((next, sound)) = heard else { ear = open_ear(t, codec)?; continue }
+        ear = move next
+        if sound.is_empty() { continue }
+        // HE-AAC gives two samples for each sample of its core.
+        if meter.is_empty() { meter.push(Meter.new(if codec is .Aac && sound.len() == 4096 { core * 2 } else { core })) }
+        meter[0].take(sound)
+    }
+    if meter.is_empty() { .None } else { meter[0].loudness() }
+}
+
+@derive(sql.Row)
+priv struct Unmeasured { id: i64, path: str, stamp: str }
+
+/// Measures the songs that are new or different. It stops when the server stops.
+pub fn measure_songs() needs { Reels, std.sys.Fs, std.tasks.Tasks, sql.Db } fails { sql.Error, std.tasks.Cancelled } {
+    for s in sql"SELECT id, path, stamp FROM songs WHERE missing = 0 AND measured <> stamp".query_as<Unmeasured>()? {
+        let found: Option<Option<f64>> = try {
+            if song_kind(s.path) is .Some(.Mp3 | .Aac | .Flac) { provide { Indexed(s.path) } { measure()? } } else { provide { Film(s.path) } { measure()? } }
+        }
+        // A damaged song gets no number, thus the server does not read it again.
+        let loudness = ((found ?? .None) ?? 0.0) * 100.0
+        let _ = sql"UPDATE songs SET loudness = ${loudness.round().to_i64()}, measured = ${s.stamp} WHERE id = ${s.id}".exec()?
+        std.tasks.sleep(SONG_REST)?
+    }
+}

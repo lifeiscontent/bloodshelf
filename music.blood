@@ -61,6 +61,8 @@ pub struct Song {
     pub codec: str,
     /// The type of the sound that a TV gets.
     pub tv: str,
+    /// How loud the song is, in hundredths of LUFS, or 0. See `loudness.blood`.
+    pub loudness: i64,
 }
 
 /// One album. `id` is its first song, which also has the cover.
@@ -81,13 +83,13 @@ pub struct Record {
 @derive(sql.Row)
 priv struct SongRow {
     id: i64, title: str, artist: str, album: str, album_artist: str, record: str, year: Option<i64>, genres: str,
-    disc: i64, track: i64, duration_ms: i64, codec: str, path: str, heard_at: i64,
+    disc: i64, track: i64, duration_ms: i64, codec: str, path: str, heard_at: i64, loudness: i64,
 }
 
 /// Lists the albums that `person` can hear, by the artist and the year.
 pub fn list_music(person: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error } {
     let rows = sql"""
-        SELECT s.id, s.title, s.artist, s.album, s.album_artist, s.record, s.year, s.genres, s.disc, s.track, s.duration_ms, s.codec, s.path, COALESCE(h.heard_at, 0) AS heard_at
+        SELECT s.id, s.title, s.artist, s.album, s.album_artist, s.record, s.year, s.genres, s.disc, s.track, s.duration_ms, s.codec, s.path, s.loudness, COALESCE(h.heard_at, 0) AS heard_at
         FROM songs s JOIN heard_by b ON b.song = s.id AND b.person = $person LEFT JOIN heard h ON h.song = s.id AND h.person = $person
         WHERE s.missing = 0 ORDER BY s.record, s.disc, s.track, s.path
         """.query_as<SongRow>()?
@@ -103,7 +105,7 @@ pub fn list_music(person: i64) -> Vec<Record> needs { sql.Db } fails { sql.Error
         if out[at].year.is_none() { out[at].year = r.year }
         for g in r.genres.split("\n") { add_genre(mut out[at].genres, g) }
         out[at].heard_at = std.num.max(out[at].heard_at, r.heard_at)
-        out[at].songs.push(Song { id: r.id, title: r.title.clone(), artist: r.artist.clone(), disc: r.disc, track: r.track, duration_ms: r.duration_ms, codec: r.codec.clone(), tv: tv_type(r.path, r.codec) })
+        out[at].songs.push(Song { id: r.id, title: r.title.clone(), artist: r.artist.clone(), disc: r.disc, track: r.track, duration_ms: r.duration_ms, codec: r.codec.clone(), tv: tv_type(r.path, r.codec), loudness: r.loudness })
     }
     out.sort_by({ a, b =>
         let by_artist = std.text.ascii_lower_str(a.artist).cmp(std.text.ascii_lower_str(b.artist))

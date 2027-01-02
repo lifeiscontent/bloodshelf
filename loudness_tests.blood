@@ -1,0 +1,40 @@
+namespace bloodshelf
+
+/// A tone of 1000 Hz in two channels with this strength, as samples of 16 bits.
+priv fn tone(strength: f64, seconds: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in 0..seconds * 48_000 {
+        let v = (std.f64.sin(n.to_f64() * 2.0 * 3.141592653589793 / 48.0) * strength * 32767.0).round().to_i64()
+        let bits = (v & 0xFFFF).to_u64()
+        for _ in 0..2u64 { out.push((bits & 255).to_u8()); out.push((bits >> 8).to_u8()) }
+    }
+    out
+}
+
+// EBU Tech 3341, test 1: this tone at -23 dBFS has -23.0 LUFS. Test 3 adds quiet parts, which do not count.
+test "the server measures a FLAC file with a tag in front as the EBU does, and only one time" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, ReelsLive, std.tasks.PoolTasks } {
+        open_library()?
+        let encoder = flac.Encoder.new(flac.Format { sample_rate: 48_000, channels: 2, bits_per_sample: 16 })?
+        let file = std.bytes.of_str("ID3")
+        file.push_bytes([3, 0, 0, 0, 0, 0, 2, 0, 0, 0x66, 0x4C, 0x61, 0x43, 0x80, 0, 0, 34])
+        let head = encoder.stream_header()
+        file.push_bytes(head[head.len() - 34..])
+        let pcm = tone(0.0158489, 5)
+        pcm.push_bytes(tone(0.0707946, 20))
+        pcm.push_bytes(tone(0.0158489, 5))
+        for at in 0..pcm.len() / 16_384 { file.push_bytes(encoder.encode_frame(pcm[at * 16_384..at * 16_384 + 16_384])?) }
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/a.flac", file)?
+        std.sys.Fs.write("/v/b.mp3", std.bytes.of_str("This is not a song."))?
+        for name in ["a.flac", "b.mp3"] { let _ = sql"INSERT INTO songs(path, stamp, folder, title, artist, album, album_artist, record, disc, track, duration_ms, codec) VALUES(${"/v/$name"}, 's', '/', 'Tide', '', '', '', '', 1, 1, 30000, 'flac')".exec()? }
+        measure_songs()?
+        let all = sql"SELECT loudness FROM songs WHERE measured = stamp ORDER BY path".query_as<Loud>()?
+        assert all.len() == 2
+        assert (all[0].loudness + 2300).abs() <= 5
+        assert all[1].loudness == 0
+    }
+}
+
+@derive(sql.Row)
+priv struct Loud { loudness: i64 }

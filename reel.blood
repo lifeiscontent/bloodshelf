@@ -325,6 +325,7 @@ priv fn index_tape(mut t: Tape) -> Vec<Strip> needs { remux.Source } fails { Bad
     if d.len() < 16 { fail bad_reel("the file is too small") }
     let past = past_id3(mut t)?
     match if past + 4 <= t.size { four(t.bytes(past, 4)?, 0) } else { "" } {
+        "FLAC" => return index_flac(mut t, past)?,
         "WVPK" => return index_wavpack(mut t, past)?,
         "MAC." | "MACF" => return index_ape(mut t, past)?,
         "TTA1" => return index_tta(mut t, past)?,

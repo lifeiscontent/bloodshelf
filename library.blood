@@ -169,6 +169,7 @@ priv fn catalogue_versions() -> Vec<sql.Migration> {
         sql.Migration { version: 24, name: "named_episodes", up: "CREATE TABLE named_episodes(item INTEGER PRIMARY KEY, name TEXT NOT NULL); DELETE FROM notes" },
         sql.Migration { version: 25, name: "later", up: LATER.clone() },
         sql.Migration { version: 26, name: "extras", up: EXTRAS.clone() },
+        sql.Migration { version: 27, name: "loudness", up: LOUDNESS.clone() },
     ]
 }
 

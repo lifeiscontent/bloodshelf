@@ -125,6 +125,7 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
     self = [super init];
     _songs = @[];
     _player = [AVQueuePlayer new];
+    [_player addObserver:self forKeyPath:@"currentItem" options:0 context:nil];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
     [center addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
@@ -162,6 +163,17 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
     SongItem *item = [[SongItem alloc] initWithAsset:asset_at(url, _cookie)];
     item.number = number;
     return item;
+}
+
+// Each song has its own volume, thus all songs are equally loud.
+- (void)balance {
+    SongItem *now = (SongItem *)_player.currentItem;
+    if (now && now.number < (NSInteger)_songs.count) _player.volume = _songs[now.number][6].floatValue;
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    (void)path; (void)object; (void)change; (void)context;
+    if (NSThread.isMainThread) [self balance]; else dispatch_async(dispatch_get_main_queue(), ^{ [self balance]; });
 }
 
 // The song after this one, or -1.
@@ -733,10 +745,12 @@ static NSArray *songs_in(NSString *lines) {
     NSMutableArray *songs = [NSMutableArray new];
     for (NSString *line in [lines componentsSeparatedByString:@"\n"]) {
         NSArray *parts = [line componentsSeparatedByString:@"\t"];
-        if (parts.count == 6) [songs addObject:parts];
+        if (parts.count == 7) [songs addObject:parts];
     }
     return songs;
 }
+
+void media_phone_even(void) { dispatch_async(dispatch_get_main_queue(), ^{ [shown.music balance]; }); }
 
 void media_phone_queue(const uint8_t *lines, size_t length, uint64_t at) {
     NSArray *songs = songs_in(text(lines, length));

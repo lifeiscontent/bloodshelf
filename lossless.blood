@@ -22,6 +22,80 @@ priv fn past_id3(mut t: Tape) -> u64 needs { remux.Source } fails { BadMedia } {
     if end < t.size { end } else { 0 }
 }
 
+/// The check of a FLAC header. RFC 9639, section 9.1.8.
+priv fn flac_sum(d: [u8]) -> u8 {
+    let sum: u8 = 0
+    for b in d {
+        sum = sum ^ b
+        for _ in 0..8u64 { sum = if sum & 0x80 != 0 { (sum << 1) ^ 7 } else { sum << 1 } }
+    }
+    sum
+}
+
+/// The number at the start of a FLAC frame, and where it ends. The number counts frames, or samples when the sizes
+/// differ.
+priv fn flac_number(d: [u8]) -> Option<u64> {
+    if d.len() < 20 || d[0] != 0xFF || d[1] & 0xFE != 0xF8 || d[2] & 0xF0 == 0 || d[2] & 15 == 15 || d[3] & 1 != 0 { return .None }
+    let (value, more, at) = (d[4].to_u64(), 0u64, 5u64)
+    if d[4] >= 0xC0 {
+        let mask: u8 = 0x80
+        while d[4] & mask != 0 && mask > 1 { more += 1; mask = mask >> 1 }
+        value = (d[4] & (mask - 1)).to_u64()
+        more -= 1
+    } else if d[4] >= 0x80 { return .None }
+    for _ in 0..more {
+        if d[at] & 0xC0 != 0x80 { return .None }
+        value = value << 6 | (d[at] & 63).to_u64()
+        at += 1
+    }
+    at += match d[2] >> 4 { 6 => 1u64, 7 => 2, _ => 0 } + match d[2] & 15 { 12 => 1u64, 13 | 14 => 2, _ => 0 }
+    if at >= d.len() || flac_sum(d[0..at]) != d[at] { return .None }
+    .Some(value)
+}
+
+/// Finds the frames of a FLAC file. They do not tell their size, but each header has a number and a check.
+priv fn index_flac(mut t: Tape, base: u64) -> Vec<Strip> needs { remux.Source } fails { BadMedia } {
+    let (at, last, facts): (u64, bool, Vec<u8>) = (base + 4, false, [])
+    while !last {
+        let d = t.bytes(at, 4)?
+        last = d[0] & 0x80 != 0
+        let size = load_u24_be(d, 1)
+        if d[0] & 127 == 0 { if size < 34 { fail bad_reel("the header of FLAC is damaged") }; facts = t.bytes(at + 4, 34)? }
+        at += 4 + size
+    }
+    if facts.is_empty() { fail bad_reel("the header of FLAC is damaged") }
+    let (rate, channels) = (load_u24_be(facts, 10) >> 4, (facts[12] >> 1 & 7).to_u64() + 1)
+    if rate == 0 { fail bad_reel("the header of FLAC is damaged") }
+    let least = std.num.max(load_u24_be(facts, 4), 10)
+    let (clips, now): (Vec<Clip>, i64) = ([], 0)
+    while at + 20 <= t.size {
+        let head = t.bytes(at, 20)?
+        let .Some(number) = flac_number(head) else {
+            // The first frame must be here. A tag can follow the last one.
+            if clips.is_empty() { fail bad_reel("the file has no sound") }
+            break
+        }
+        let samples = flac_samples(head) ?? 0
+        let next = at + least
+        loop {
+            if next + 20 > t.size { next = t.size; break }
+            let from = t.reach(next, 20)?
+            let spot = from
+            while spot + 20 <= t.window.len() && (t.window[spot] != 0xFF || t.window[spot + 1] != head[1]) { spot += 1 }
+            next += spot - from
+            if spot + 20 > t.window.len() { continue }
+            if flac_number(t.window[spot..spot + 20]) is .Some(n) { if n == number + (if head[1] & 1 == 0 { 1 } else { samples.to_u64() }) { break } }
+            next += 1
+        }
+        clips.push(Clip { from: at, size: next - at, at: now, key: true })
+        if clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
+        now += samples
+        at = next
+    }
+    let entry = sound_entry("fLaC", channels, 16, rate, [mp4_box("dfLa", [[0u8, 0, 0, 0, 0x80, 0, 0, 34], move facts])])
+    [Strip { is_video: false, entry, rate: rate.to_i64(), last: 4096, size: t.size, runs: [Run { from: 0, at: 0 }], clips }]
+}
+
 /// A head has a list with the places of its frames, thus its size comes from its first bytes.
 priv fn whole_head(mut t: Tape, at: u64, first: u64, size: fn([u8]) -> Option<u64>) -> Vec<u8> needs { remux.Source } fails { BadMedia } {
     let d = t.bytes(at, std.num.min(first, t.size - at))?

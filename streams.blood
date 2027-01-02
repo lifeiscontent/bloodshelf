@@ -10,7 +10,7 @@ pub fn is_dsd(name: str) -> bool { ends_in(name, [".dsf", ".dff"]) }
 /// The kind of the packets that start at `at`. The second packet must follow the first.
 priv fn stream_kind(mut t: Tape, at: u64) -> Option<FrameKind> needs { remux.Source } fails { BadMedia } {
     let d = t.bytes(at, std.num.min(t.size - at, 65_536))?
-    for kind in [FrameKind.Ac3, .Dts, .Mpeg] {
+    for kind in [FrameKind.Ac3, .Dts, .Mpeg, .Adts] {
         let .Some(h) = frame_head(kind, d) else { continue }
         if h.samples > 0 && h.size + head_bytes(kind) <= d.len() && frame_head(kind, d[h.size..]).is_some() { return .Some(kind) }
     }
@@ -27,6 +27,7 @@ priv fn index_stream(mut t: Tape, base: u64, kind: FrameKind) -> Vec<Strip> need
         if c.clips.len() > MAX_CLIPS { fail bad_reel("the file has too many packets") }
         if c.clips.is_empty() && at > base + TAPE_WINDOW * 4 { break }
     }
+    c.settle()
     let .Some(entry) = c.entry() else { fail bad_reel("the file has no sound") }
     [Strip { is_video: false, entry, rate: c.rate.to_i64(), last: c.samples.to_i64(), size: t.size, runs: [Run { from: 0, at: 0 }], clips: c.clips.clone() }]
 }

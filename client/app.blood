@@ -52,6 +52,8 @@ pub enum Msg {
     Quality { lines: u64 }
     /// Plays at this part of the usual speed, in percent.
     Speed { percent: u64 }
+    /// Plays all songs equally loud, or as they are.
+    Even
     /// Plays slower or faster.
     Pace { by: i64 }
     Wake
@@ -205,7 +207,7 @@ pub enum Msg {
 
 /// What the player must do.
 @derive(Copy, Eq, Show)
-pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Speed, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
+pub enum Order { Folder, Copy, Share, Stay, Restart, Open { id: i64, from_ms: i64 }, Play, Pause, Seek { seconds: f64 }, Volume { level: f32 }, Even, Speed, Close, Connect, Person { id: i64 }, Leave, Sound { n: u64 }, Cues, Limit { width: u64, height: u64 }, Focus, Matches, FindWords, GetWords { n: u64 }, Choose { work: i64 }, Account, Submit, Invite { guest: bool, id: i64 }, NoPin { id: i64 }, Limits { id: i64 }, CancelInvite { id: i64 }, PutBack { n: u64 }, SignOut { id: i64 }, Short, AddFilms, Watch { id: i64, viewing: i64 }, Music, Hear, HearOn, HearOff, HearAt { seconds: f64 }, Silence, Queue, Again, Deeds, Photos { id: i64 }, Tv, Air { id: i64 }, OpenAir { id: i64 }, Programs, Others { id: i64 }, Over, Fetch { id: i64 }, Unfetch { id: i64 }, Wish { id: i64 }, Cast { n: u64, id: i64, from_ms: i64 }, CastOff, Level { to: f64 } }
 
 @derive(Copy)
 pub struct Loaded {
@@ -404,6 +406,8 @@ pub struct State {
     pub lines: u64 = 0,
     /// The speed of films and shows in percent. It stays for the next one.
     pub speed: u64 = 100,
+    /// Songs play as loud as they are.
+    pub uneven: bool = false,
     pub fixing: Fixing = Fixing {},
     pub finds: Finds = Finds {},
     /// The albums, and the text that the person looks for in them.
@@ -922,6 +926,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             wake(mut s)
         },
         .Speed { percent } => set_speed(mut s, percent),
+        .Even => {
+            s.uneven = !s.uneven
+            s.orders.push(.Even)
+        },
         .Pace { by } => set_speed(mut s, speed_by(s.speed, by)),
         .Wake => wake(mut s),
         .Address { text } => { s.sign.address = text.clone() },

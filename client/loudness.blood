@@ -1,0 +1,60 @@
+/// Plays all songs equally loud. The server measures each song. See `loudness.blood` of the server.
+namespace bloodshelf_client
+
+/// Louder songs get less volume, to this loudness in hundredths of LUFS. A player cannot make a song louder than it is,
+/// thus a very quiet song stays as it is. Most songs are louder than this.
+priv const EVEN: i64 = -1800
+/// A song that the server did not measure is probably as loud as most new songs.
+priv const USUAL: i64 = -1100
+
+/// The loudness of a full album: the mean of the strength of its songs.
+priv fn album_loudness(songs: [Song]) -> i64 {
+    let (sum, time) = (0.0f64, 0.0f64)
+    for s in songs {
+        if s.loudness == 0 { continue }
+        let long = std.num.max(s.duration_ms, 1).to_f64()
+        sum += std.f64.pow(10.0, s.loudness.to_f64() / 1000.0) * long
+        time += long
+    }
+    if time == 0.0 { 0 } else { ((sum / time).log10() * 1000.0).round().to_i64() }
+}
+
+/// The volume from 0 to 1 that gives this loudness.
+priv fn volume_for(loudness: i64) -> f32 {
+    let by = EVEN - (if loudness == 0 { USUAL } else { loudness })
+    if by >= 0 { 1.0 } else { std.f64.pow(10.0, by.to_f64() / 2000.0).to_f32() }
+}
+
+/// The volume of the song `n` of the queue. Songs of one album that follow each other keep their difference, because a
+/// quiet song of an album must be quiet.
+pub fn volume_at(s: State, n: u64) -> f32 {
+    if s.uneven || s.ear.is_empty() || n >= s.ear[0].tunes.len() { return 1.0 }
+    let all = s.ear[0].tunes
+    let t = all[n]
+    let beside = n > 0 && all[n - 1].record == t.record || n + 1 < all.len() && all[n + 1].record == t.record
+    volume_for(if beside { t.loudness } else { t.song.loudness })
+}
+
+pub fn volume_now(s: State) -> f32 { if s.ear.is_empty() { 1.0 } else { volume_at(s, s.ear[0].at) } }
+pub fn volume_next(s: State) -> f32 { if following(s) is .Some(n) { volume_at(s, n) } else { 1.0 } }
+
+priv fn loudness_row(s: State) -> Row {
+    Row {
+        name: "Equal loudness", facts: if s.uneven { "Off. Some songs are much louder than others." } else { "On. An album keeps its quiet songs." },
+        all: [Button { text: if s.uneven { "Turn on" } else { "Turn off" }, msg: .Even }],
+    }
+}
+
+test "a loud song gets less volume, and the songs of an album keep their difference" {
+    let loud = Song { id: 1, title: "Tide", artist: "", disc: 1, track: 1, duration_ms: 200_000, loudness: -800 }
+    let quiet = Song { id: 2, loudness: -2000, ..loud.clone() }
+    let both = album_loudness([loud.clone(), quiet.clone()])
+    // The mean of the strength is near the loud song.
+    assert both == -1074
+    let tunes: Vec<Tune> = [Tune { song: loud.clone(), record: 1, album: "Harbour", artist: "Ada", loudness: both }, Tune { song: quiet.clone(), record: 1, album: "Harbour", artist: "Ada", loudness: both }, Tune { song: loud.clone(), record: 9, album: "Copper", artist: "Bo", loudness: -800 }]
+    let s = State { ear: [Listening { tunes: move tunes }] }
+    assert volume_at(s, 0) == volume_at(s, 1)
+    assert std.f32.abs(volume_at(s, 2) - 0.3162) < 0.001
+    s.uneven = true
+    assert volume_at(s, 2) == 1.0
+}
