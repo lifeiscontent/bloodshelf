@@ -221,7 +221,7 @@ priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { Ree
         // Many players cannot play Ogg or WMA. They get a list of parts with AAC.
         SONG_ROUTE => match std.text.from_utf8_lossy(req.query()) {
             "screen=tv" => playlist("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\"\n$id?parts\n"),
-            q => if is_far_song(path) || q == "parts" { playlist(song_list(path, id)?) } else { stream(path, song_type(path), req)? },
+            q => if is_far_song(path) || q == "parts" { playlist(song_list(path, id)?) } else { stream(path, song_type(path), req, if song_kind(path) is .Some(.Flac) { flac_start(path)? } else { 0 })? },
         },
         SONG_PART_ROUTE => {
             if !is_far_song(path) && !(song_kind(path) is .Some(.M4a | .Aiff)) { return not_found() }

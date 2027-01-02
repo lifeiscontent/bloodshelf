@@ -23,10 +23,11 @@ priv fn item_id(req: http.Request) -> Option<i64> {
 priv fn not_found() -> http.Response { http.Response.error_json(404, "not_found", "This item is not in the library.") }
 
 /// Sends the file at `path`, or the part that the client asks for. Its content has the type `kind`.
-priv fn stream(path: str, kind: str, req: http.Request) -> http.Response needs { std.sys.Fs, Files } fails { std.sys.IoError } {
+/// Sends a file, or the part of it that the player asks for. The player does not see the first `skip` bytes.
+priv fn stream(path: str, kind: str, req: http.Request, skip: u64 = 0) -> http.Response needs { std.sys.Fs, Files } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    let size = std.sys.Fs.stat_fd(fd)?.len
+    let size = std.sys.Fs.stat_fd(fd)?.len.saturating_sub(skip)
     if req.head.method is .Head {
         return http.Response { status: 200, content_type: kind.clone(), headers: "", body: .SizedEmpty(size) }
             .with_header("Accept-Ranges", "bytes")
@@ -40,11 +41,11 @@ priv fn stream(path: str, kind: str, req: http.Request) -> http.Response needs {
         .None | .Ignore => (200u16, 0u64, size),
     }
     let whole = end - from <= WINDOW
-    let res = http.Response.bytes(status, if whole { std.sys.Fs.read_exact_at(fd, from, end - from)? } else { [] })
+    let res = http.Response.bytes(status, if whole { std.sys.Fs.read_exact_at(fd, skip + from, end - from)? } else { [] })
         .with_header("Content-Type", kind)
         .with_header("Accept-Ranges", "bytes")
     if status == 206 { res = res.with_header("Content-Range", "bytes $from-${end - 1}/$size") }
-    if whole { res } else { res.with_header(PART_HEADER, "${Files.start(path, from, end)}") }
+    if whole { res } else { res.with_header(PART_HEADER, "${Files.start(path, skip + from, skip + end)}") }
 }
 
 priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Copies, Live, http.Client, Reels, Files, Together, std.tasks.Tasks, std.sys.Fs, sql.Db, Shelf, Segments, Matches, std.sys.Clock, std.sys.Random, Guard, crypto.Crypto } fails { std.os.Errno, NoAnswer, sql.Error, std.sys.IoError, BadMedia, UnsupportedMedia } {

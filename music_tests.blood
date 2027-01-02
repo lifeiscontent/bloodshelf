@@ -280,3 +280,17 @@ test "songs become albums, and a person hears only the libraries that the owner 
         assert list_music(1)?[1].heard_at > 0
     }
 }
+
+test "a FLAC file with an ID3 tag in front has its own tags, and the player gets it without that tag" {
+    provide { std.sys.MemFs } {
+        let data = std.bytes.of_str("ID3\u{4}\u{0}\u{0}\u{0}\u{0}\u{1}\u{2}")
+        data.push_bytes(Vec.filled(130, 0u8))
+        data.push_bytes(flac_file(9, ["TITLE=Compass"]))
+        std.sys.Fs.write("/a.flac", data)?
+        let t = read_tags("/a.flac", .Flac)?
+        assert t.title == "Compass" && t.duration_ms == 9_000
+        assert flac_start("/a.flac")? == 140
+        std.sys.Fs.write("/b.flac", flac_file(9, []))?
+        assert flac_start("/b.flac")? == 0
+    }
+}
