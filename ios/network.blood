@@ -7,8 +7,8 @@ shareable extern service Network {
     /// Waits for the answer. The result is the number of the question, or one of the failures below.
     fn ask(method: [u8], address: [u8], headers: [u8], body: [u8], ms: u64) -> i64 = "media_phone_ask"
     fn status(question: u32) -> u32 = "media_phone_status"
-    /// Gives the cookies that the server sets, one on each line. The result is their size.
-    fn cookies(question: u32, mut out: [u8]) -> u64 = "media_phone_cookies"
+    /// Gives the headers of the answer, one on each line. Each cookie has its own line. The result is their size.
+    fn heads(question: u32, mut out: [u8]) -> u64 = "media_phone_heads"
     /// Gives the next part of the answer. The result is 0 at its end.
     fn read(question: u32, mut out: [u8]) -> u64 = "media_phone_read"
     fn drop(question: u32) = "media_phone_drop"
@@ -18,7 +18,7 @@ shareable extern service Network {
 
 /// The certificate of the server is not correct. Other failures are lower than 0 too.
 priv const BAD_CERTIFICATE: i64 = -2
-priv const MAX_COOKIES: u64 = 16_384
+priv const MAX_HEADERS: u64 = 32_768
 
 priv fn no_answer(req: http.ClientRequest, code: i64) -> http.ClientError {
     http.ClientError.Request {
@@ -44,11 +44,12 @@ pub layer PhoneClient: http.Client needs { Network } {
         if got < 0 { fail no_answer(req, got) }
         let question = got.to_u32()
         let found = http.ClientHeaders.new()
-        let space: Vec<u8> = Vec.filled(MAX_COOKIES, 0)
-        let size = std.num.min(Network.cookies(question, mut space[0..]), MAX_COOKIES)
+        let space: Vec<u8> = Vec.filled(MAX_HEADERS, 0)
+        let size = std.num.min(Network.heads(question, mut space[0..]), MAX_HEADERS)
         let lines: Option<str> = try std.text.from_utf8(space[0..size].to_vec())
         for line in (lines ?? "").split("\n") {
-            if line.len() > 0 { found.append("Set-Cookie", line) ?? () }
+            let at: Option<u64> = try line.find(": ")
+            if at is .Some(n) { found.append(line[0..n].clone(), line[n + 2..line.len()].clone()) ?? () }
         }
         http.OpenedResponse.new(Network.status(question).to_u16(), move found, http.BodyHandle.mint(cap, question, 0))
     }

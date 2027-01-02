@@ -300,8 +300,12 @@ test "songs become albums, and a person hears only the libraries that the owner 
         let s = http.TestServer.new()?
         let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
         let (sun, first) = (all[0].id, all[1].id)
+        // A download is not a song that plays.
+        assert s.call(ask(.Get, "/music/$first?keep", ada, "")).status == 200
+        assert s.call(ask(.Get, "/api/now", ada, "")).body == b"[]"
         let song = s.call(ask(.Get, "/music/$first", ada, ""))
         assert song.status == 200
+        assert s.call(ask(.Get, "/api/now", ada, "")).body != b"[]"
         assert song.header("content-type") == .Some("audio/flac")
         assert s.call(ask(.Get, "/music/$sun/cover", ada, "")).header("content-type") == .Some("image/jpeg")
         assert s.call(ask(.Get, "/music/$first/cover", ada, "")).status == 204
@@ -313,6 +317,8 @@ test "songs become albums, and a person hears only the libraries that the owner 
         assert s.call(ask(.Put, "/api/people/${kid.id}/limits", ada, "{\"age\":6,\"all\":false,\"sees\":[\"Mix\"]}")).status == 204
         assert [r.title.clone() for r in list_music(kid.id)?] == ["Mix"]
         assert song_file(first, kid.id)?.is_none()
+        let _ = sql"UPDATE people SET downloads = 0".exec()?
+        assert s.call(ask(.Get, "/music/$sun?keep", ada, "")).status == 403 && s.call(ask(.Get, "/music/$sun", ada, "")).status == 200
 
         // A playlist belongs to one person. A song without its file stays in it.
         let second = all[1].songs[1].id

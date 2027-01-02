@@ -160,7 +160,9 @@ static AVURLAsset *asset_at(NSURL *address, NSString *cookie) {
 }
 
 - (SongItem *)item:(NSInteger)number {
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@%@", _server, _songs[number][0], _songs[number][7]]];
+    NSString *form = _songs[number][7];
+    NSURL *url = [form hasPrefix:@"file:"] ? [downloads() URLByAppendingPathComponent:[form substringFromIndex:5]]
+                                            : [NSURL URLWithString:[NSString stringWithFormat:@"%@/music/%@%@", _server, _songs[number][0], form]];
     SongItem *item = [[SongItem alloc] initWithAsset:asset_at(url, _cookie)];
     item.number = number;
     return item;
@@ -922,13 +924,17 @@ int64_t media_phone_ask(const uint8_t *method, size_t method_length, const uint8
 
 uint32_t media_phone_status(uint32_t question) { return (uint32_t)reply(question).head.statusCode; }
 
-uint64_t media_phone_cookies(uint32_t question, uint8_t *out, size_t length) {
+uint64_t media_phone_heads(uint32_t question, uint8_t *out, size_t length) {
     @autoreleasepool {
         NSHTTPURLResponse *head = reply(question).head;
         if (!head) return 0;
         NSMutableString *lines = [NSMutableString new];
         for (NSHTTPCookie *c in [NSHTTPCookie cookiesWithResponseHeaderFields:head.allHeaderFields forURL:head.URL])
-            [lines appendFormat:@"%@=%@\n", c.name, c.value];
+            [lines appendFormat:@"Set-Cookie: %@=%@\n", c.name, c.value];
+        [head.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
+            // The system already unpacked the body, thus its first form says nothing here.
+            if (![@[ @"set-cookie", @"content-encoding", @"content-length" ] containsObject:name.lowercaseString]) [lines appendFormat:@"%@: %@\n", name, value];
+        }];
         NSData *bytes = [lines dataUsingEncoding:NSUTF8StringEncoding];
         if (bytes.length > length) return 0;
         [bytes getBytes:out length:bytes.length];

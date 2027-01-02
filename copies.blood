@@ -309,10 +309,12 @@ priv fn copy_state(file: str, path: str, kind: CopyKind, person: i64) -> CopySta
     Copies.join(file, path, kind, person)
 }
 
+fn no_downloads() -> http.Response { http.Response.error_json(403, "no_downloads", "The owner of this server did not allow downloads for you.") }
+
 priv fn answer_copy(req: http.Request, v: Visitor) -> http.Response needs { Copies, Files, std.sys.Fs, std.tasks.Tasks, sql.Db } fails { std.sys.IoError, sql.Error } {
     let .Some(id) = item_id(req) else { return not_found() }
     let .Some(path) = item_path(id, v.person)? else { return not_found() }
-    if req.route_id() != NO_COPY_ROUTE && !can_download(v.person)? { return http.Response.error_json(403, "no_downloads", "The owner of this server did not allow downloads for you.") }
+    if req.route_id() != NO_COPY_ROUTE && !can_download(v.person)? { return no_downloads() }
     let lines: Option<u64> = try std.num.parse_u64(req.param(1) ?? "")
     let sound: Option<i64> = try std.num.parse_i64((req.param(2) ?? "").replace(".mp4", ""))
     let kind = CopyKind { lines: lines ?? 0, sound: sound ?? -1 }

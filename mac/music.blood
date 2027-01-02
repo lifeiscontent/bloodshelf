@@ -13,10 +13,11 @@ priv fn stop_songs(mut songs: Vec<Songs>) needs { Av, objc.ObjcArc } {
 }
 
 /// Plays the song of the queue from its start.
-priv fn hear(s: bloodshelf_client.State, to: bloodshelf_client.Server, silent: bool, mut songs: Vec<Songs>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+priv fn hear(s: bloodshelf_client.State, to: bloodshelf_client.Server, directory: str, silent: bool, mut songs: Vec<Songs>) needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     stop_songs(mut songs)
     let .Some(t) = bloodshelf_client.tune_now(s) else { return }
-    if Songs.open(bloodshelf_client.song_address(to, t), to.cookie) is .Some(f) {
+    let (from, proof) = bloodshelf_client.song_address(s, to, directory, t)
+    if Songs.open(from, proof) is .Some(f) {
         f.set_volume(if silent { 0.0 } else { bloodshelf_client.volume_now(s) })
         f.play()
         songs.push_linear(move f)
@@ -29,7 +30,7 @@ priv fn balance(s: bloodshelf_client.State, silent: bool, songs: [Songs]) needs 
 }
 
 /// Looks at the player, and follows it to the next song. The result is true when the pages look different now.
-priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Line, silent: bool, mut songs: Vec<Songs>) -> bool needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
+priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Line, directory: str, silent: bool, mut songs: Vec<Songs>) -> bool needs { Av, objc.ObjcArc, objc.AutoreleasePool } {
     if songs.is_empty() || s.ear.is_empty() || s.ear[0].over { return false }
     let count = songs[0].count()
     if count == 1 && songs[0].queued {
@@ -42,7 +43,7 @@ priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Lin
     }
     if count == 0 && songs[0].begun {
         // A song that was too short, or that did not open, is not in the queue.
-        if bloodshelf_client.hear_next(mut s) { hear(s, l.to, silent, mut songs) }
+        if bloodshelf_client.hear_next(mut s) { hear(s, l.to, directory, silent, mut songs) }
         return true
     }
     let (status, length) = songs[0].facts()
@@ -56,6 +57,9 @@ priv fn follow_song(mut s: bloodshelf_client.State, mut l: bloodshelf_client.Lin
     songs[0].begun = true
     let at = songs[0].position()
     let changed = bloodshelf_client.hear_at(mut s, mut l, at)
-    if !songs[0].queued && length > 0.0 && length - at < OPEN_BEFORE && bloodshelf_client.tune_next(s) is .Some(t) { songs[0].add(bloodshelf_client.song_address(l.to, t), l.to.cookie) }
+    if !songs[0].queued && length > 0.0 && length - at < OPEN_BEFORE && bloodshelf_client.tune_next(s) is .Some(t) {
+        let (from, proof) = bloodshelf_client.song_address(s, l.to, directory, t)
+        songs[0].add(from, proof)
+    }
     changed
 }

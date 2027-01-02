@@ -432,7 +432,7 @@ pub fn draw_ask(s: State, mut v: web.View<Msg>) {
                         v.el("legend") { v => v.text("Downloads") }
                         v.label { v =>
                             v.el("input") { v => v.attr("type", "checkbox"); v.attr("name", "downloads"); v.attr("value", "yes"); if limits.downloads { v.attr("checked", "") } }
-                            v.span(class: "name") { v => v.text("Keep videos on their devices, in the apps") }
+                            v.span(class: "name") { v => v.text("Keep videos and music on their devices, in the apps") }
                         }
                     }
                     "Save"

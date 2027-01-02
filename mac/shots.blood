@@ -23,6 +23,7 @@
 /// With `SHOTS_UPDATE`, it waits for a new version. Then it closes, or with `restart` it starts the new one.
 /// With `SHOTS_DOWNLOADS`, it downloads the film and a part of the show to `SHOTS_DATA`. With `away` as its value, it plays
 /// them without the server.
+/// With `SHOTS_ALBUM`, it downloads the album `show`. With `away` as its value, it plays that album without the server.
 /// With `SHOTS_CAST`, it plays on the first TV of the list. Use this only with a stand-in for a TV.
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
@@ -179,6 +180,24 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/skip-credits.png", letter: .Some('s') },
                 bloodshelf_mac.Step { seconds: 3.0, shot: "$dir/skip-next.png", msg: .Some(.Back) },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_ALBUM") is .Some(kind) {
+            let album = show ?? 0
+            let steps: Vec<bloodshelf_mac.Step> = if kind == "away" { [
+                bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/album-away.png", msg: .Some(.Record { id: album }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/album-away-page.png", msg: .Some(.Listen { id: album, n: 2, mix: false }) },
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Listening) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/album-away-plays.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-away-account.png", msg: .Some(.Ask { ask: .DropRecord { id: album } }) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-away-ask.png", msg: .Some(.Submit) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/album-away-gone.png" },
+            ][0..].to_vec() } else { [
+                bloodshelf_mac.Step { seconds: 3.0, msg: .Some(.Record { id: album }) },
+                bloodshelf_mac.Step { seconds: 1.5, shot: "$dir/album.png", msg: .Some(.KeepRecord { id: album }) },
+                bloodshelf_mac.Step { seconds: 0.3, shot: "$dir/album-goes.png" },
+                bloodshelf_mac.Step { seconds: 8.0, shot: "$dir/album-done.png", msg: .Some(.Account) },
+                bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-account.png" },
+            ][0..].to_vec() }
+            for step in steps { script.push(step.clone()) }
         } else if std.sys.Env.var("SHOTS_DOWNLOADS") is .Some(kind) {
             let steps = if kind == "away" { [
                 bloodshelf_mac.Step { seconds: 5.0, shot: "$dir/away-home.png", msg: .Some(.Open { id: film ?? 0 }) },

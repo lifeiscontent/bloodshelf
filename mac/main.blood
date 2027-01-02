@@ -266,7 +266,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     sh.clear_external(bloodshelf_client.FILM)
                     s.film.clear()
                 },
-                .Hear => hear(s, l.to, script.len() > 0, mut songs),
+                .Hear => hear(s, l.to, "${start.data}/Downloads", script.len() > 0, mut songs),
                 .HearOn => { if songs.len() > 0 { songs[0].play() } },
                 .HearOff => { if songs.len() > 0 { songs[0].pause() } },
                 .HearAt { seconds } => { if songs.len() > 0 { songs[0].seek(seconds) } },
@@ -375,7 +375,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
         if bloodshelf_client.watch_tv(mut s, mut l) { w.invalidate() }
         if bloodshelf_client.watch_cast(mut s, mut l) { w.invalidate() }
         if bloodshelf_client.watch_downloads(mut s, mut l) { w.invalidate() }
-        if follow_song(mut s, mut l, script.len() > 0, mut songs) { w.invalidate() }
+        if follow_song(mut s, mut l, "${start.data}/Downloads", script.len() > 0, mut songs) { w.invalidate() }
         let screen: Option<bloodshelf_client.Screen> = if film.is_empty() { .None } else { .Some(bloodshelf_client.Screen { position: film[0].position(), ready: film[0].has_enough(), stuck: film[0].is_stuck() }) }
         if bloodshelf_client.follow(mut s, mut l, screen) is .Some(steer) && film.len() > 0 {
             if steer.seek is .Some(to) { film[0].seek(to) }

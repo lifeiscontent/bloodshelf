@@ -290,7 +290,7 @@ priv fn song_lines(s: bloodshelf_client.State, to: bloodshelf_client.Server) -> 
     let text = ""
     for n in 0..s.ear[0].tunes.len() {
         let t = s.ear[0].tunes[n]
-        text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\t${bloodshelf_client.volume_at(s, n)}\t${bloodshelf_client.song_form(to)}\n")
+        text.push("${t.song.id}\t${t.record}\t${t.song.duration_ms}\t${plain(t.song.title)}\t${plain(t.artist)}\t${plain(t.album)}\t${bloodshelf_client.volume_at(s, n)}\t${if bloodshelf_client.local_song(s, t.song.id) is .Some(file) { "file:$file" } else { bloodshelf_client.song_form(to) }}\n")
     }
     std.bytes.of_str(text)
 }

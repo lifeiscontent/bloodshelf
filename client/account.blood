@@ -45,6 +45,7 @@ pub enum Question {
     /// Downloads a video, or episodes of its show. The next one removes a download.
     Fetch { id: i64, show: bool }
     Unfetch { id: i64, show: bool }
+    DropRecord { id: i64 }
     /// Chooses a TV for the video `id`.
     Cast { id: i64 }
     /// Chooses when the film or the music stops.
@@ -166,6 +167,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Age { id } | .Discard { id } | .Fetch { id, .. } => if find_item(s.home, id) is .Some(i) { i.title.clone() } else { "" },
         .NameList { id } | .DropList { id } => if find_list(s, id) is .Some(n) { s.lists[n].name.clone() } else { "" },
         .Words { id } => if find_item(s.home, id) is .Some(i) { download_name(i) } else { "" },
+        .DropRecord { id } => if find_record(s, id) is .Some(r) { r.title.clone() } else { "" },
         .Unfetch { id, show } => if find_item(s.home, id) is .Some(i) { if show { i.title.clone() } else { download_name(i) } } else { "" },
         .Keep { what } => name_of_kept(s, what),
         .Follow { id } => if find_program(s, id) is .Some(p) { p.title.clone() } else { "" },
@@ -185,6 +187,7 @@ priv fn asks_of(s: State, q: Question) -> Asks {
         .Dlna => Asks { title: "Show on TVs with DLNA", lead: "Each device in your home can then see this library without a sign-in, and its limits stay. A player gets the files as they are, thus it can refuse a format that it does not know.", button: "Save", labels: [], hidden: false },
         .AddTv => Asks { title: "Add TV channels", lead: "Bloodshelf finds an HDHomeRun tuner in your home without an address. For other channels, give the address of the list from your provider (M3U). The guide is only necessary when your provider gives it separately (XMLTV).", button: "Find channels", labels: ["Address, or nothing for your tuner", "Address of the guide, or nothing"], hidden: false },
         .Follow { .. } => Asks { title: "Record $name", lead: "The server records each new time that it comes. An episode that you have does not come again.", button: "Record the series", labels: [], hidden: false },
+        .DropRecord { id } => Asks { title: "Remove the download?", lead: "$name goes away from this device. It stays in the library.${if kept_record(s, id) is .Some(k) { " Now: ${record_facts(k)}." } else { "" }}", button: "Remove", labels: [], hidden: false },
         .Cast { id: 0 } => Asks { title: "Play on a TV", lead: "$name and the songs after it play on the TV, also when this device sleeps.", button: "", labels: [], hidden: false },
         .Cast { .. } => Asks { title: "Play on a TV", lead: "$name plays on the TV, and this device is the remote control.", button: "", labels: [], hidden: false },
         .Fetch { id, show } => Asks { title: "Download ${if show { name } else if find_item(s.home, id) is .Some(i) { download_name(i) } else { name }}", lead: "You can then watch it without the server and without a network.", button: "Download", labels: [], hidden: false },
@@ -223,7 +226,7 @@ pub fn deed_of(s: State) -> Option<Deed> {
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return .None }
     let one = s.form.one.clone()
     match ask {
-        .Unlock { .. } | .Move | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .Cast { .. } | .Words { .. } | .Sleep => .None,
+        .Unlock { .. } | .Move | .Invited | .Recovery | .Fetch { .. } | .Unfetch { .. } | .DropRecord { .. } | .Cast { .. } | .Words { .. } | .Sleep => .None,
         .Afar => .Some(.Afar { on: true }),
         .TmdbKey => .Some(.Keys { new: NewKeys { tmdb: .Some(one.trim().clone()) } }),
         .WordsKey => .Some(.Keys { new: NewKeys { subtitles: .Some(one.trim().clone()) } }),
@@ -351,6 +354,7 @@ priv fn submit(mut s: State) {
     if s.pages.is_empty() || s.form.busy { return }
     let .Form { ask } = s.pages[s.pages.len() - 1] else { return }
     if ask is .Cast { .. } | .Words { .. } | .Sleep { return }
+    if ask is .DropRecord { id } { s.pages.truncate(s.pages.len() - 1); drop_record(mut s, id); return }
     if ask is .Fetch { id, show } { s.pages.truncate(s.pages.len() - 1); add_downloads(mut s, id, show); return }
     if ask is .Unfetch { id, show } {
         s.pages.truncate(s.pages.len() - 1)
@@ -410,9 +414,9 @@ priv fn draw_form(mut v: ui.View<Msg>, s: State, ask: Question, size: ui.Size) {
                 let may = s.account.limits.downloads
                 v.row("may", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(CLEAR), hover_bg: .Some(VEIL), radius: R_SMALL }) }) { mut v =>
                     v.on_click(.MayDownload)
-                    v.describe_label("Videos on their devices, ${if may { "allowed" } else { "not allowed" }}")
+                    v.describe_label("Videos and music on their devices, ${if may { "allowed" } else { "not allowed" }}")
                     icon(mut v, if may { "checkmark.circle.fill" } else { "circle" }, 18.0, if may { PINK } else { QUIET })
-                    write(mut v, "name", "Keep videos on their devices", face(MEDIUM, T_BODY), INK)
+                    write(mut v, "name", "Keep videos and music on their devices", face(MEDIUM, T_BODY), INK)
                 }
             }
             if ask is .Follow { id } { draw_follow(mut v, s, id, wide - inside * 2.0) }
@@ -649,7 +653,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if s.away {
                 write(mut v, "title", "No server", face(BOLD, T_PAGE), INK)
                 prose(mut v, "lead", "${s.sign.address} does not answer. The app tries again. Your library comes back with the server.", T_BODY, QUIET)
-                panel(mut v, downloads_title(s), download_rows(s), wide, phone)
+                if s.downloads.len() + s.kept_records.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
                 panel(mut v, "Server", [Row { name: s.sign.address.clone(), facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] }], wide, phone)
                 return
             }
@@ -657,7 +661,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             faces(mut v, s, wide, phone)
             if s.account.note.len() > 0 { write(mut v, "note", s.account.note, face(BOLD, T_BODY), INK) }
             if s.update.next.len() > 0 { about_app(mut v, s.update, wide, phone) }
-            if s.downloads.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
+            if s.downloads.len() + s.kept_records.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
             if can_add(s) { panel(mut v, "Your library", send_rows(s), wide, phone) }
             if s.account.role == "owner" { 
                 let now = now_rows(s.watching.list)

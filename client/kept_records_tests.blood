@@ -1,0 +1,37 @@
+namespace bloodshelf_client
+
+priv fn kept_for_test(id: i64, whole: bool) -> KeptRecord {
+    let record = record_for_test(id, "Tide", ["Ebb", "Flood"])
+    KeptRecord { files: if whole { ["a.mp3", "b.mp3"][0..].to_vec() } else { ["a.mp3"][0..].to_vec() }, chosen: true, record }
+}
+
+test "without the server, the music has the complete albums, and their songs play from this device" {
+    let (s, l) = (State { now: 9.0 }, line_for_test())
+    s.kept_records = [kept_for_test(8, false)]
+    assert !go_away(mut s, mut l)
+    s.kept_records = [kept_for_test(8, false), kept_for_test(30, true)]
+    assert go_away(mut s, mut l)
+    assert [r.id for r in s.music] == [30]
+    assert local_song(s, s.music[0].songs[1].id) == .Some("b.mp3")
+    assert local_song(s, 99).is_none()
+}
+
+test "an album comes song by song, and it goes away completely" {
+    let headers = http.ClientHeaders.new()
+    headers.set("Content-Type", "audio/flac")?
+    headers.set("Content-Range", "bytes 0-2/3")?
+    provide { std.sys.MemFs, std.sys.Clock.Live, StoreIn("/d"), http.Client.Stub(http.ClientStubConfig { default_reply: .Some(.Ok { status: 206, headers, body: [1, 2, 3] }) }) } {
+        let ada = Server { address: "http://s", person: 1 }
+        let k = step_record(ada, KeptRecord { record: record_for_test(30, "Tide", ["Ebb", "Flood"]) })?
+        assert k.chosen && k.files.is_empty()
+        k = step_record(ada, move k)?
+        assert is_whole(k) && !k.failed && k.size == 6 && k.files[1].ends_with("-song.flac")
+        assert Store.read(k.files[1]) == .Some([1, 2, 3])
+        assert read_records(ada) == [k.clone()]
+        assert read_records(Server { address: "http://s", person: 2 }).is_empty() && read_downloads(ada).is_empty()
+        assert Store.write(page_file(ada, "/music/30/cover") ?? "", [7])
+        assert get(Server { away: true, ..ada.clone() }, "/music/30/cover?large")?.body == [7]
+        forget_record(ada, k)
+        assert Store.names("").is_empty()
+    }
+}

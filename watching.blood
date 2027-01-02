@@ -180,6 +180,7 @@ priv fn part_asked(req: http.Request) -> Option<(Medium, i64)> {
         25 => .Some((.Video, track ?? 0)),
         // The sound says nothing about the picture.
         15 | 16 | SURROUND_ROUTE => .Some((.Video, -1)),
+        SONG_ROUTE if is_keeping(req) => .None,
         SONG_ROUTE | SONG_PART_ROUTE => .Some((.Song, 0)),
         LIVE_PICTURE_ROUTE => .Some((.Channel, 0)),
         LIVE_CONVERTED_ROUTE => .Some((.Channel, track ?? 0)),

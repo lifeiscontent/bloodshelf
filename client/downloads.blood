@@ -130,9 +130,10 @@ pub fn download_file(to: Server, id: i64) -> str { "${start_of(to, id)}film.mp4"
 priv fn page_file(to: Server, path: str) -> Option<str> {
     let clean = path.split("?")[0].clone()
     let parts = clean.split("/")
-    let at: u64 = if clean.starts_with("/media/") { 2 } else if clean.starts_with("/api/items/") { 3 } else { return .None }
+    let song = clean.starts_with("/music/") || clean.starts_with("/api/music/")
+    let at: u64 = if clean.starts_with("/media/") || clean.starts_with("/music/") { 2 } else if song || clean.starts_with("/api/items/") { 3 } else { return .None }
     let id: Option<i64> = try std.num.parse_i64(if at < parts.len() { parts[at] } else { "" })
-    .Some("${start_of(to, id?)}page-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))[0..16]}")
+    .Some("${if song { start_of_song(to, id?) } else { start_of(to, id?) }}page-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))[0..16]}")
 }
 
 /// An answer that the app kept.
@@ -141,14 +142,16 @@ priv fn kept_page(to: Server, path: str) -> Option<http.ClientResponse> needs { 
     .Some(http.ClientResponse { status: 200, body: move body })
 }
 
+priv fn keep_page(to: Server, path: str) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
+    let res = send(to, http.ClientRequest.get("${to.at()}$path"))?
+    if res.status == 200 && page_file(to, path) is .Some(name) { let _ = Store.write(name, res.body.clone()) }
+}
+
 /// Keeps what the pages of this video need.
 priv fn keep_pages(to: Server, id: i64) needs { http.Client, Store } fails { http.ClientError, http.InvalidHeader } {
     let paths = ["/api/items/$id/details", "/api/items/$id/marks", "/api/items/$id/stream", "/api/items/$id/subtitles", poster_key(id), wide_key(id), still_key(id)][0..].to_vec()
     for t in get(to, "/api/items/$id/subtitles")?.json<Vec<SubtitleTrack>>()? { if !t.pictures { paths.push("/media/$id/subtitles/${t.id}") } }
-    for path in paths {
-        let res = send(to, http.ClientRequest.get("${to.at()}$path"))?
-        if res.status == 200 && page_file(to, path) is .Some(name) { let _ = Store.write(name, res.body.clone()) }
-    }
+    for path in paths { keep_page(to, path)? }
 }
 
 priv fn write_download(to: Server, d: Download) -> bool needs { Store } { Store.write("${start_of(to, d.item.id)}copy.json", std.bytes.of_str(std.json.encode(d))) }
@@ -316,13 +319,15 @@ priv fn can_download(s: State) -> bool { !s.away && s.own.folder.is_empty() && s
 
 /// Shows the downloads in place of the library.
 pub fn go_away(mut s: State, mut l: Line) -> bool {
-    if s.loaded || s.sign.closed || !s.downloads.any({ d => d.done }) { return false }
+    if s.loaded || s.sign.closed || !s.downloads.any({ d => d.done }) && music_here(s).is_empty() { return false }
     s.away = true
     l.to.away = true
     s.loaded = true
     s.sign = Sign { address: shown_address(l.to) }
     s.home_at = s.now + TRY_EVERY
     take_home(mut s, home_of(s.downloads))
+    let songs = music_here(s)
+    take_music(mut s, songs)
     true
 }
 
@@ -380,6 +385,9 @@ pub fn watch_downloads(mut s: State, mut l: Line) -> bool {
     if next is .Some(n) {
         s.stepping = true
         l.ask(.Step { download: s.downloads[n].clone(), fetches: s.fetches })
+    } else if s.kept_records.find_index({ k => !k.failed && !is_whole(k) }) is .Some(n) {
+        s.stepping = true
+        l.ask(.StepRecord { kept: s.kept_records[n].clone() })
     }
     false
 }
@@ -577,7 +585,7 @@ priv fn take_wish(mut s: State, sounds: [Track]) {
 
 /// The downloads on the account page. Those that the app works on come first.
 priv fn download_rows(s: State) -> Vec<Row> {
-    let out: Vec<Row> = []
+    let out: Vec<Row> = record_rows(s)
     for done in [false, true] {
         for d in s.downloads {
             if d.done != done { continue }
@@ -592,6 +600,7 @@ priv fn download_rows(s: State) -> Vec<Row> {
 priv fn downloads_title(s: State) -> str {
     let all: u64 = 0
     for d in s.downloads { if d.done { all += d.size } }
+    for k in s.kept_records { all += k.size }
     if all > 0 { "Downloads (${size_text(all)})" } else { "Downloads" }
 }
 

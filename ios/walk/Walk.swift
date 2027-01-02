@@ -380,6 +380,37 @@ final class Walk: XCTestCase {
         picture("done")
     }
 
+    /// The library has the album "Tide" by Ada. `testAlbumAway` plays it after the server stopped.
+    func testAlbum() throws {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Tide, ")
+        sleep(1)
+        touch("Download", whole: true)
+        XCTAssertTrue(part("Downloaded").waitForExistence(timeout: 60))
+        sleep(1)
+        picture("album here")
+    }
+
+    func testAlbumAway() throws {
+        app.launch()
+        touch("Tide, ")
+        sleep(1)
+        picture("album away")
+        touch("Play", whole: true)
+        touch("Show what plays")
+        // The second song starts while the phone is locked, also without the server.
+        part("Place in the song").coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCUIDevice.shared.press(.home)
+        sleep(8)
+        app.activate()
+        sleep(2)
+        picture("album next")
+        XCTAssertTrue(part("Flood").exists)
+    }
+
     /// Gets subtitles from a stand-in for OpenSubtitles that takes the key "right". The library has the film "Harbour" and
     /// the show "Lantern".
     func testFinds() throws {

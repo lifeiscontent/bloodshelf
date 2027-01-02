@@ -221,13 +221,17 @@ priv fn song_type(path: str) -> str {
 /// A TV plays MP3, AAC, FLAC and WAV. For each other format it gets a list of parts with AAC.
 priv fn tv_type(path: str, codec: str) -> str { if must_change(path, codec) || codec == "alac" || song_kind(path) == .Some(.Aiff) { PLAYLIST_TYPE.clone() } else { song_type(path) } }
 
+/// A download is not a song that plays.
+fn is_keeping(req: http.Request) -> bool { std.text.from_utf8_lossy(req.query()) == "keep" }
+
 priv fn answer_music(req: http.Request, v: Visitor) -> http.Response needs { Reels, Files, std.sys.Fs, sql.Db } fails { BadMedia, std.sys.IoError, sql.Error } {
     if req.route_id() == MUSIC_ROUTE { return http.Response.json(200, list_music(v.person)?) }
     let .Some(id) = item_id(req) else { return not_found() }
     let .Some(SongFile { path, codec }) = song_file(id, v.person)? else { return not_found() }
+    if req.route_id() == SONG_ROUTE && is_keeping(req) && !can_download(v.person)? { return no_downloads() }
     match req.route_id() {
         // Many players cannot play Ogg or WMA. They get a list of parts with AAC.
-        SONG_ROUTE => match std.text.from_utf8_lossy(req.query()) {
+        SONG_ROUTE => match if is_keeping(req) { "whole" } else { std.text.from_utf8_lossy(req.query()) } {
             "screen=tv" => playlist("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\"\n$id?parts\n"),
             // Firefox cannot play a list of parts.
             // The app gets each song complete, thus a lossless song stays lossless and the next song comes without a pause.

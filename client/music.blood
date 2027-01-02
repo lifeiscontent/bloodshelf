@@ -95,9 +95,11 @@ priv fn following(s: State) -> Option<u64> { if s.again == .One && s.ear.len() >
 /// The song that comes when this one is at its end.
 pub fn tune_next(s: State) -> Option<Tune> { if following(s) is .Some(n) { .Some(s.ear[0].tunes[n].clone()) } else { .None } }
 
-/// The address of the sound of a song. At home, the app gets each song complete, thus a lossless song stays lossless. Away
+/// The address and the cookie for the sound of a song. `directory` has the downloads. At home, the app gets each song complete, thus a lossless song stays lossless. Away
 /// from home, a song that the server must convert comes as small parts.
-pub fn song_address(to: Server, t: Tune) -> str { "${to.at()}/music/${t.song.id}${song_form(to)}" }
+pub fn song_address(s: State, to: Server, directory: str, t: Tune) -> (str, str) {
+    if local_song(s, t.song.id) is .Some(name) { (file_address(directory, name), "") } else { ("${to.at()}/music/${t.song.id}${song_form(to)}", to.cookie.clone()) }
+}
 pub fn song_form(to: Server) -> str { if to.via.is_empty() { "?whole" } else { "" } }
 
 priv fn tune_length(t: Tune) -> f64 { t.song.duration_ms.to_f64() / 1000.0 }
@@ -440,7 +442,7 @@ priv fn draw_record(mut v: ui.View<Msg>, s: State, id: i64, size: ui.Size) {
             }
             let state: Sounds = if x.id != now { .No } else if s.ear[0].playing { .Now } else { .Paused }
             v.col_at("line", n, ui.Box { pad: ui.Insets.xy(side - 12.0, 0.0) }) { mut v =>
-                song_row(mut v, n, if x.track > 0 { x.track } else { n.to_i64() + 1 }, x.title, if x.artist == r.artist { "" } else { x.artist }, x.duration_ms, state, wide, phone, .Add { id: x.id }, .Listen { id, n, mix: false })
+                song_row(mut v, n, if x.track > 0 { x.track } else { n.to_i64() + 1 }, x.title, if x.artist == r.artist { "" } else { x.artist }, x.duration_ms, state, wide, phone, if s.away { .None } else { .Add { id: x.id } }, .Listen { id, n, mix: false })
             }
         }
         v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 36.0 + foot(s) })
@@ -459,9 +461,17 @@ priv fn record_words(mut v: ui.View<Msg>, s: State, r: Record, big: f32, wide: f
         let high = button_height(s, s.size)
         button_as(mut v, "play", if goes { "pause.fill" } else { "play.fill" }, if goes { "Pause" } else { "Play" }, .Main, if phone { .Fill } else { .Hug }, high, if here { .Hush } else { .Listen { id: r.id, n: 0, mix: false } })
         if r.songs.len() > 1 { button_as(mut v, "mix", "shuffle", "Shuffle", .Other, if phone { .Fill } else { .Hug }, high, .Listen { id: r.id, n: 0, mix: true }) }
-        if !phone { button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Hug, high, .Ask { ask: .Keep { what: .Album { id: r.id } } }) }
+        if !phone { more_for_record(mut v, s, r.id, .Hug, high) }
     }
-    if phone { v.row("more", ui.Box { pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v => button_as(mut v, "keep", "plus", "Add to playlist", .Other, .Fill, 44.0, .Ask { ask: .Keep { what: .Album { id: r.id } } }) } }
+    if phone { v.row("more", ui.Box { gap: 8.0, pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v => more_for_record(mut v, s, r.id, .Fill, 44.0) } }
+}
+
+priv fn more_for_record(mut v: ui.View<Msg>, s: State, id: i64, wide: ui.Sizing, high: f32) {
+    if !s.away { button_as(mut v, "keep", "plus", "Add to playlist", .Other, wide, high, .Ask { ask: .Keep { what: .Album { id } } }) }
+    if can_download(s) || kept_record(s, id).is_some() {
+        let (word, symbol) = record_word(s, id)
+        button_as(mut v, "download", symbol, word, .Other, wide, high, record_msg(s, id))
+    }
 }
 
 @derive(Copy, Eq)

@@ -1,0 +1,182 @@
+/// Keeps albums on this device. Each song stays the file that it is on the server, thus a lossless song stays lossless.
+/// A song that Apple devices cannot play comes as WAV. See `downloads.blood` for the videos.
+namespace bloodshelf_client
+
+/// An album that is on this device, or that comes to it.
+@derive(std.Json, Eq, Show)
+pub struct KeptRecord {
+    pub record: Record,
+    /// The names of the files that are here, in the order of the songs.
+    pub files: Vec<str> = [],
+    /// The bytes of these files.
+    pub size: u64 = 0,
+    /// How much of the next song is here.
+    pub at: u64 = 0,
+    pub piece: u64 = 1_000_000,
+    /// The cover and the words of the songs are here.
+    pub chosen: bool = false,
+    pub failed: bool = false,
+    pub note: str = "",
+}
+
+priv fn is_whole(k: KeptRecord) -> bool { k.files.len() == k.record.songs.len() }
+
+/// A song has a different number than a video, but both numbers can be the same.
+priv fn start_of_song(to: Server, id: i64) -> str { "${owner_of(to)}-s$id-" }
+
+priv fn write_record(to: Server, k: KeptRecord) -> bool needs { Store } { Store.write("${start_of_song(to, k.record.id)}record.json", std.bytes.of_str(std.json.encode(k))) }
+
+/// The albums of this person, by artist and by title.
+priv fn read_records(to: Server) -> Vec<KeptRecord> needs { Store } {
+    let out: Vec<KeptRecord> = []
+    for name in Store.names("${owner_of(to)}-s") {
+        if !name.ends_with("-record.json") { continue }
+        let text: Option<str> = try std.text.from_utf8(Store.read(name) ?? [])
+        let found: Option<KeptRecord> = try std.json.decode<KeptRecord>(text ?? "")
+        let .Some(k) = found else { continue }
+        out.push(k.clone())
+    }
+    out.sort_by({ a, b => (a.record.artist.lower(), a.record.title.lower()).cmp((b.record.artist.lower(), b.record.title.lower())) })
+    out
+}
+
+/// The player finds the format of a file by the end of its name.
+priv fn end_of_song(kind: str) -> Option<str> {
+    match kind.split(";")[0] {
+        "audio/mpeg" => .Some("mp3"),
+        "audio/mp4" => .Some("m4a"),
+        "audio/flac" => .Some("flac"),
+        "audio/wav" => .Some("wav"),
+        "audio/aiff" => .Some("aiff"),
+        "audio/aac" => .Some("aac"),
+        _ => .None,
+    }
+}
+
+priv fn fail_record(mut k: KeptRecord, note: str) {
+    k.failed = true
+    k.note = note.clone()
+}
+
+/// Brings an album forward for a short time.
+priv fn step_record(to: Server, move k: KeptRecord) -> KeptRecord needs { http.Client, Store, std.sys.Clock } fails { http.ClientError, http.InvalidHeader } {
+    if !k.chosen {
+        for path in [cover_key(k.record.id)][0..].to_vec() { keep_page(to, path)? }
+        for x in k.record.songs { keep_page(to, "/api/music/${x.id}/words")? }
+        k.chosen = true
+        if !write_record(to, k) { fail_record(mut k, "This device has no space.") }
+        return k
+    }
+    let t = std.time.Timer.start()
+    while !is_whole(k) && t.elapsed_ns() < STEP_NS {
+        let before = t.elapsed_ns()
+        let x = k.record.songs[k.files.len()].clone()
+        let part = "${start_of_song(to, x.id)}part"
+        let res = send(to, http.ClientRequest.get("${to.at()}/music/${x.id}?keep").with_header("Range", "bytes=${k.at}-${k.at + k.piece - 1}")?.with_max_response_bytes(MOST_PIECE))?
+        if res.status == 404 { fail_record(mut k, "“${x.title}” is not on the server any more."); return k }
+        if res.status >= 400 && res.status != 416 { fail_record(mut k, problem_of(res)); return k }
+        let range = (res.header("Content-Range") ?? "").split("/")
+        let whole: Option<u64> = try std.num.parse_u64(range[range.len() - 1])
+        let all = whole ?? 0
+        if res.status != 206 || all == 0 || res.body.is_empty() || k.at + res.body.len() > all {
+            // The file changed on the server, thus the part that is here has no value.
+            if k.at == 0 { fail_record(mut k, "The server did not give “${x.title}”.") }
+            Store.drop(part)
+            k.at = 0
+            return k
+        }
+        let .Some(end) = end_of_song(res.header("Content-Type") ?? "") else { fail_record(mut k, "The server cannot give “${x.title}” as one file."); return k }
+        if !Store.put(part, k.at, res.body) { fail_record(mut k, "This device has no space."); return k }
+        k.at += res.body.len()
+        if t.elapsed_ns() - before < STEP_NS / 2 { k.piece = std.num.min(k.piece * 2, MOST_PIECE) } else if t.elapsed_ns() - before > STEP_NS * 3 { k.piece = std.num.max(k.piece / 2, LEAST_PIECE) }
+        if k.at < all { continue }
+        let file = "${start_of_song(to, x.id)}song.$end"
+        Store.rename(part, file)
+        k.files.push(file)
+        k.size += all
+        k.at = 0
+        if !write_record(to, k) { fail_record(mut k, "This device has no space."); return k }
+    }
+    k
+}
+
+/// Removes all files of an album.
+priv fn forget_record(to: Server, k: KeptRecord) needs { Store } {
+    for x in k.record.songs { for name in Store.names(start_of_song(to, x.id)) { Store.drop(name) } }
+    for name in Store.names(start_of_song(to, k.record.id)) { Store.drop(name) }
+}
+
+priv fn kept_record(s: State, id: i64) -> Option<KeptRecord> {
+    for k in s.kept_records { if k.record.id == id { return .Some(k.clone()) } }
+    .None
+}
+
+/// The name of the file when the song is on this device.
+pub fn local_song(s: State, id: i64) -> Option<str> {
+    for k in s.kept_records { for n in 0..k.files.len() { if k.record.songs[n].id == id { return .Some(k.files[n].clone()) } } }
+    .None
+}
+
+/// The music without the server.
+priv fn music_here(s: State) -> Vec<Record> { [k.record.clone() for k in s.kept_records if is_whole(k)] }
+
+priv fn take_record_step(mut s: State, mut l: Line, now: KeptRecord, away: bool) {
+    s.stepping = false
+    let .Some(n) = s.kept_records.find_index({ k => k.record.id == now.record.id }) else {
+        // The person removed it while the app worked.
+        l.ask(.ForgetRecord { kept: now.clone() })
+        return
+    }
+    if away {
+        s.kept_records[n].piece = std.num.max(s.kept_records[n].piece / 4, LEAST_PIECE)
+        s.step_at = s.now + TRY_EVERY
+        return
+    }
+    s.kept_records[n] = now.clone()
+    if is_whole(now) { tell_person(mut s, "${now.record.title} is on this device") }
+    if now.failed { tell_person(mut s, "${now.record.title} did not download") }
+}
+
+/// Starts the download of an album, or starts it again after a trouble.
+priv fn add_record(mut s: State, id: i64) {
+    s.step_at = 0.0
+    if s.kept_records.find_index({ k => k.record.id == id }) is .Some(n) { s.kept_records[n].failed = false; return }
+    let .Some(record) = find_record(s, id) else { return }
+    s.kept_records.push(KeptRecord { record })
+    tell_person(mut s, "The download starts")
+}
+
+priv fn drop_record(mut s: State, id: i64) {
+    let .Some(k) = kept_record(s, id) else { return }
+    s.kept_records.retain({ x => x.record.id != id })
+    s.forgotten_records.push(k)
+    s.orders.push(.DropRecords)
+    if s.away { let all = music_here(s); take_music(mut s, all) }
+}
+
+priv fn record_facts(k: KeptRecord) -> str {
+    if k.failed { return k.note.clone() }
+    let count = k.record.songs.len()
+    if is_whole(k) { return "${size_text(k.size)}, ${if count == 1 { "1 song" } else { "$count songs" }}" }
+    if k.chosen { "${k.files.len()} of $count songs are here" } else { "Waits" }
+}
+
+/// The button on the page of an album.
+priv fn record_word(s: State, id: i64) -> (str, str) {
+    let .Some(k) = kept_record(s, id) else { return ("Download", "arrow.down") }
+    if is_whole(k) { ("Downloaded", "checkmark.circle.fill") } else if k.failed { ("Download failed", "exclamationmark.circle") } else { ("Downloading ${k.files.len() + 1} of ${k.record.songs.len()}", "arrow.down.circle.fill") }
+}
+
+priv fn record_msg(s: State, id: i64) -> Msg { if kept_record(s, id).is_some() { .Ask { ask: .DropRecord { id } } } else { .KeepRecord { id } } }
+
+priv fn record_rows(s: State) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for k in s.kept_records {
+        let id = k.record.id
+        let all: Vec<Button> = if k.failed { [Button { text: "Try again", msg: .KeepRecord { id } }] } else { [] }
+        all.push(Button { text: if is_whole(k) { "Remove" } else { "Cancel" }, msg: .DropRecord { id } })
+        let part = k.files.len().to_f32() / k.record.songs.len().to_f32()
+        out.push(Row { name: if k.record.artist.is_empty() { k.record.title.clone() } else { "${k.record.title}, ${k.record.artist}" }, facts: record_facts(k), all: move all, part: if is_whole(k) { -1.0 } else { part } })
+    }
+    out
+}
