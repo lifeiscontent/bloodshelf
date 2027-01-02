@@ -121,6 +121,7 @@ pub fn take(mut s: State, album: Album, mut l: Line, move a: Answer) -> bool nee
         .Keys { keys } => { s.account.keys = move keys },
         .Looked { cross, found } => take_look(mut s, mut l, cross, found),
         .Lost => { let _ = look_again(mut s, mut l) },
+        .NowPlaying { list } => { s.watching.list = move list },
         .Afar { now } => { s.account.afar = move now },
         .FoundWords { id, language, found, note } => take_found(mut s, id, language, move found, note),
         .GotWords { id, file, note } => take_got(mut s, mut l, id, file, note),

@@ -201,6 +201,7 @@ priv fn answer(req: http.Request, v: Visitor) -> http.Response needs { Afar, Cop
         REMOVE_ROUTE | REMOVED_ROUTE | PUT_BACK_ROUTE | DROP_ROUTE => answer_removed(req, v)?,
         LIMITS_ROUTE | NEW_LIMITS_ROUTE | INVITES_ROUTE | NO_INVITE_ROUTE | AGE_ROUTE => answer_limits(req, v)?,
         MUSIC_ROUTE | SONG_ROUTE | COVER_ROUTE | HEARD_ROUTE | SONG_PART_ROUTE | SUNG_ROUTE => answer_music(req, v)?,
+        NOW_ROUTE => if v.role == "owner" { http.Response.json(200, now_playing(std.sys.Clock.now())?) } else { only_owner() },
         SAVE_ROUTE | NO_SAVE_ROUTE => answer_later(req, v)?,
         CLIP_ROUTE => answer_clip(req, v)?,
         COPY_ROUTE | COPY_FILE_ROUTE | NO_COPY_ROUTE => answer_copy(req, v)?,
@@ -271,6 +272,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
         b.add(.Get, "/api/items/{id}/marks", MARKS_ROUTE)?
         b.add(.Get, "/media/{id}/poster", 10)?
         b.add(.Get, "/api/home", 12)?
+        b.add(.Get, "/api/now", NOW_ROUTE)?
         b.add(.Get, "/api/items/{id}/matches/{name}", 27)?
         b.add(.Put, "/api/items/{id}/match", 28)?
         b.add(.Get, "/api/actors/{name}", 26)?
@@ -297,7 +299,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
             if req.route_id() == ASSET_ROUTE { return asset(req) }
             if req.route_id() >= PASS_ROUTES {
                 let .Some(v) = first_visitor(open_pass(mut req)?, visitor(req.header("cookie") ?? "")?) else { return for_a_tv(http.Response.error_json(403, "no_pass", "This address is too old. Start again from the app.")) }
-                return for_a_tv(answer(req, v)?)
+                return for_a_tv(noted(req, v, answer(req, v)?))
             }
             if answer_stranger(req)? is .Some(res) { return res }
             let known = visitor(req.header("cookie") ?? "")?
@@ -307,7 +309,7 @@ pub layer MediaServer: http.App needs { Afar, Copies, Live, http.Client, Reels, 
             let .Some(v) = known else {
                 return http.Response.error_json(401, "login_required", "Open the first page and sign in.")
             }
-            answer(req, v)?
+            noted(req, v, answer(req, v)?)
         } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("error: cannot read $path: ${std.text.show(kind)}")

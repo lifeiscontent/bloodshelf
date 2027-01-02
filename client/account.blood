@@ -625,6 +625,7 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if s.update.next.len() > 0 { about_app(mut v, s.update, wide, phone) }
             if s.downloads.len() > 0 { panel(mut v, downloads_title(s), download_rows(s), wide, phone) }
             if can_add(s) { panel(mut v, "Your library", send_rows(s), wide, phone) }
+            if s.account.role == "owner" { panel(mut v, "Playing now", now_rows(s.watching.list), wide, phone) }
             if s.account.role == "owner" && has_account(s) {
                 panel(mut v, "People", [Row { name: p.name.clone(), facts: if signed { facts_of_person(p) } else { "" }, face: true, all: person_buttons(s, p) } for p in s.people], wide, phone)
                 let more: Vec<Button> = [Button { text: "Add a person", msg: .Ask { ask: .Add } }]

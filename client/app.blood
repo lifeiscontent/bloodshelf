@@ -344,6 +344,7 @@ pub struct State {
     pub away: bool = false,
     pub home_at: f64 = 0.0,
     pub afar: Afar = Afar {},
+    pub watching: Watching = Watching {},
     pub asked_at: f64 = 0.0,
     /// The videos on this device, those that come to it, and those that must go away.
     pub downloads: Vec<Download> = [],

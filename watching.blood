@@ -1,0 +1,144 @@
+/// Tells the owner what plays now, for whom, and on which device.
+///
+/// The apps send nothing more for this. A player asks for parts, and an app tells its position. The server keeps
+/// this only in its memory, thus there is no list of what a person watched at which time.
+namespace bloodshelf
+
+priv const NOW_ROUTE: u32 = 131
+/// A device that asks for nothing for this time does not play any more. An app tells its position more often.
+priv const QUIET_AFTER: u64 = 45_000_000_000
+/// A player gets a complete song at once, and then it asks for nothing. Thus a song is on for its own length.
+priv const SONG_AFTER: u64 = 3_600_000_000_000
+priv const MOST_USES: u64 = 200
+
+@derive(Copy, Eq, Show)
+pub enum Medium { Video, Song, Channel }
+
+@derive(Copy, Eq, Show)
+pub struct Played { pub medium: Medium, pub id: i64 }
+
+/// What one device plays. `lines` is the height of the smaller picture that the server makes, or 0 for the original.
+@derive(Copy, Eq, Show)
+pub struct Use {
+    pub device: i64,
+    pub person: i64,
+    pub what: Played,
+    pub lines: i64 = 0,
+    /// It is -1 until the app tells it. The web app cannot tell it.
+    pub position_ms: i64 = -1,
+    pub since: u64,
+    pub heard: u64,
+    /// A player gets the next title before the end of this one.
+    next: Option<Played> = .None,
+}
+
+/// One line of the list.
+@derive(std.Json, Eq, Show)
+pub struct NowPlaying {
+    pub person: str,
+    /// It is empty on a server without an owner.
+    pub device: str,
+    /// `video`, `song` or `channel`.
+    pub medium: str,
+    pub id: i64,
+    pub title: str,
+    /// The artist of a song.
+    pub artist: str = "",
+    pub season: i64 = 0,
+    pub episode: i64 = 0,
+    pub position_ms: i64 = 0,
+    /// It is 0 when the place is not known.
+    pub duration_ms: i64 = 0,
+    pub lines: i64 = 0,
+}
+
+@derive(sql.Row)
+priv struct UsedVideo { title: str, season: Option<i64>, episode: Option<i64>, duration_ms: i64 }
+
+@derive(sql.Row)
+priv struct UsedSong { title: str, artist: str, duration_ms: i64 }
+
+pub fn Use.is_on(u: Use, now: u64) -> bool { now < u.heard + (if u.what.medium == .Song { SONG_AFTER } else { QUIET_AFTER }) }
+
+/// A player got a part of `what`. A different title only waits while this one plays, because it can be the next one.
+priv fn note_part(mut all: Vec<Use>, device: i64, person: i64, what: Played, lines: i64, now: u64) {
+    let new = Use { device, person, what, lines, since: now, heard: now }
+    let .Some(n) = all.find_index({ u => u.device == device && u.person == person }) else {
+        if all.len() >= MOST_USES { all.retain({ u => u.is_on(now) }) }
+        if all.len() < MOST_USES { all.push(new) }
+        return
+    }
+    if all[n].what == what {
+        all[n].heard = now
+        if lines >= 0 { all[n].lines = lines }
+    } else if what.medium == .Channel || all[n].what.medium == .Channel || !all[n].is_on(now) { all[n] = new } else { all[n].next = .Some(what) }
+}
+
+/// An app told that the person is in `what` now. This alone does not start a line: a person can also mark a film as
+/// watched, or watch a download.
+priv fn note_place(mut all: Vec<Use>, device: i64, person: i64, what: Played, position_ms: i64, now: u64) {
+    let .Some(n) = all.find_index({ u => u.device == device && u.person == person }) else { return }
+    if all[n].what != what {
+        if all[n].next != .Some(what) { return }
+        all[n] = Use { device, person, what, since: now, heard: now }
+    }
+    all[n].position_ms = position_ms
+    all[n].heard = now
+    if what.medium == .Song { all[n].since = now }
+}
+
+/// Learns from a request that the server answered.
+priv fn noted(req: http.Request, v: Visitor, move res: http.Response) -> http.Response needs { Together } {
+    if res.status >= 400 || req.head.method is .Head { return res }
+    let .Some(id) = item_id(req) else { return res }
+    let route = req.route_id()
+    if route == 3 {
+        let told: Option<Position> = try std.json.decode_bytes<Position>(req.body_bytes())
+        // A download tells its place later.
+        if told is .Some(p) && p.ago <= 0 { Together.place(v.device, v.person, Played { medium: .Video, id }, p.position_ms) }
+        return res
+    }
+    if route == HEARD_ROUTE {
+        Together.place(v.device, v.person, Played { medium: .Song, id }, 0)
+        return res
+    }
+    // A list of parts is not a part: a player reads the lists of all qualities.
+    if req.param(1) == .Some("list.m3u8") || req.param(2) == .Some("list.m3u8") { return res }
+    let track: Option<i64> = try std.num.parse_i64(req.param(1) ?? "")
+    let found: Option<(Medium, i64)> = match route {
+        2 | 6 | 14 => .Some((.Video, 0)),
+        25 => .Some((.Video, track ?? 0)),
+        // The sound says nothing about the picture.
+        15 | 16 | SURROUND_ROUTE => .Some((.Video, -1)),
+        SONG_ROUTE | SONG_PART_ROUTE => .Some((.Song, 0)),
+        LIVE_PICTURE_ROUTE => .Some((.Channel, 0)),
+        LIVE_CONVERTED_ROUTE => .Some((.Channel, track ?? 0)),
+        LIVE_SOUND_ROUTE | LIVE_AAC_ROUTE => .Some((.Channel, -1)),
+        _ => .None,
+    }
+    if found is .Some((medium, lines)) { Together.part(v.device, v.person, Played { medium, id }, lines) }
+    res
+}
+
+priv fn now_playing(now: u64) -> Vec<NowPlaying> needs { sql.Db, Together } fails { sql.Error } {
+    let out: Vec<NowPlaying> = []
+    for u in Together.uses() {
+        let id = u.what.id
+        let person = sql"SELECT name FROM people WHERE id = ${u.person}".scalar_opt<str>()? ?? ""
+        let device = sql"SELECT name FROM devices WHERE id = ${u.device}".scalar_opt<str>()? ?? ""
+        // The person or the device can be gone.
+        if person.is_empty() || device.is_empty() && u.device != 0 { continue }
+        match u.what.medium {
+            .Video => if sql"SELECT title, season, episode, duration_ms FROM items WHERE id = $id".query_opt<UsedVideo>()? is .Some(i) {
+                out.push(NowPlaying { person, device, medium: "video", id, title: i.title.clone(), season: i.season ?? 0, episode: i.episode ?? 0, position_ms: std.num.max(u.position_ms, 0), duration_ms: if u.position_ms >= 0 { i.duration_ms } else { 0 }, lines: std.num.max(u.lines, 0) })
+            },
+            .Song => if sql"SELECT title, artist, duration_ms FROM songs WHERE id = $id".query_opt<UsedSong>()? is .Some(s) {
+                if now < u.since + std.num.max(s.duration_ms, 0).to_u64() * MILLISECOND + QUIET_AFTER { out.push(NowPlaying { person, device, medium: "song", id, title: s.title.clone(), artist: s.artist.clone() }) }
+            },
+            .Channel => if sql"SELECT name FROM channels WHERE id = $id".scalar_opt<str>()? is .Some(name) {
+                out.push(NowPlaying { person, device, medium: "channel", id, title: name.clone(), lines: std.num.max(u.lines, 0) })
+            },
+        }
+    }
+    out
+}

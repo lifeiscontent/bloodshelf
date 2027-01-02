@@ -973,4 +973,26 @@ final class Walk: XCTestCase {
         touch("Turn on", whole: true)
         sleep(2)
     }
+
+    func testNow() {
+        app.launch()
+        touch("For example")
+        sleep(1)
+        app.typeText((ProcessInfo.processInfo.environment["SERVER"] ?? "localhost") + "\n")
+        touch("Library", whole: true)
+        sleep(1)
+        touch("Harbour")
+        sleep(1)
+        touch("Play", whole: true)
+        sleep(20)
+        press("Close Button")
+        sleep(1)
+        touch("Back", whole: true)
+        touch("You", whole: true)
+        XCTAssertTrue(part("Playing now").waitForExistence(timeout: 5))
+        sleep(2)
+        picture("now plays")
+        XCTAssertTrue(part("Nothing plays now").waitForExistence(timeout: 70))
+        picture("now quiet")
+    }
 }

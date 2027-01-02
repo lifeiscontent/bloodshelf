@@ -27,6 +27,7 @@
 /// With `SHOTS_CAST=music`, `show` is an album, and its music plays there.
 /// With `SHOTS_FIND`, it gives the keys `wrong` and `right` for OpenSubtitles, and gets subtitles for the film. Use this
 /// only with a stand-in for OpenSubtitles.
+/// With `SHOTS_NOW`, the owner looks at what plays now.
 /// With `SHOTS_AFAR=owner`, the owner turns on the use from a different home and makes an invitation. With an invitation
 /// as its value, a new person joins with it, and the app must start without settings.
 /// With `SHOTS_SUNG`, it plays the song `film` of the album `show`, and shows its words.
@@ -438,6 +439,10 @@ pub fn main() -> u8 {
                 bloodshelf_mac.Step { seconds: 5.5, shot: "$dir/photo-slides.png", msg: .Some(.Back) },
                 bloodshelf_mac.Step { seconds: 1.0, shot: "$dir/album-again.png" },
             ][0..] { script.push(step.clone()) }
+        } else if std.sys.Env.var("SHOTS_NOW") is .Some(_) {
+            script.push(bloodshelf_mac.Step { seconds: 2.5, msg: .Some(.People) })
+            script.push(bloodshelf_mac.Step { seconds: 2.0, shot: "$dir/now.png" })
+            script.push(bloodshelf_mac.Step { seconds: 6.0, shot: "$dir/now-later.png" })
         } else if std.sys.Env.var("SHOTS_AFAR") is .Some(link) {
             if link == "owner" {
                 for step in [

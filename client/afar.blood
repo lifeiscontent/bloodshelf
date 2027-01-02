@@ -310,6 +310,7 @@ pub fn watch_way(mut s: State, mut l: Line) {
         s.afar.ready_at = s.now + READY_EVERY
         l.ask(.Afar)
     }
+    watch_now(mut s, mut l)
     if l.to.key.is_empty() || s.sign.open { return }
     note_player(mut s, l)
     watch_song(mut s, mut l)

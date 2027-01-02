@@ -231,6 +231,7 @@ pub enum Ask {
     /// Looks for the server at its address, or through the port for a different home.
     Look { cross: bool }
     Afar
+    NowPlaying
     People
     /// Asks for the cookie of this device.
     Enter { way: Way, code: str, name: str, password: str }
@@ -308,6 +309,7 @@ pub enum Answer {
     /// The server did not answer a question that can wait. It can have a different way now.
     Lost
     Afar { now: AfarNow }
+    NowPlaying { list: Vec<NowPlaying> }
     Home { home: Home }
     People { people: Vec<Person>, me: Me }
     /// Only the owner gets invitations.
@@ -621,6 +623,7 @@ priv fn do_ask(to: Server, move a: Ask) -> Option<Answer> needs { http.Client, F
     match a {
         .Home => .Some(home(to)?),
         .Look { cross } => .Some(.Looked { cross, found: look_for(to, cross) }),
+        .NowPlaying => .Some(.NowPlaying { list: get(to, "/api/now")?.json<Vec<NowPlaying>>()? }),
         .Afar => .Some(.Afar { now: get(to, "/api/away")?.json<AfarNow>()? }),
         .People => .Some(.People { people: get(to, "/api/people")?.json<Vec<Person>>()?, me: get(to, "/api/me")?.json<Me>()? }),
         .Devices => {
@@ -837,7 +840,7 @@ pub fn answer_to(move a: Asked) -> Option<Answered> needs { http.Client, Files, 
     let Asked { to, ask } = move a
     let about = if ask is .Picture { key, .. } { key.clone() } else { "" }
     // The first page does not need a description, thus its absence is not a trouble.
-    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
+    let small = ask is .About { .. } || ask is .Cast { .. } || ask is .People || ask is .Devices || ask is .Removed || ask is .Keys || ask is .Afar || ask is .NowPlaying || ask is .Leave || ask is .Tracks { .. } || ask is .Marks { .. } || ask is .Sung { .. } || ask is .Cues { .. } || ask is .Viewings || ask is .Music || ask is .Heard { .. } || ask is .Albums || ask is .Photos { .. } || ask is .Tv || ask is .Guide { .. } || ask is .Programs { .. } || ask is .Others { .. } || ask is .Downloads || ask is .Note { .. } || ask is .Forget { .. }
     let steps: Option<Download> = if ask is .Step { download, .. } { .Some(download.clone()) } else { .None }
     let together = ask is .JoinViewing { .. } || ask is .Say { .. }
     let airs = if ask is .Air { id, .. } { id } else { 0i64 }

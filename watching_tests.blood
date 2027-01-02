@@ -1,0 +1,54 @@
+namespace bloodshelf
+
+priv const ANT: Played = Played { medium: .Video, id: 1 }
+priv const BEE: Played = Played { medium: .Video, id: 2 }
+
+test "the next title comes into the list only when the person is there" {
+    let all: Vec<Use> = []
+    let second: u64 = 1_000_000_000
+    note_place(mut all, 7, 1, ANT, 5_000, second)
+    // Nobody streams: the person only marked the film, or has it on the device.
+    assert all.is_empty()
+    note_part(mut all, 7, 1, ANT, 720, second)
+    note_part(mut all, 7, 1, ANT, -1, 2 * second)
+    note_place(mut all, 7, 1, ANT, 9_000, 3 * second)
+    assert all[0].what == ANT && all[0].lines == 720 && all[0].position_ms == 9_000
+    note_part(mut all, 7, 1, BEE, 0, 4 * second)
+    assert all[0].what == ANT
+    note_place(mut all, 7, 1, BEE, 1_000, 5 * second)
+    assert all.len() == 1 && all[0].what == BEE && all[0].position_ms == 1_000
+    // A channel has no next one. The same person on a different device has their own line.
+    note_part(mut all, 7, 1, Played { medium: .Channel, id: 3 }, 0, 6 * second)
+    note_part(mut all, 8, 1, ANT, 0, 6 * second)
+    assert all.len() == 2 && all[0].what.medium == .Channel
+    assert all[1].is_on(50 * second) && !all[1].is_on(52 * second)
+}
+
+test "the owner sees what plays on each device, and nobody else sees it" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, std.sys.Stdio.Capture, std.tasks.PoolTasks, AfarLive, TogetherLive, ReelsLive, SegmentsLive,
+        GuardLive("", false), http.Client.Stub(.empty()), TmdbMatches("token"), WebAppFile([], "", []), ShelfAt("/v"), crypto.Disabled, FilesLive, LiveIn("/live"), CopiesIn("/copies"), MediaServer, MediaExchange,
+    } {
+        open_library()?
+        put_video("/v/Cove 2.mp4", "Cove")?
+        let _ = sql"UPDATE items SET season = 1, episode = 2".exec()?
+        let id = list_items(1)?[0].id
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.write("/v/Cove 2.mp4", std.bytes.of_str("0123456789"))?
+        let s = http.TestServer.new()?
+        let ada = cookie_in(make_owner("", Newcomer { name: "Ada", password: PASSWORD.clone() })?)
+        let empty: Vec<NowPlaying> = []
+        assert std.json.decode_bytes<Vec<NowPlaying>>(s.call(ask(.Get, "/api/now", ada, "")).body)? == empty
+        assert s.call(ask(.Get, "/media/$id", ada, "")).status == 200
+        // The server does not know the place yet, thus there is no bar.
+        assert std.json.decode_bytes<Vec<NowPlaying>>(s.call(ask(.Get, "/api/now", ada, "")).body)?[0].duration_ms == 0
+        assert s.call(ask(.Put, "/api/items/$id/position", ada, "{\"position_ms\":15000}")).status == 204
+        let now = std.json.decode_bytes<Vec<NowPlaying>>(s.call(ask(.Get, "/api/now", ada, "")).body)?
+        assert now.len() == 1 && now[0].person == "Ada" && now[0].device.len() > 0
+        assert now[0].title == "Cove" && now[0].season == 1 && now[0].episode == 2 && now[0].position_ms == 15_000 && now[0].duration_ms == 60_000
+
+        let .Some(kid) = add_person("Kid")? else { fail std.NotFound {} }
+        assert s.call(ask(.Put, "/api/me/person", ada, "{\"id\":${kid.id}}")).status == 204
+        assert s.call(ask(.Get, "/api/now", ada, "")).status == 403
+    }
+}

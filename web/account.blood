@@ -131,8 +131,39 @@ pub fn draw_account(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
-        if owner { draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v); draw_tv_sources(s, mut v); draw_services(s, mut v) }
+        if owner { draw_now(s, mut v); draw_people(s, mut v); draw_invites(s, mut v); draw_removed(s, mut v); draw_tv_sources(s, mut v); draw_services(s, mut v) }
         if s.props.state == "in" { draw_safety(s, mut v) }
+    }
+}
+
+/// What people play from this server, and where.
+priv fn draw_now(s: State, mut v: web.View<Msg>) {
+    v.h2 { v => v.text("Playing now") }
+    v.ul(class: "list") { v =>
+        if s.playing.is_empty() {
+            v.li(key: "none") { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text("Nothing plays now") }
+                    v.span(class: "facts") { v => v.text("Here you see what people play from this server, and on which device.") }
+                }
+            }
+        }
+        for n in 0..s.playing.len() {
+            let p = s.playing[n]
+            let what = p.title.clone()
+            if p.season > 0 { what.push(", season ${p.season}") }
+            if p.episode > 0 { what.push(", episode ${p.episode}") }
+            if p.artist.len() > 0 { what.push(" by ${p.artist}") }
+            let way = p.device.clone()
+            if p.lines > 0 { way.push(if way.is_empty() { "Converted to ${p.lines}p" } else { ", converted to ${p.lines}p" }) }
+            let key = "now$n"; v.li(key: key) { v =>
+                v.div { v =>
+                    v.span(class: "name") { v => v.text(p.person) }
+                    v.span(class: "facts") { v => v.text(what) }
+                    if way.len() > 0 { v.span(class: "facts") { v => v.text(way) } }
+                }
+            }
+        }
     }
 }
 

@@ -159,6 +159,11 @@ pub shareable service Together {
     /// Adds an app to the viewing `id`, or starts a new one for `id` 0. The result is `None` when that viewing is at its end.
     fn join(id: i64, item: i64, position_ms: i64, person: i64, name: str) -> Option<Moment>
     fn say(id: i64, member: i64, person: i64, said: Said) -> Option<Moment>
+    /// See `watching.blood`. `lines` is -1 when the part has no picture.
+    fn part(device: i64, person: i64, what: Played, lines: i64)
+    fn place(device: i64, person: i64, what: Played, position_ms: i64)
+    /// What plays now.
+    fn uses() -> Vec<Use>
 }
 
 /// All viewings. `last` is the last number of a viewing or a member.
@@ -175,6 +180,7 @@ priv fn Viewings.clean(mut t: Viewings, now: u64) {
 
 pub layer TogetherLive: Together needs { std.sys.Clock } {
     let all: std.sync.Shared<std.sync.Mutex<Viewings>> = std.sync.Shared.new_mutex<Viewings>(Viewings {})
+    let used: std.sync.Shared<std.sync.Mutex<Vec<Use>>> = std.sync.Shared.new_mutex<Vec<Use>>([])
 
     fn list() -> Vec<OpenViewing> {
         let now = std.sys.Clock.now()
@@ -215,6 +221,21 @@ pub layer TogetherLive: Together needs { std.sys.Clock } {
                 .None => .None,
             }
         })
+    }
+
+    fn part(device: i64, person: i64, what: Played, lines: i64) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(used, { mut u => note_part(mut u, device, person, what, lines, now) })
+    }
+
+    fn place(device: i64, person: i64, what: Played, position_ms: i64) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(used, { mut u => note_place(mut u, device, person, what, position_ms, now) })
+    }
+
+    fn uses() -> Vec<Use> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(used, { mut u => [x for x in u if x.is_on(now)] })
     }
 }
 
