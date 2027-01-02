@@ -18,7 +18,7 @@ for size in 16 32 128 256 512; do
     sips -z $((size * 2)) $((size * 2)) "$work/icon.png" --out "$work/icon.iconset/icon_${size}x$size@2x.png" >/dev/null
 done
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
 iconutil -c icns "$work/icon.iconset" -o "$app/Contents/Resources/icon.icns"
 cp "$work/bloodshelf" "$app/Contents/MacOS/bloodshelf"
 # The app starts this server for the directory that the person chooses.
@@ -44,6 +44,19 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>NSLocalNetworkUsageDescription</key><string>Bloodshelf plays media from the server in your home, and on your TV.</string>
 <key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+</dict></plist>
+PLIST
+# The server in the background, when the person wants it. See `mac/stay.m`.
+cat >"$app/Contents/Library/LaunchAgents/com.seriouslyseriousllc.bloodshelf.server.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.seriouslyseriousllc.bloodshelf.server</string>
+<key>BundleProgram</key><string>Contents/Helpers/bloodshelf-server</string>
+<key>ProgramArguments</key><array><string>bloodshelf-server</string><string>--for-app</string><string>.</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 PLIST
 # The signature of the app contains the signature of the server, thus the server comes first.

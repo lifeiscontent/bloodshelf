@@ -32,6 +32,8 @@ pub struct Args {
     web: str,
     @cli.Command(help: "Stop when the program with this process id stops", default: "0")
     with: u64,
+    @cli.Command(help: "Use what the Mac app wrote for the server in the background")
+    for_app: bool,
     @cli.Command(positional: true, help: "The directory that contains the videos")
     directory: str,
 }
@@ -43,9 +45,32 @@ priv fn fatal(what: str, detail: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+/// What the Mac app writes for the server that goes on without it. `version` is that of the app: a new one starts the
+/// server again.
+@derive(std.Json)
+priv struct AppServer { folder: str = "", shared: bool = false, version: str = "" }
+
+/// Completes the arguments of the server inside the Mac app. macOS starts it always in the same way, thus the app
+/// writes the rest in a file. The result is `None` when the app wants no server.
+priv fn args_for_app(args: Args) -> Option<Args> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let data = "${std.sys.Env.var("HOME")?}/Library/Application Support/Bloodshelf"
+    let text: Option<str> = try std.sys.Fs.read_text("$data/server.json")
+    let found: Option<AppServer> = try std.json.decode<AppServer>(text?)
+    let want = found?
+    let own: Option<str> = try std.sys.Process.self_path()
+    let inside = std.path.parent(std.path.parent(own?) ?? "") ?? ""
+    if want.folder.is_empty() { return .None }
+    .Some(Args { database: "$data/library.db", web: "$inside/Resources/bloodshelf.wasm", lan: want.shared, directory: want.folder.clone(), ..args.clone() })
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, bloodshelf_away.Sockets } {
         let args = cli.parse<Args>(std.os.args()) catch { u => return cli.report(u) }
+        if args.for_app {
+            // macOS starts the server again only after an error.
+            let .Some(complete) = args_for_app(args) else { return 0 }
+            args = move complete
+        }
         if args.certificate.is_empty() != args.key.is_empty() { return fatal("cannot use HTTPS", "give --certificate and --key together") }
         if args.address.len() > 0 && !args.address.starts_with("https://") && !args.address.starts_with("http://") { return fatal("cannot use the address ${args.address}", "it must start with https://") }
         try {

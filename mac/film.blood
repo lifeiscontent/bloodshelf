@@ -75,6 +75,7 @@ pub extern service Av {
     priv fn plays_air(p: objc.Id<objc.AnyObj>) -> bool = "media_air_plays"
     fn start_links() = "media_links_start"
     fn next_link(mut out: [u8]) -> u64 = "media_links_next"
+    fn stay(on: bool, again: bool) -> bool = "media_stay"
     fn show_panel(text: [u8], kind: i64, length: f64, place: f64, plays: bool) = "media_panel_show"
     fn hide_panel() = "media_panel_hide"
     fn next_press(mut place: f64) -> i64 = "media_panel_next"

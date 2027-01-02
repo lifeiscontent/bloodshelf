@@ -6,6 +6,8 @@ pub const OWN_ADDRESS: str = "http://localhost:8666"
 /// The time that the server gets to refuse a port that a different program uses.
 priv const START_TIME: f64 = 1.0
 priv const ASK_AGAIN: f64 = 0.5
+/// A large library on a slow drive needs some time at the start.
+priv const LONGEST_START: f64 = 60.0
 priv const STOP_TIME_NS: u64 = 2_000_000_000
 /// The signal that asks a program to stop.
 priv const TERMINATE: i32 = 15
@@ -34,7 +36,11 @@ pub fn find_parts() -> Option<Parts> needs { std.sys.Process, std.sys.Fs } {
 
 /// The server while it runs. Call `stop` at the end.
 pub linear struct OwnServer {
-    priv child: std.sys.IoChild,
+    /// It is empty when macOS runs the server, and not the app.
+    priv child: Vec<std.sys.IoChild>,
+    /// The time when a server that does not answer has a problem.
+    priv until: f64,
+    priv late: bool = false,
     /// The time of the next question, while the server starts.
     priv ask_at: f64,
     priv starting: bool,
@@ -47,13 +53,31 @@ pub fn OwnServer.start(parts: Parts, data: str, own: bloodshelf_client.Own, now:
     if own.shared { std.sys.arg(mut c, "--lan") }
     std.sys.arg(mut c, "--")
     std.sys.arg(mut c, own.folder)
-    OwnServer { child: std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?, ask_at: now + START_TIME, starting: true }
+    let one = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+    let child: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+    child.push_linear(move one)
+    OwnServer { child: move child, until: now + LONGEST_START, ask_at: now + START_TIME, starting: true }
+}
+
+/// What the server in the background reads. See `args_for_app` in main.blood.
+@derive(std.Json)
+priv struct AppServer { folder: str, shared: bool, version: str }
+
+/// Starts the server that goes on without the app. The result is `None` when macOS does not allow it.
+pub fn OwnServer.stay(data: str, own: bloodshelf_client.Own, now: f64) -> Option<OwnServer> needs { std.sys.Fs, std.sys.Process, Av } {
+    let text = std.json.encode(AppServer { folder: own.folder.clone(), shared: own.shared, version: version_of(own_app()?) })
+    let before: Option<str> = try std.sys.Fs.read_text("$data/server.json")
+    let changed = before != .Some(text.clone())
+    if changed { let written: Option<()> = try write_private("$data/server.json", text); let _ = written? }
+    if !Av.stay(true, changed) { return .None }
+    .Some(OwnServer { child: Vec.new_linear<std.sys.IoChild>(), until: now + LONGEST_START, ask_at: now, starting: true })
 }
 
 /// True when it is time to ask the server for its library.
 pub fn OwnServer.wants_question(mut o: OwnServer, now: f64) -> bool {
     if !o.starting || now < o.ask_at { return false }
     o.ask_at = now + ASK_AGAIN
+    o.late = now > o.until
     true
 }
 
@@ -63,22 +87,29 @@ pub fn OwnServer.is_ready(mut o: OwnServer) { o.starting = false }
 /// True when the server stopped without an order. This also takes what the server wrote, thus the
 /// server never waits for a reader.
 pub fn OwnServer.is_gone(mut o: OwnServer) -> bool {
-    let end: Option<Option<std.sys.Exit>> = try o.child.wait_within(0)
+    if o.child.is_empty() { return o.late }
+    let end: Option<Option<std.sys.Exit>> = try o.child[0].wait_within(0)
     match end { .Some(e) => e.is_some(), .None => true }
 }
 
 /// Takes the last line that a stopped server wrote.
 pub fn OwnServer.last_words(move o: OwnServer) -> str needs { std.sys.Process } {
-    let OwnServer { child, ask_at: _, starting: _ } = move o
+    let OwnServer { child: all, ask_at: _, starting: _, until: _, late: _ } = move o
+    let one: Option<std.sys.IoChild> = try all.pop_linear()
+    Vec.drain_with(move all) { move c => std.sys.IoChild.abort(move c) }
+    let .Some(child) = move one else { return "The server in the background does not answer." }
     let out: Option<std.sys.Output> = try std.sys.IoChild.close(move child)
     let last = ""
     if out is .Some(o) { for l in o.stderr.split("\n") { if l.trim().len() > 0 { last = l.trim().clone() } } }
     if last.starts_with("error: ") { last[7..].clone() } else { last }
 }
 
+/// Stops the server inside the app. A server in the background goes on.
 pub fn OwnServer.stop(move o: OwnServer) needs { std.sys.Process } {
-    let OwnServer { child, ask_at: _, starting: _ } = move o
-    let _: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), TERMINATE)
-    let _: Option<Option<std.sys.Exit>> = try child.wait_within(STOP_TIME_NS)
-    std.sys.IoChild.abort(move child)
+    let OwnServer { child: all, ask_at: _, starting: _, until: _, late: _ } = move o
+    Vec.drain_with(move all) { move child =>
+        let _: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), TERMINATE)
+        let _: Option<Option<std.sys.Exit>> = try child.wait_within(STOP_TIME_NS)
+        std.sys.IoChild.abort(move child)
+    }
 }

@@ -109,6 +109,7 @@ Live TV is new. It works with a pretend HDHomeRun tuner and with lists in the te
 - The apps find subtitles at OpenSubtitles.com in 43 languages. Those that a person made for the same file come first. The server puts them next to the video. The owner gives a free key from OpenSubtitles in “Other services”. OpenSubtitles receives the title, the year and a number that the server makes from the file. The web app cannot do this yet.
 - It shows subtitles, and lets you choose the language of the sound. The apps also show subtitles that are pictures: those of Blu-ray discs, DVDs and TV, in the video file or next to it (`.sup`, `.idx` with `.sub`).
 - It finds new and removed files while it runs.
+- The server inside the Mac app can go on when you close the app, and start when you log in. Choose "Keep the server on" on your page.
 - The Mac app copies media to a server on a different computer, with the directories around it. A copy continues after the connection was gone.
 - The owner can remove a film, a season or a show. The files stay on the server for 30 days, and the owner can put them back.
 - Each person has an account, and their own watch history. The owner invites people to the home, or as guests. A child needs no password.

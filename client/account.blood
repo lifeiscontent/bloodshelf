@@ -656,6 +656,8 @@ priv fn draw_account(mut v: ui.View<Msg>, s: State, size: ui.Size) {
             if s.own.folder.len() > 0 {
                 server.push(Row { name: "Your media", facts: s.own.folder.clone(), all: [Button { text: "Choose a folder", msg: .Folder }] })
                 server.push(Row { name: "Other devices", facts: if s.own.shared { "They can watch at the address ${s.own.name}" } else { "Only this Mac can watch." }, all: [Button { text: if s.own.shared { "Only this Mac" } else { "Let them watch" }, msg: .Share }] })
+                let facts = if s.own.refused { "macOS does not allow it. Turn Bloodshelf on in System Settings, under Login Items, and try again." } else if s.own.stays { "The server goes on while this Mac is awake, and it starts when you log in." } else { "The server stops too." }
+                server.push(Row { name: "When you close the app", facts, all: [Button { text: if s.own.stays { "Stop the server too" } else { "Keep the server on" }, msg: .Do { order: .Stay } }] })
             }
             server.push(Row { name: if s.own.folder.len() > 0 { "This Mac" } else { s.sign.address.clone() }, facts: "The server with your library", all: [Button { text: "Use a different server", msg: .Change }] })
             panel(mut v, "Server", server, wide, phone)

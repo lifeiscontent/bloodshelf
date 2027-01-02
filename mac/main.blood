@@ -118,7 +118,7 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
     let first = kept.address.is_empty()
     if first { kept.address = OWN_ADDRESS }
     s.me = kept.person
-    s.own = bloodshelf_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, name: std.sys.Env.hostname() ?? "" }
+    s.own = bloodshelf_client.Own { able: start.parts.is_some(), folder: kept.folder.clone(), shared: kept.shared, stays: kept.stays, name: std.sys.Env.hostname() ?? "" }
     s.can_add = true
     let own: Vec<OwnServer> = Vec.new_linear<OwnServer>()
     let l = bloodshelf_client.Line { to: bloodshelf_client.Server { address: kept.address.clone(), key: kept.key.clone(), place: kept.place.clone(), cookie: kept.cookie.clone(), person: kept.person, device: if s.own.name.is_empty() { "Mac app" } else { "Mac app on ${s.own.name.split(".")[0]}" } }, asked: std.Set.new() }
@@ -283,9 +283,17 @@ priv fn window(start: Start, asks: std.sync.Channel<bloodshelf_client.Asked>, an
                     start_own(start, mut s, mut own)
                     write_settings(start.settings, bloodshelf_client.settings_of(s, l))
                 },
+                .Stay => {
+                    s.own.stays = !s.own.stays
+                    s.own.refused = false
+                    start_own(start, mut s, mut own)
+                    write_settings(start.settings, bloodshelf_client.settings_of(s, l))
+                },
                 .Connect if s.own.elsewhere && bloodshelf_client.full_address(s.sign.address) != OWN_ADDRESS => {
                     // The app needs only one server.
                     stop_own(mut own)
+                    let _ = Av.stay(false, false)
+                    s.own.stays = false
                     s.own.folder = ""
                     let _ = bloodshelf_client.obey(mut s, album, mut l, o)
                 },
@@ -483,7 +491,14 @@ priv fn start_own(start: Start, mut s: bloodshelf_client.State, mut own: Vec<Own
     stop_own(mut own)
     let .Some(parts) = start.parts else { return }
     s.sign = bloodshelf_client.Sign { open: !s.loaded, busy: true, address: OWN_ADDRESS }
-    let made: Option<OwnServer> = if make_private(start.data) { try OwnServer.start(parts, start.data, s.own, host_now()) } else { .None }
+    let able = make_private(start.data)
+    if able && s.own.stays {
+        let kept = OwnServer.stay(start.data, s.own, host_now())
+        s.own.refused = kept.is_none()
+        if move kept is .Some(o) { own.push_linear(move o); return }
+        s.own.stays = false
+    } else { let _ = Av.stay(false, false) }
+    let made: Option<OwnServer> = if able { try OwnServer.start(parts, start.data, s.own, host_now()) } else { .None }
     match move made {
         .Some(o) => own.push_linear(move o),
         .None => { s.sign = bloodshelf_client.Sign { open: true, address: OWN_ADDRESS, note: "The app cannot start its server. Install Bloodshelf again." } },
